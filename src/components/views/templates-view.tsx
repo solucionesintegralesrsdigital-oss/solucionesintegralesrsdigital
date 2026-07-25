@@ -1,0 +1,704 @@
+"use client";
+
+import { useState } from "react";
+import { v4 as uuid } from "uuid";
+import { useStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+  DialogClose,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import {
+  FileUp,
+  Plus,
+  Trash2,
+  Pencil,
+  FileText,
+  GripVertical,
+  X,
+  Building2,
+  ClipboardList,
+  ChevronDown,
+  Hash,
+  Calendar,
+  Mail,
+  Phone,
+  Type,
+  AlignLeft,
+} from "lucide-react";
+import { toast } from "sonner";
+import type { DocumentTemplate, FieldType, TemplateField } from "@/lib/types";
+import { TEMPLATE_ICON_OPTIONS, getIcon } from "@/lib/icons";
+
+const FIELD_TYPE_LABELS: Record<FieldType, string> = {
+  text: "Texto corto",
+  textarea: "Texto largo",
+  number: "Número",
+  date: "Fecha",
+  email: "Correo electrónico",
+  tel: "Teléfono",
+  select: "Lista de opciones",
+  company: "Empresa (lista desplegable)",
+  activity: "Actividad (lista desplegable)",
+};
+
+const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
+  text: Type,
+  textarea: AlignLeft,
+  number: Hash,
+  date: Calendar,
+  email: Mail,
+  tel: Phone,
+  select: ChevronDown,
+  company: Building2,
+  activity: ClipboardList,
+};
+
+export function TemplatesView() {
+  const templates = useStore((s) => s.templates);
+  const addTemplate = useStore((s) => s.addTemplate);
+  const updateTemplate = useStore((s) => s.updateTemplate);
+  const removeTemplate = useStore((s) => s.removeTemplate);
+
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<DocumentTemplate | null>(null);
+
+  return (
+    <div className="space-y-4">
+      <header className="px-1">
+        <h2 className="text-xl font-bold text-brand-ink">Plantillas</h2>
+        <p className="text-sm text-muted-foreground mt-1">
+          Sube el archivo de cada documento y define los campos del formulario
+          asociado. Los campos vinculados a empresa o actividad aparecerán
+          como listas desplegables al diligenciar.
+        </p>
+      </header>
+
+      <Button
+        onClick={() => {
+          setEditing(null);
+          setOpen(true);
+        }}
+        className="w-full bg-brand-gradient text-white shadow-md"
+        size="lg"
+      >
+        <Plus className="size-5" />
+        Subir nueva plantilla
+      </Button>
+
+      {templates.length === 0 ? (
+        <EmptyState />
+      ) : (
+        <div className="space-y-3">
+          {templates.map((t) => {
+            const Icon = getIcon(t.icon);
+            return (
+              <Card
+                key={t.id}
+                className="p-4 flex items-start gap-3 border-l-4 border-l-[#1050B0]"
+              >
+                <div className="size-12 rounded-lg bg-brand-gradient flex items-center justify-center shrink-0">
+                  <Icon className="size-6 text-white" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="font-semibold truncate">{t.name}</p>
+                    <Badge variant="secondary" className="text-xs">
+                      {t.fields.length} campos
+                    </Badge>
+                  </div>
+                  {t.description && (
+                    <p className="text-sm text-muted-foreground line-clamp-2 mt-0.5">
+                      {t.description}
+                    </p>
+                  )}
+                  <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1 truncate">
+                    <FileText className="size-3" />
+                    {t.fileName} ·{" "}
+                    {(t.fileSize / 1024).toFixed(0)} KB
+                  </p>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 px-2"
+                    onClick={() => {
+                      setEditing(t);
+                      setOpen(true);
+                    }}
+                  >
+                    <Pencil className="size-4" />
+                  </Button>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2 text-destructive hover:text-destructive"
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>
+                          ¿Eliminar plantilla?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                          Se eliminará <b>{t.name}</b> y todos los envíos
+                          asociados. Esta acción no se puede deshacer.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={() => {
+                            removeTemplate(t.id);
+                            toast.success("Plantilla eliminada");
+                          }}
+                          className="bg-destructive text-white hover:bg-destructive/90"
+                        >
+                          Eliminar
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <TemplateDialog
+        open={open}
+        onOpenChange={setOpen}
+        editing={editing}
+        onSubmit={(values) => {
+          if (editing) {
+            updateTemplate(editing.id, values);
+            toast.success("Plantilla actualizada");
+          } else {
+            addTemplate(values);
+            toast.success("Plantilla registrada");
+          }
+          setOpen(false);
+        }}
+      />
+    </div>
+  );
+}
+
+function EmptyState() {
+  return (
+    <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-[#C9D6E5] bg-white/50">
+      <FileUp className="size-12 mx-auto text-[#7090D0] mb-3" />
+      <p className="font-medium text-brand-ink">Sin plantillas registradas</p>
+      <p className="text-sm text-muted-foreground mt-1">
+        Sube tu primer documento para generar formularios.
+      </p>
+    </div>
+  );
+}
+
+// ============================================================
+// Dialog para crear/editar plantilla
+// ============================================================
+function TemplateDialog({
+  open,
+  onOpenChange,
+  editing,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  editing: DocumentTemplate | null;
+  onSubmit: (values: {
+    name: string;
+    description: string;
+    icon: string;
+    fileName: string;
+    fileDataUrl: string;
+    fileSize: number;
+    mimeType: string;
+    fields: TemplateField[];
+  }) => void;
+}) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [icon, setIcon] = useState("file-text");
+  const [fileInfo, setFileInfo] = useState<{
+    name: string;
+    dataUrl: string;
+    size: number;
+    mimeType: string;
+  } | null>(null);
+  const [fields, setFields] = useState<TemplateField[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
+
+  function syncFromEditing() {
+    if (editing) {
+      setName(editing.name);
+      setDescription(editing.description);
+      setIcon(editing.icon);
+      setFileInfo({
+        name: editing.fileName,
+        dataUrl: editing.fileDataUrl,
+        size: editing.fileSize,
+        mimeType: editing.mimeType,
+      });
+      setFields(editing.fields.map((f) => ({ ...f })));
+    } else {
+      setName("");
+      setDescription("");
+      setIcon("file-text");
+      setFileInfo(null);
+      setFields([]);
+    }
+    setFileError(null);
+  }
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setFileError("El archivo no debe superar 8 MB");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setFileInfo({
+        name: file.name,
+        dataUrl: reader.result as string,
+        size: file.size,
+        mimeType: file.type || "application/octet-stream",
+      });
+      setFileError(null);
+      if (!name) {
+        setName(file.name.replace(/\.[^.]+$/, ""));
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function addField() {
+    setFields((arr) => [
+      ...arr,
+      {
+        id: uuid(),
+        label: "",
+        type: "text",
+        required: false,
+      },
+    ]);
+  }
+
+  function updateField(id: string, patch: Partial<TemplateField>) {
+    setFields((arr) =>
+      arr.map((f) => (f.id === id ? { ...f, ...patch } : f))
+    );
+  }
+
+  function removeField(id: string) {
+    setFields((arr) => arr.filter((f) => f.id !== id));
+  }
+
+  function moveField(id: string, dir: -1 | 1) {
+    setFields((arr) => {
+      const idx = arr.findIndex((f) => f.id === id);
+      if (idx === -1) return arr;
+      const newIdx = idx + dir;
+      if (newIdx < 0 || newIdx >= arr.length) return arr;
+      const copy = [...arr];
+      [copy[idx], copy[newIdx]] = [copy[newIdx], copy[idx]];
+      return copy;
+    });
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) {
+      toast.error("El nombre es obligatorio");
+      return;
+    }
+    if (!fileInfo) {
+      toast.error("Debes subir un archivo");
+      return;
+    }
+    if (fields.length === 0) {
+      toast.error("Agrega al menos un campo al formulario");
+      return;
+    }
+    const invalidField = fields.find((f) => !f.label.trim());
+    if (invalidField) {
+      toast.error("Todos los campos deben tener una etiqueta");
+      return;
+    }
+    const invalidSelect = fields.find(
+      (f) => f.type === "select" && (!f.options || f.options.length < 1)
+    );
+    if (invalidSelect) {
+      toast.error("Los campos tipo lista deben tener al menos una opción");
+      return;
+    }
+    onSubmit({
+      name: name.trim(),
+      description: description.trim(),
+      icon,
+      fileName: fileInfo.name,
+      fileDataUrl: fileInfo.dataUrl,
+      fileSize: fileInfo.size,
+      mimeType: fileInfo.mimeType,
+      fields: fields.map((f) => ({
+        ...f,
+        label: f.label.trim(),
+        options:
+          f.type === "select"
+            ? (f.options ?? []).map((o) => o.trim()).filter(Boolean)
+            : undefined,
+      })),
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (v) syncFromEditing();
+        onOpenChange(v);
+      }}
+    >
+      <DialogContent className="max-w-md max-h-[92vh] overflow-hidden flex flex-col">
+        <DialogHeader>
+          <DialogTitle>
+            {editing ? "Editar plantilla" : "Nueva plantilla"}
+          </DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto px-1 space-y-4"
+        >
+          {/* Archivo */}
+          <div className="space-y-2">
+            <Label>Documento *</Label>
+            {!fileInfo ? (
+              <label className="block border-2 border-dashed border-[#C9D6E5] rounded-xl p-6 text-center cursor-pointer hover:border-[#1050B0] hover:bg-brand-gradient-soft transition-colors">
+                <FileUp className="size-8 mx-auto text-[#7090D0] mb-2" />
+                <p className="text-sm font-medium text-brand-ink">
+                  Toca para subir un archivo
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  PDF, DOCX, XLSX, IMG — máx 8 MB
+                </p>
+                <input
+                  type="file"
+                  className="sr-only"
+                  onChange={handleFileChange}
+                />
+              </label>
+            ) : (
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-brand-gradient-soft border border-[#C9D6E5]">
+                <div className="size-10 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <FileText className="size-5 text-[#105090]" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium truncate">
+                    {fileInfo.name}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {(fileInfo.size / 1024).toFixed(0)} KB
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-destructive"
+                  onClick={() => setFileInfo(null)}
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+            )}
+            {fileError && (
+              <p className="text-xs text-destructive">{fileError}</p>
+            )}
+          </div>
+
+          {/* Nombre */}
+          <div className="space-y-2">
+            <Label htmlFor="tpl-name">Nombre de la plantilla *</Label>
+            <Input
+              id="tpl-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ej. Formato de inspección"
+              required
+            />
+          </div>
+
+          {/* Descripción */}
+          <div className="space-y-2">
+            <Label htmlFor="tpl-desc">Descripción</Label>
+            <Textarea
+              id="tpl-desc"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="¿Para qué se usa este formato?"
+              rows={2}
+            />
+          </div>
+
+          {/* Icono */}
+          <div className="space-y-2">
+            <Label>Icono</Label>
+            <div className="grid grid-cols-6 gap-2 max-h-32 overflow-y-auto p-2 rounded-lg border border-[#C9D6E5]">
+              {TEMPLATE_ICON_OPTIONS.map((opt) => {
+                const Icon = getIcon(opt.key);
+                const active = icon === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`aspect-square rounded-lg flex items-center justify-center transition-all ${
+                      active
+                        ? "bg-brand-gradient text-white shadow-md"
+                        : "bg-white text-[#105090] hover:bg-brand-gradient-soft"
+                    }`}
+                    onClick={() => setIcon(opt.key)}
+                    aria-label={opt.label}
+                  >
+                    <Icon className="size-5" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Campos del formulario */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Campos del formulario</Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={addField}
+                className="h-8"
+              >
+                <Plus className="size-4" />
+                Agregar campo
+              </Button>
+            </div>
+
+            {fields.length === 0 ? (
+              <p className="text-xs text-muted-foreground italic px-2 py-4 text-center rounded-lg border border-dashed border-[#C9D6E5]">
+                Aún no has agregado campos. Define qué información pedirá el
+                formulario.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {fields.map((field, idx) => (
+                  <FieldEditor
+                    key={field.id}
+                    field={field}
+                    index={idx}
+                    total={fields.length}
+                    onChange={(patch) => updateField(field.id, patch)}
+                    onRemove={() => removeField(field.id)}
+                    onMove={(dir) => moveField(field.id, dir)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="sticky bottom-0 bg-background/80 backdrop-blur-sm pt-2">
+            <DialogClose asChild>
+              <Button type="button" variant="ghost">
+                Cancelar
+              </Button>
+            </DialogClose>
+            <Button type="submit" className="bg-brand-gradient text-white">
+              {editing ? "Guardar cambios" : "Crear plantilla"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
+// Editor de un campo individual
+// ============================================================
+function FieldEditor({
+  field,
+  index,
+  total,
+  onChange,
+  onRemove,
+  onMove,
+}: {
+  field: TemplateField;
+  index: number;
+  total: number;
+  onChange: (patch: Partial<TemplateField>) => void;
+  onRemove: () => void;
+  onMove: (dir: -1 | 1) => void;
+}) {
+  const [optionsText, setOptionsText] = useState(
+    field.options?.join("\n") ?? ""
+  );
+
+  function handleOptionsChange(text: string) {
+    setOptionsText(text);
+    const opts = text
+      .split("\n")
+      .map((o) => o.trim())
+      .filter(Boolean);
+    onChange({ options: opts });
+  }
+
+  const FieldTypeIcon = FIELD_TYPE_ICONS[field.type];
+
+  return (
+    <div className="rounded-lg border border-[#C9D6E5] bg-white p-3 space-y-3">
+      <div className="flex items-start gap-2">
+        <div className="flex flex-col">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-1"
+            disabled={index === 0}
+            onClick={() => onMove(-1)}
+          >
+            <GripVertical className="size-3 rotate-180" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-1"
+            disabled={index === total - 1}
+            onClick={() => onMove(1)}
+          >
+            <GripVertical className="size-3" />
+          </Button>
+        </div>
+
+        <div className="flex-1 space-y-2">
+          <div className="flex items-center gap-2">
+            <FieldTypeIcon className="size-4 text-[#105090] shrink-0" />
+            <Input
+              value={field.label}
+              onChange={(e) => onChange({ label: e.target.value })}
+              placeholder="Etiqueta del campo"
+              className="h-8"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-8 px-2 text-destructive shrink-0"
+              onClick={onRemove}
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+
+          <Select
+            value={field.type}
+            onValueChange={(v) => onChange({ type: v as FieldType })}
+          >
+            <SelectTrigger className="h-8 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(FIELD_TYPE_LABELS).map(([val, lab]) => (
+                <SelectItem key={val} value={val} className="text-xs">
+                  {lab}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          {field.type === "select" && (
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground">
+                Opciones (una por línea)
+              </p>
+              <Textarea
+                value={optionsText}
+                onChange={(e) => handleOptionsChange(e.target.value)}
+                placeholder={"Opción 1\nOpción 2\nOpción 3"}
+                rows={3}
+                className="text-xs"
+              />
+            </div>
+          )}
+
+          {(field.type === "text" ||
+            field.type === "number" ||
+            field.type === "email" ||
+            field.type === "tel" ||
+            field.type === "textarea") && (
+            <Input
+              value={field.placeholder ?? ""}
+              onChange={(e) => onChange({ placeholder: e.target.value })}
+              placeholder="Texto de ejemplo (opcional)"
+              className="h-8 text-xs"
+            />
+          )}
+
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={field.required}
+              onChange={(e) => onChange({ required: e.target.checked })}
+              className="size-4 accent-[#105090]"
+            />
+            <span>Campo obligatorio</span>
+          </label>
+
+          {(field.type === "company" || field.type === "activity") && (
+            <p className="text-xs text-[#1050B0] bg-brand-gradient-soft rounded px-2 py-1">
+              Al diligenciar, se mostrará como lista desplegable con las{" "}
+              {field.type === "company" ? "empresas" : "actividades"}{" "}
+              registradas.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

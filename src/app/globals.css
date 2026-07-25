@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* ===== Paleta derivada del logo "SOLUCIONES" =====
+   Azul profundo #105090 (primario, 41% del logo)
+   Azul vibrante #1050B0 (secundario, 36% del logo)
+   Azul claro    #7090D0 (acento, 5% del logo)
+   Fondo claro   #F0F6FA (tinte muy suave)
+   Texto oscuro  #0A2540
+================================================== */
+
+:root {
+  --radius: 0.75rem;
+
+  /* Brand colors (exactos del logo) */
+  --brand-primary: #105090;
+  --brand-primary-bright: #1050B0;
+  --brand-accent: #7090D0;
+  --brand-accent-soft: #D6E2F0;
+  --brand-bg-soft: #F0F6FA;
+  --brand-ink: #0A2540;
+
+  /* shadcn semantic tokens mapeados a la paleta */
+  --background: #F0F6FA;
+  --foreground: #0A2540;
+  --card: #FFFFFF;
+  --card-foreground: #0A2540;
+  --popover: #FFFFFF;
+  --popover-foreground: #0A2540;
+  --primary: #105090;
+  --primary-foreground: #FFFFFF;
+  --secondary: #D6E2F0;
+  --secondary-foreground: #0A2540;
+  --muted: #E7EEF5;
+  --muted-foreground: #5B7187;
+  --accent: #1050B0;
+  --accent-foreground: #FFFFFF;
+  --destructive: #C0392B;
+  --border: #C9D6E5;
+  --input: #C9D6E5;
+  --ring: #1050B0;
+
+  --chart-1: #105090;
+  --chart-2: #1050B0;
+  --chart-3: #7090D0;
+  --chart-4: #307090;
+  --chart-5: #507090;
+
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #0A2540;
+  --sidebar-primary: #105090;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #D6E2F0;
+  --sidebar-accent-foreground: #0A2540;
+  --sidebar-border: #C9D6E5;
+  --sidebar-ring: #1050B0;
+}
+
+.dark {
+  --background: #0A1A2F;
+  --foreground: #E7EEF5;
+  --card: #11243D;
+  --card-foreground: #E7EEF5;
+  --popover: #11243D;
+  --popover-foreground: #E7EEF5;
+  --primary: #2E78D6;
+  --primary-foreground: #FFFFFF;
+  --secondary: #1B3457;
+  --secondary-foreground: #E7EEF5;
+  --muted: #1B3457;
+  --muted-foreground: #8DA3BD;
+  --accent: #4A90E2;
+  --accent-foreground: #FFFFFF;
+  --destructive: #E74C3C;
+  --border: #1F3855;
+  --input: #1F3855;
+  --ring: #4A90E2;
+
+  --chart-1: #2E78D6;
+  --chart-2: #4A90E2;
+  --chart-3: #7090D0;
+  --chart-4: #5DADE2;
+  --chart-5: #85C1E9;
+
+  --sidebar: #11243D;
+  --sidebar-foreground: #E7EEF5;
+  --sidebar-primary: #2E78D6;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #1B3457;
+  --sidebar-accent-foreground: #E7EEF5;
+  --sidebar-border: #1F3855;
+  --sidebar-ring: #4A90E2;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    /* iOS safe area support for mobile PWA feel */
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--brand-accent);
+    border-radius: 9999px;
+    opacity: 0.4;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--brand-primary);
+  }
+}
+
+/* Subtle gradient for primary surfaces */
+.bg-brand-gradient {
+  background: linear-gradient(135deg, #105090 0%, #1050B0 100%);
+}
+.bg-brand-gradient-soft {
+  background: linear-gradient(135deg, #F0F6FA 0%, #D6E2F0 100%);
+}
+
+/* Mobile shell shadow */
+.mobile-shadow {
+  box-shadow:
+    0 10px 25px -5px rgba(16, 80, 144, 0.15),
+    0 8px 10px -6px rgba(16, 80, 144, 0.1);
+}
+
+/* Hide scrollbars on horizontal icon strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

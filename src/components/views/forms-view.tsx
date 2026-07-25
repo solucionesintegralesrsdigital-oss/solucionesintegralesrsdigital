@@ -1,0 +1,619 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { useStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+  DialogClose,
+} from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import {
+  FileStack,
+  FileText,
+  CheckCircle2,
+  CloudUpload,
+  ChevronLeft,
+  ExternalLink,
+  Info,
+  History,
+} from "lucide-react";
+import { toast } from "sonner";
+import type { DocumentTemplate, FormSubmission, TemplateField } from "@/lib/types";
+import { getIcon } from "@/lib/icons";
+import {
+  dataUrlToBase64,
+  mimeTypeFromDataUrl,
+  requestAccessToken,
+  uploadFileToDrive,
+} from "@/lib/drive";
+import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
+
+export function FormsView() {
+  const templates = useStore((s) => s.templates);
+  const submissions = useStore((s) => s.submissions);
+
+  const [activeTemplate, setActiveTemplate] = useState<DocumentTemplate | null>(null);
+
+  const recentSubmissions = useMemo(
+    () => submissions.slice(0, 5),
+    [submissions]
+  );
+
+  return (
+    <div className="space-y-4">
+      <header className="px-1">
+        <h2 className="text-xl font-bold text-brand-ink">Formularios</h2>
+        <p className="text-sm text-muted-foreground mt-1">
+          Toca un documento del menú para diligenciar su formulario. Los campos
+          vinculados a empresa o actividad se mostrarán como listas
+          desplegables.
+        </p>
+      </header>
+
+      {templates.length === 0 ? (
+        <EmptyState />
+      ) : (
+        <>
+          {/* Menú de iconos de plantillas */}
+          <div>
+            <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold mb-2 px-1">
+              Documentos disponibles
+            </p>
+            <div className="grid grid-cols-4 gap-3">
+              {templates.map((t) => {
+                const Icon = getIcon(t.icon);
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setActiveTemplate(t)}
+                    className="flex flex-col items-center gap-1.5 group"
+                  >
+                    <div className="size-16 rounded-2xl bg-brand-gradient flex items-center justify-center shadow-md group-hover:scale-105 group-active:scale-95 transition-transform">
+                      <Icon className="size-7 text-white" />
+                    </div>
+                    <span className="text-[11px] text-center text-brand-ink line-clamp-2 leading-tight font-medium w-full">
+                      {t.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Envíos recientes */}
+          {recentSubmissions.length > 0 && (
+            <div>
+              <div className="flex items-center gap-2 mb-2 px-1">
+                <History className="size-4 text-[#105090]" />
+                <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">
+                  Envíos recientes
+                </p>
+              </div>
+              <div className="space-y-2">
+                {recentSubmissions.map((s) => (
+                  <RecentSubmissionRow key={s.id} submission={s} />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {activeTemplate && (
+        <FormFillSheet
+          template={activeTemplate}
+          open={!!activeTemplate}
+          onOpenChange={(v) => !v && setActiveTemplate(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function EmptyState() {
+  return (
+    <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-[#C9D6E5] bg-white/50">
+      <FileStack className="size-12 mx-auto text-[#7090D0] mb-3" />
+      <p className="font-medium text-brand-ink">No hay plantillas</p>
+      <p className="text-sm text-muted-foreground mt-1">
+        Primero sube documentos en la pestaña <b>Plantillas</b> para poder
+        diligenciarlos aquí.
+      </p>
+    </div>
+  );
+}
+
+function RecentSubmissionRow({ submission }: { submission: FormSubmission }) {
+  const isDrive = submission.status === "saved-drive";
+  return (
+    <Card className="p-3 flex items-center gap-3">
+      <div
+        className={`size-9 rounded-lg flex items-center justify-center shrink-0 ${
+          isDrive
+            ? "bg-green-100 text-green-700"
+            : submission.status === "error"
+            ? "bg-red-100 text-red-700"
+            : "bg-brand-gradient-soft text-[#105090]"
+        }`}
+      >
+        {isDrive ? (
+          <CheckCircle2 className="size-5" />
+        ) : submission.status === "error" ? (
+          <Info className="size-5" />
+        ) : (
+          <FileText className="size-5" />
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium truncate">
+          {submission.templateName}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {new Date(submission.createdAt).toLocaleString("es-CO")}
+          {submission.driveFolderName && ` · ${submission.driveFolderName}`}
+        </p>
+      </div>
+      {isDrive && submission.driveFileUrl && (
+        <a
+          href={submission.driveFileUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="text-[#1050B0] hover:text-[#105090]"
+        >
+          <ExternalLink className="size-4" />
+        </a>
+      )}
+    </Card>
+  );
+}
+
+// ============================================================
+// Sheet para diligenciar el formulario de una plantilla
+// ============================================================
+function FormFillSheet({
+  template,
+  open,
+  onOpenChange,
+}: {
+  template: DocumentTemplate;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const companies = useStore((s) => s.companies);
+  const activities = useStore((s) => s.activities);
+  const driveConfig = useStore((s) => s.driveConfig);
+  const addSubmission = useStore((s) => s.addSubmission);
+  const updateSubmission = useStore((s) => s.updateSubmission);
+
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [progressLabel, setProgressLabel] = useState("");
+
+  const Icon = getIcon(template.icon);
+
+  function setValue(fieldId: string, value: string) {
+    setValues((v) => ({ ...v, [fieldId]: value }));
+  }
+
+  function resetForm() {
+    setValues({});
+  }
+
+  function validate(): string | null {
+    for (const f of template.fields) {
+      if (f.required && !(values[f.id] ?? "").trim()) {
+        return `El campo "${f.label}" es obligatorio`;
+      }
+    }
+    return null;
+  }
+
+  async function handleSave() {
+    const error = validate();
+    if (error) {
+      toast.error(error);
+      return;
+    }
+
+    const submission = addSubmission({
+      templateId: template.id,
+      templateName: template.name,
+      data: values,
+    });
+
+    setSaving(true);
+    setProgress(10);
+    setProgressLabel("Generando documento…");
+
+    try {
+      // Generar PDF con los datos
+      const { content: pdfBase64 } = generateSubmissionPdf(template, submission);
+
+      setProgress(30);
+      setProgressLabel("Conectando con Google…");
+
+      // Verificar configuración de Drive
+      if (!driveConfig.clientId) {
+        throw new Error(
+          "No has configurado Google Drive. Ve a Ajustes para ingresar tu Client ID."
+        );
+      }
+      if (!driveConfig.folderId) {
+        throw new Error(
+          "No has seleccionado una carpeta de Drive. Ve a Ajustes para elegirla."
+        );
+      }
+
+      // Solicitar token OAuth (interactivo, primera vez pide consentimiento)
+      setProgress(50);
+      setProgressLabel("Autenticando…");
+      const accessToken = await requestAccessToken(
+        driveConfig.clientId,
+        true
+      );
+
+      // Subir PDF generado
+      setProgress(70);
+      setProgressLabel("Subiendo formulario…");
+      const fileName = buildSubmissionFileName(template);
+      const uploaded = await uploadFileToDrive(
+        accessToken,
+        {
+          name: fileName,
+          mimeType: "application/pdf",
+          content: pdfBase64,
+          isBase64: true,
+        },
+        driveConfig.folderId
+      );
+
+      setProgress(90);
+      setProgressLabel("Subiendo documento original…");
+
+      // Opcionalmente subir el documento original de la plantilla
+      try {
+        const originalBase64 = dataUrlToBase64(template.fileDataUrl);
+        const originalMime = mimeTypeFromDataUrl(template.fileDataUrl);
+        const originalName = `${template.name}_${new Date().toISOString().slice(0, 10)}_${template.fileName}`;
+        await uploadFileToDrive(
+          accessToken,
+          {
+            name: originalName,
+            mimeType: originalMime,
+            content: originalBase64,
+            isBase64: true,
+          },
+          driveConfig.folderId
+        );
+      } catch {
+        // Si falla la subida del original, no rompemos el flujo principal
+        console.warn("No se pudo subir el archivo original");
+      }
+
+      setProgress(100);
+      setProgressLabel("¡Guardado!");
+
+      updateSubmission(submission.id, {
+        status: "saved-drive",
+        driveFileId: uploaded.id,
+        driveFileUrl: uploaded.webViewLink,
+        driveFolderId: driveConfig.folderId,
+        driveFolderName: driveConfig.folderName,
+      });
+
+      toast.success("Formulario guardado en Google Drive", {
+        description: `Carpeta: ${driveConfig.folderName}`,
+        action: uploaded.webViewLink
+          ? {
+              label: "Abrir",
+              onClick: () => window.open(uploaded.webViewLink, "_blank"),
+            }
+          : undefined,
+      });
+
+      resetForm();
+      onOpenChange(false);
+    } catch (e: any) {
+      console.error(e);
+      updateSubmission(submission.id, {
+        status: "error",
+        errorMessage: e?.message ?? String(e),
+      });
+      toast.error("No se pudo guardar en Drive", {
+        description: e?.message ?? "Error desconocido",
+      });
+    } finally {
+      setSaving(false);
+      setTimeout(() => {
+        setProgress(0);
+        setProgressLabel("");
+      }, 1500);
+    }
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        className="h-[92vh] max-w-md mx-auto rounded-t-2xl p-0 flex flex-col"
+      >
+        <SheetHeader className="px-4 py-3 border-b border-[#C9D6E5] bg-brand-gradient text-white">
+          <div className="flex items-center gap-3">
+            <div className="size-10 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+              <Icon className="size-5" />
+            </div>
+            <div className="flex-1 min-w-0 text-left">
+              <SheetTitle className="text-white text-base truncate">
+                {template.name}
+              </SheetTitle>
+              <SheetDescription className="text-white/80 text-xs">
+                Diligencia el formulario y guárdalo en Drive
+              </SheetDescription>
+            </div>
+          </div>
+        </SheetHeader>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {template.description && (
+            <div className="rounded-lg bg-brand-gradient-soft p-3 text-sm">
+              {template.description}
+            </div>
+          )}
+
+          {/* Drive status */}
+          <DriveStatusBanner />
+
+          {template.fields.map((field) => (
+            <FieldRenderer
+              key={field.id}
+              field={field}
+              value={values[field.id] ?? ""}
+              onChange={(v) => setValue(field.id, v)}
+              companies={companies}
+              activities={activities}
+            />
+          ))}
+        </div>
+
+        <div className="border-t border-[#C9D6E5] p-3 bg-white space-y-2">
+          {saving && (
+            <div className="space-y-1">
+              <Progress value={progress} className="h-2" />
+              <p className="text-xs text-center text-muted-foreground">
+                {progressLabel}
+              </p>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => onOpenChange(false)}
+              disabled={saving}
+              className="flex-1"
+            >
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleSave}
+              disabled={saving}
+              className="flex-1 bg-brand-gradient text-white"
+            >
+              <CloudUpload className="size-4" />
+              {saving ? "Guardando…" : "Guardar en Drive"}
+            </Button>
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function DriveStatusBanner() {
+  const driveConfig = useStore((s) => s.driveConfig);
+  if (driveConfig.folderId && driveConfig.clientId) {
+    return (
+      <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
+        <CheckCircle2 className="size-4 text-green-700 shrink-0 mt-0.5" />
+        <div className="flex-1 text-xs">
+          <p className="font-semibold text-green-900">Drive configurado</p>
+          <p className="text-green-800">
+            Carpeta: <b>{driveConfig.folderName ?? "—"}</b>
+            {driveConfig.userEmail && (
+              <> · Cuenta: {driveConfig.userEmail}</>
+            )}
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
+      <Info className="size-4 text-amber-700 shrink-0 mt-0.5" />
+      <div className="flex-1 text-xs">
+        <p className="font-semibold text-amber-900">
+          Drive sin configurar
+        </p>
+        <p className="text-amber-800">
+          Ve a la pestaña <b>Ajustes</b> para conectar tu cuenta de Google
+          Drive. Mientras tanto, el formulario se guardará solo localmente.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Renderiza un campo según su tipo
+// ============================================================
+function FieldRenderer({
+  field,
+  value,
+  onChange,
+  companies,
+  activities,
+}: {
+  field: TemplateField;
+  value: string;
+  onChange: (v: string) => void;
+  companies: { id: string; name: string; logoDataUrl: string | null }[];
+  activities: { id: string; name: string; color?: string }[];
+}) {
+  const label = (
+    <Label className="text-sm font-medium flex items-center gap-1">
+      {field.label}
+      {field.required && <span className="text-destructive">*</span>}
+    </Label>
+  );
+
+  const content = () => {
+    switch (field.type) {
+      case "textarea":
+        return (
+          <Textarea
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder}
+            rows={3}
+          />
+        );
+      case "number":
+        return (
+          <Input
+            type="number"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder ?? "0"}
+            inputMode="numeric"
+          />
+        );
+      case "date":
+        return (
+          <Input
+            type="date"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        );
+      case "email":
+        return (
+          <Input
+            type="email"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder ?? "correo@ejemplo.com"}
+            inputMode="email"
+          />
+        );
+      case "tel":
+        return (
+          <Input
+            type="tel"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder ?? "+57 …"}
+            inputMode="tel"
+          />
+        );
+      case "select":
+        return (
+          <Select value={value} onValueChange={onChange}>
+            <SelectTrigger>
+              <SelectValue placeholder="Selecciona…" />
+            </SelectTrigger>
+            <SelectContent>
+              {field.options?.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {opt}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        );
+      case "company":
+        return (
+          <Select value={value} onValueChange={onChange}>
+            <SelectTrigger>
+              <SelectValue
+                placeholder={
+                  companies.length === 0
+                    ? "No hay empresas registradas"
+                    : "Selecciona una empresa…"
+                }
+              />
+            </SelectTrigger>
+            <SelectContent>
+              {companies.map((c) => (
+                <SelectItem key={c.id} value={c.name}>
+                  {c.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        );
+      case "activity":
+        return (
+          <Select value={value} onValueChange={onChange}>
+            <SelectTrigger>
+              <SelectValue
+                placeholder={
+                  activities.length === 0
+                    ? "No hay actividades registradas"
+                    : "Selecciona una actividad…"
+                }
+              />
+            </SelectTrigger>
+            <SelectContent>
+              {activities.map((a) => (
+                <SelectItem key={a.id} value={a.name}>
+                  {a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        );
+      default:
+        return (
+          <Input
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder}
+          />
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {label}
+      {content()}
+    </div>
+  );
+}

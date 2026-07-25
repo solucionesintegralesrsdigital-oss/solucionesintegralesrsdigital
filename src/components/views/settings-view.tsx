@@ -1,0 +1,354 @@
+"use client";
+
+import { useState } from "react";
+import { useStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card } from "@/components/ui/card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import {
+  Settings,
+  Key,
+  FolderOpen,
+  LogIn,
+  FolderCheck,
+  ExternalLink,
+  AlertTriangle,
+  Trash2,
+  Loader2,
+  CheckCircle2,
+  Info,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  requestAccessToken,
+  getUserEmail,
+  pickDriveFolder,
+} from "@/lib/drive";
+
+export function SettingsView() {
+  const driveConfig = useStore((s) => s.driveConfig);
+  const setDriveConfig = useStore((s) => s.setDriveConfig);
+  const clearDriveConfig = useStore((s) => s.clearDriveConfig);
+  const resetAll = useStore((s) => s.resetAll);
+
+  const [clientId, setClientId] = useState(driveConfig.clientId);
+  const [apiKey, setApiKey] = useState(driveConfig.apiKey);
+  const [authenticating, setAuthenticating] = useState(false);
+  const [pickingFolder, setPickingFolder] = useState(false);
+
+  function handleSaveCreds() {
+    if (!clientId.trim()) {
+      toast.error("El Client ID es obligatorio");
+      return;
+    }
+    setDriveConfig({
+      clientId: clientId.trim(),
+      apiKey: apiKey.trim(),
+      folderId: null,
+      folderName: null,
+      userEmail: null,
+    });
+    toast.success("Credenciales guardadas. Ahora conecta tu cuenta.");
+  }
+
+  async function handleConnect() {
+    if (!clientId.trim()) {
+      toast.error("Primero ingresa tu Client ID");
+      return;
+    }
+    setAuthenticating(true);
+    try {
+      const token = await requestAccessToken(clientId.trim(), true);
+      const email = await getUserEmail(token);
+      setDriveConfig({ userEmail: email });
+      toast.success("Cuenta de Google conectada", {
+        description: email ?? undefined,
+      });
+    } catch (e: any) {
+      console.error(e);
+      toast.error("No se pudo conectar", {
+        description: e?.message ?? "Error desconocido",
+      });
+    } finally {
+      setAuthenticating(false);
+    }
+  }
+
+  async function handlePickFolder() {
+    if (!clientId.trim() || !apiKey.trim()) {
+      toast.error("Necesitas Client ID y API Key");
+      return;
+    }
+    setPickingFolder(true);
+    try {
+      const token = await requestAccessToken(clientId.trim(), false);
+      const picked = await pickDriveFolder({
+        apiKey: apiKey.trim(),
+        clientId: clientId.trim(),
+        accessToken: token,
+      });
+      if (picked) {
+        setDriveConfig({
+          folderId: picked.id,
+          folderName: picked.name,
+        });
+        toast.success("Carpeta seleccionada", {
+          description: picked.name,
+        });
+      }
+    } catch (e: any) {
+      console.error(e);
+      toast.error("Error al seleccionar carpeta", {
+        description: e?.message ?? "Error desconocido",
+      });
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
+  function handleDisconnect() {
+    clearDriveConfig();
+    setClientId("");
+    setApiKey("");
+    toast.success("Configuración de Drive eliminada");
+  }
+
+  return (
+    <div className="space-y-4">
+      <header className="px-1">
+        <h2 className="text-xl font-bold text-brand-ink">Ajustes</h2>
+        <p className="text-sm text-muted-foreground mt-1">
+          Configura Google Drive para guardar automáticamente los formularios
+          diligenciados.
+        </p>
+      </header>
+
+      {/* Instrucciones */}
+      <Card className="p-4 bg-brand-gradient-soft border-[#7090D0]">
+        <div className="flex items-start gap-3">
+          <Info className="size-5 text-[#105090] shrink-0 mt-0.5" />
+          <div className="text-sm space-y-2">
+            <p className="font-semibold text-brand-ink">
+              ¿Cómo obtener las credenciales de Google?
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-muted-foreground text-xs">
+              <li>
+                Entra a{" "}
+                <a
+                  href="https://console.cloud.google.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[#1050B0] underline inline-flex items-center gap-0.5"
+                >
+                  Google Cloud Console
+                  <ExternalLink className="size-3" />
+                </a>
+              </li>
+              <li>Crea o selecciona un proyecto</li>
+              <li>
+                Habilita <b>Google Drive API</b> y <b>Google Picker API</b>
+              </li>
+              <li>
+                Crea credenciales OAuth 2.0 (tipo <b>Web application</b>)
+              </li>
+              <li>
+                En <b>Authorized JavaScript origins</b> agrega el origen de
+                esta app (la URL que ves en el navegador)
+              </li>
+              <li>Crea también una <b>API Key</b> y restríngela a Drive API</li>
+              <li>Copia aquí el <b>Client ID</b> y el <b>API Key</b></li>
+            </ol>
+          </div>
+        </div>
+      </Card>
+
+      {/* Credenciales */}
+      <Card className="p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Key className="size-4 text-[#105090]" />
+          <h3 className="font-semibold">Credenciales de Google</h3>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="client-id">OAuth Client ID</Label>
+          <Input
+            id="client-id"
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+            placeholder="xxxxx.apps.googleusercontent.com"
+            type="text"
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="api-key">API Key</Label>
+          <Input
+            id="api-key"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="AIza…"
+            type="text"
+          />
+        </div>
+
+        <Button
+          onClick={handleSaveCreds}
+          variant="outline"
+          className="w-full"
+        >
+          Guardar credenciales
+        </Button>
+      </Card>
+
+      {/* Conexión */}
+      <Card className="p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <LogIn className="size-4 text-[#105090]" />
+          <h3 className="font-semibold">Cuenta de Google</h3>
+        </div>
+
+        {driveConfig.userEmail ? (
+          <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
+            <CheckCircle2 className="size-4 text-green-700 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <p className="font-semibold text-green-900">Conectado</p>
+              <p className="text-green-800">{driveConfig.userEmail}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
+            <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-900">
+              Aún no has conectado tu cuenta. Necesario para subir archivos a
+              Drive.
+            </p>
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <Button
+            onClick={handleConnect}
+            disabled={authenticating || !clientId.trim()}
+            className="flex-1 bg-brand-gradient text-white"
+          >
+            {authenticating ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <LogIn className="size-4" />
+            )}
+            {driveConfig.userEmail ? "Reconectar" : "Conectar cuenta"}
+          </Button>
+          {driveConfig.userEmail && (
+            <Button onClick={handleDisconnect} variant="outline">
+              Desconectar
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      {/* Carpeta destino */}
+      <Card className="p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <FolderOpen className="size-4 text-[#105090]" />
+          <h3 className="font-semibold">Carpeta de destino</h3>
+        </div>
+
+        {driveConfig.folderName ? (
+          <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
+            <FolderCheck className="size-4 text-green-700 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <p className="font-semibold text-green-900">Carpeta elegida</p>
+              <p className="text-green-800 truncate">{driveConfig.folderName}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
+            <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-900">
+              No has seleccionado una carpeta. Los formularios se guardarán en
+              esta carpeta de Drive.
+            </p>
+          </div>
+        )}
+
+        <Button
+          onClick={handlePickFolder}
+          disabled={
+            pickingFolder ||
+            !clientId.trim() ||
+            !apiKey.trim()
+          }
+          variant="outline"
+          className="w-full"
+        >
+          {pickingFolder ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <FolderOpen className="size-4" />
+          )}
+          {driveConfig.folderName ? "Cambiar carpeta" : "Elegir carpeta"}
+        </Button>
+      </Card>
+
+      {/* Datos de la app */}
+      <Card className="p-4 space-y-3 border-destructive/30">
+        <div className="flex items-center gap-2">
+          <Settings className="size-4 text-destructive" />
+          <h3 className="font-semibold">Zona avanzada</h3>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Borra todos los datos locales (empresas, actividades, plantillas,
+          envíos y configuración de Drive) almacenados en este dispositivo.
+        </p>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="outline" className="w-full text-destructive">
+              <Trash2 className="size-4" />
+              Borrar todos los datos
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                ¿Borrar todos los datos?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                Se eliminarán todas las empresas, actividades, plantillas y
+                envíos guardados localmente. Esta acción no se puede deshacer.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancelar</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  resetAll();
+                  setClientId("");
+                  setApiKey("");
+                  toast.success("Todos los datos fueron borrados");
+                }}
+                className="bg-destructive text-white hover:bg-destructive/90"
+              >
+                Borrar todo
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </Card>
+
+      <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
+        DocFlow Móvil · v1.0 · Datos almacenados solo en este dispositivo
+      </p>
+    </div>
+  );
+}

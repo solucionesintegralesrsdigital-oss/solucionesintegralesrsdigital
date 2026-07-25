@@ -1,0 +1,98 @@
+// ============================================================
+// DocFlow Móvil - Tipos de datos principales
+// ============================================================
+
+/** Empresa registrada por el usuario (vista 1) */
+export type Company = {
+  id: string;
+  name: string;
+  logoDataUrl: string | null; // base64 del logo cargado
+  nit?: string; // identificación fiscal opcional
+  createdAt: number;
+};
+
+/** Actividad registrada por el usuario (vista 2) */
+export type Activity = {
+  id: string;
+  name: string;
+  description?: string;
+  color?: string; // código hex opcional para distinguir actividades
+  createdAt: number;
+};
+
+/** Tipos de campo disponibles para las plantillas */
+export type FieldType =
+  | "text"
+  | "textarea"
+  | "number"
+  | "date"
+  | "email"
+  | "tel"
+  | "select"
+  | "company" // lista desplegable de empresas
+  | "activity"; // lista desplegable de actividades
+
+/** Definición de un campo dentro de una plantilla */
+export type TemplateField = {
+  id: string;
+  label: string;
+  type: FieldType;
+  required: boolean;
+  placeholder?: string;
+  /** Solo para tipo 'select': opciones separadas */
+  options?: string[];
+  /** valor por defecto */
+  defaultValue?: string;
+};
+
+/** Plantilla de documento subida por el usuario (vista 3) */
+export type DocumentTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  /** Nombre del icono Lucide */
+  icon: string;
+  /** Archivo subido */
+  fileName: string;
+  fileDataUrl: string; // base64 data URL
+  fileSize: number;
+  mimeType: string;
+  /** Campos del formulario asociado */
+  fields: TemplateField[];
+  createdAt: number;
+};
+
+/** Una entrega diligenciada de una plantilla (vista 4) */
+export type FormSubmission = {
+  id: string;
+  templateId: string;
+  templateName: string;
+  data: Record<string, string>;
+  createdAt: number;
+  /** Resultado del guardado en Drive */
+  driveFileId?: string;
+  driveFileUrl?: string;
+  driveFolderId?: string;
+  driveFolderName?: string;
+  status: "draft" | "saved-locally" | "saved-drive" | "error";
+  errorMessage?: string;
+};
+
+/** Configuración de Google Drive */
+export type DriveConfig = {
+  clientId: string;
+  apiKey: string;
+  /** ID de la carpeta seleccionada en Drive */
+  folderId: string | null;
+  folderName: string | null;
+  /** Email del usuario autenticado */
+  userEmail?: string | null;
+};
+
+/** Pestañas principales de la app */
+export type TabKey =
+  | "companies"
+  | "activities"
+  | "templates"
+  | "forms"
+  | "settings";
