@@ -2,11 +2,26 @@
 
 import { useState } from "react";
 import { useStore } from "@/lib/store";
+import { useAuth } from "@/hooks/use-auth";
+import { LoginView } from "@/components/auth/login-view";
+import { RegisterView } from "@/components/auth/register-view";
 import { CompaniesView } from "@/components/views/companies-view";
 import { ActivitiesView } from "@/components/views/activities-view";
 import { TemplatesView } from "@/components/views/templates-view";
 import { FormsView } from "@/components/views/forms-view";
 import { SettingsView } from "@/components/views/settings-view";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import type { TabKey } from "@/lib/types";
 import {
   Building2,
@@ -14,7 +29,12 @@ import {
   FileStack,
   FileText,
   Settings,
+  LogOut,
+  Loader2,
+  Shield,
+  User as UserIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 const TABS: {
   key: TabKey;
@@ -28,7 +48,41 @@ const TABS: {
   { key: "settings", label: "Ajustes", icon: Settings },
 ];
 
+type AuthScreen = "login" | "register";
+
 export function MobileShell() {
+  const { user, loading, logout } = useAuth();
+  const [authScreen, setAuthScreen] = useState<AuthScreen>("login");
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-brand-gradient flex items-center justify-center">
+        <div className="text-center text-white">
+          <Loader2 className="size-10 animate-spin mx-auto mb-3" />
+          <p className="text-sm">Cargando DocFlow Móvil…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return authScreen === "login" ? (
+      <LoginView onGoToRegister={() => setAuthScreen("register")} />
+    ) : (
+      <RegisterView onGoToLogin={() => setAuthScreen("login")} />
+    );
+  }
+
+  return <AppShell user={user} onLogout={logout} />;
+}
+
+function AppShell({
+  user,
+  onLogout,
+}: {
+  user: NonNullable<ReturnType<typeof useAuth>["user"]>;
+  onLogout: () => void;
+}) {
   const [tab, setTab] = useState<TabKey>("companies");
   const companies = useStore((s) => s.companies);
   const activities = useStore((s) => s.activities);
@@ -43,18 +97,24 @@ export function MobileShell() {
     settings: driveConfig.folderId ? 1 : 0,
   };
 
+  const isAdmin = user.role === "ADMINISTRADOR";
+
+  async function handleLogout() {
+    await onLogout();
+    toast.success("Sesión cerrada");
+  }
+
   return (
     <div className="min-h-screen bg-brand-gradient-soft flex justify-center">
-      {/* Marco móvil: ancho máximo 480px en desktop, full-screen en móvil */}
       <div className="w-full max-w-md bg-background flex flex-col relative min-h-screen">
-        {/* Header con logo */}
-        <header className="bg-brand-gradient text-white px-4 pt-5 pb-4 sticky top-0 z-30">
+        {/* Header con logo + datos de usuario */}
+        <header className="bg-brand-gradient text-white px-4 pt-4 pb-3 sticky top-0 z-30">
           <div className="flex items-center gap-3">
             <div className="size-10 rounded-xl bg-white/15 backdrop-blur flex items-center justify-center shrink-0 overflow-hidden p-1">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src="/logo.png"
-                alt="DocFlow"
+                alt="Soluciones"
                 className="w-full h-full object-contain"
               />
             </div>
@@ -65,6 +125,69 @@ export function MobileShell() {
               <p className="text-xs text-white/80">
                 Gestión documental con Google Drive
               </p>
+            </div>
+            {/* Cerrar sesión */}
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-white hover:bg-white/15 hover:text-white h-9 px-2"
+                  aria-label="Cerrar sesión"
+                >
+                  <LogOut className="size-4" />
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>¿Cerrar sesión?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Tu sesión se cerrará en este dispositivo. Podrás volver a
+                    ingresar con tu usuario y contraseña.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={handleLogout}
+                    className="bg-destructive text-white hover:bg-destructive/90"
+                  >
+                    Cerrar sesión
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+
+          {/* Barra de usuario */}
+          <div className="mt-3 flex items-center gap-3 bg-white/10 backdrop-blur rounded-xl px-3 py-2">
+            <div className="size-9 rounded-full bg-white/20 flex items-center justify-center overflow-hidden shrink-0">
+              {user.photoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={user.photoUrl}
+                  alt={user.fullName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <UserIcon className="size-4" />
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold truncate">{user.fullName}</p>
+              <p className="text-[11px] text-white/80 truncate">
+                @{user.username} · {user.email}
+              </p>
+            </div>
+            <div
+              className={`text-[10px] font-bold px-2 py-1 rounded-full flex items-center gap-1 ${
+                isAdmin
+                  ? "bg-amber-400 text-amber-950"
+                  : "bg-white/20 text-white"
+              }`}
+            >
+              <Shield className="size-3" />
+              {isAdmin ? "Admin" : "Gestor"}
             </div>
           </div>
         </header>
