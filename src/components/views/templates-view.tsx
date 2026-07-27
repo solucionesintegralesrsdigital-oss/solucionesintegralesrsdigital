@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { v4 as uuid } from "uuid";
 import { useStore } from "@/lib/store";
+import { parseTemplateFields } from "@/lib/template-parser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -52,6 +53,10 @@ import {
   Phone,
   Type,
   AlignLeft,
+  Wand2,
+  Loader2,
+  RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FieldType, TemplateField } from "@/lib/types";
@@ -260,9 +265,13 @@ function TemplateDialog({
     dataUrl: string;
     size: number;
     mimeType: string;
+    file?: File;
   } | null>(null);
   const [fields, setFields] = useState<TemplateField[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [parsing, setParsing] = useState(false);
+  const [parseSource, setParseSource] = useState<string>("");
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
 
   function syncFromEditing() {
     if (editing) {
@@ -276,14 +285,69 @@ function TemplateDialog({
         mimeType: editing.mimeType,
       });
       setFields(editing.fields.map((f) => ({ ...f })));
+      setParseSource("");
+      setParseWarnings([]);
     } else {
       setName("");
       setDescription("");
       setIcon("file-text");
       setFileInfo(null);
       setFields([]);
+      setParseSource("");
+      setParseWarnings([]);
     }
     setFileError(null);
+    setParsing(false);
+  }
+
+  // Ejecuta el parser sobre el File seleccionado y rellena `fields`
+  async function runAutoDetect(file: File) {
+    setParsing(true);
+    setParseWarnings([]);
+    setParseSource("");
+    try {
+      const result = await parseTemplateFields(file);
+      setParseSource(result.source);
+      setParseWarnings(result.warnings);
+      if (result.fields.length > 0) {
+        // Si ya había campos manuales, los conservamos y agregamos los nuevos
+        // evitando duplicados por etiqueta
+        setFields((prev) => {
+          const existing = new Set(
+            prev.map((f) =>
+              f.label
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .trim()
+            )
+          );
+          const nuevos = result.fields.filter((f) => {
+            const k = f.label
+              .toLowerCase()
+              .normalize("NFD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .trim();
+            return !existing.has(k);
+          });
+          return [...prev, ...nuevos];
+        });
+        toast.success(
+          `Se detectaron ${result.fields.length} campo${
+            result.fields.length === 1 ? "" : "s"
+          } automáticamente`
+        );
+      } else {
+        toast.info(
+          "No se detectaron campos. Puedes agregarlos manualmente abajo."
+        );
+      }
+    } catch (err) {
+      console.error("[auto-detect] error:", err);
+      toast.error("No se pudo analizar el documento");
+    } finally {
+      setParsing(false);
+    }
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -300,11 +364,14 @@ function TemplateDialog({
         dataUrl: reader.result as string,
         size: file.size,
         mimeType: file.type || "application/octet-stream",
+        file,
       });
       setFileError(null);
       if (!name) {
         setName(file.name.replace(/\.[^.]+$/, ""));
       }
+      // Lanzar detección automática
+      runAutoDetect(file);
     };
     reader.readAsDataURL(file);
   }
@@ -437,12 +504,31 @@ function TemplateDialog({
                     {(fileInfo.size / 1024).toFixed(0)} KB
                   </p>
                 </div>
+                {fileInfo.file && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 px-2"
+                    disabled={parsing}
+                    onClick={() => runAutoDetect(fileInfo.file!)}
+                    title="Volver a analizar"
+                  >
+                    <RefreshCw
+                      className={`size-4 ${parsing ? "animate-spin" : ""}`}
+                    />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
                   className="h-8 px-2 text-destructive"
-                  onClick={() => setFileInfo(null)}
+                  onClick={() => {
+                    setFileInfo(null);
+                    setParseSource("");
+                    setParseWarnings([]);
+                  }}
                 >
                   <X className="size-4" />
                 </Button>
@@ -450,6 +536,48 @@ function TemplateDialog({
             )}
             {fileError && (
               <p className="text-xs text-destructive">{fileError}</p>
+            )}
+
+            {/* Estado del análisis automático */}
+            {fileInfo && (parsing || parseSource) && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
+                  parsing
+                    ? "border-[#1050B0] bg-brand-gradient-soft text-[#105090]"
+                    : "border-[#C9D6E5] bg-white text-muted-foreground"
+                }`}
+              >
+                {parsing ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin shrink-0 mt-0.5" />
+                    <span>
+                      Analizando documento y detectando campos
+                      automáticamente…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="size-4 text-[#1050B0] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p>
+                        {parseSource === "pdf" && "PDF analizado"}
+                        {parseSource === "docx" && "DOCX analizado"}
+                        {parseSource === "text" && "Texto analizado"}
+                        {parseSource === "unknown" &&
+                          "Sin detección automática"}
+                        {" · "}
+                        {fields.length} campo{fields.length === 1 ? "" : "s"}{" "}
+                        en el formulario
+                      </p>
+                      {parseWarnings.slice(0, 1).map((w, i) => (
+                        <p key={i} className="italic">
+                          {w}
+                        </p>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
 
@@ -506,7 +634,14 @@ function TemplateDialog({
           {/* Campos del formulario */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <Label>Campos del formulario</Label>
+              <Label className="flex items-center gap-1.5">
+                Campos del formulario
+                {fields.length > 0 && (
+                  <Badge variant="secondary" className="text-xs ml-1">
+                    {fields.length}
+                  </Badge>
+                )}
+              </Label>
               <Button
                 type="button"
                 size="sm"
@@ -520,10 +655,22 @@ function TemplateDialog({
             </div>
 
             {fields.length === 0 ? (
-              <p className="text-xs text-muted-foreground italic px-2 py-4 text-center rounded-lg border border-dashed border-[#C9D6E5]">
-                Aún no has agregado campos. Define qué información pedirá el
-                formulario.
-              </p>
+              <div className="text-xs text-muted-foreground italic px-3 py-4 text-center rounded-lg border border-dashed border-[#C9D6E5] space-y-2">
+                {parsing ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin mx-auto text-[#1050B0]" />
+                    <p>Analizando documento…</p>
+                  </>
+                ) : (
+                  <>
+                    <Wand2 className="size-5 mx-auto text-[#1050B0]" />
+                    <p>
+                      Al subir un documento, los campos se detectan
+                      automáticamente. También puedes agregarlos manualmente.
+                    </p>
+                  </>
+                )}
+              </div>
             ) : (
               <div className="space-y-2">
                 {fields.map((field, idx) => (
