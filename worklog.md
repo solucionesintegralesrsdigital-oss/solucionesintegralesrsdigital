@@ -54,3 +54,51 @@ Stage Summary:
 - Los campos detectados son editables (cambiar etiqueta, tipo, opciones, obligatoriedad) y se pueden agregar más manualmente.
 - Botón "Volver a analizar" permite re-ejecutar la detección sin re-subir el archivo.
 - El flujo completo subir → detectar → guardar → diligenciar funciona end-to-end en el navegador.
+
+---
+Task ID: improve-detection-and-logo
+Agent: main
+Task: Mejorar la detección de campos para identificar TODOS los campos del documento subido, y agregar el logo de la empresa al encabezado del PDF generado.
+
+Work Log:
+- Extraje el texto del DOCX real del usuario (`FORMATO DE ASISTENCIA GENERAL.docx`) usando mammoth para entender la estructura completa.
+- Identifiqué los problemas de detección:
+  1. Muchas etiquetas NO tenían `:` (TEMA A TRATAR, TEMATICA, LUGAR, RESPONSABLE DE ACTIVIDAD, Fecha, Hora inicio, Hora fin, FIRMA, OBJETIVO).
+  2. Las opciones de TIPO DE ACTIVIDAD estaban como `Capacitación____`, `Socialización_____`, etc. (palabra + underscore) y debían agruparse como un campo select con opciones.
+  3. La tabla con datos de asistentes pre-existentes (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA seguidos de 60 filas de datos) debía ignorarse.
+- Reescribí `template-parser.ts` con las siguientes mejoras:
+  - `matchHeaderLine()`: detecta etiquetas sin `:` en MAYÚSCULAS o Title Case (TEMA A TRATAR, LUGAR, FIRMA, etc.).
+  - `matchCheckboxOption()`: detecta patrones `Palabra____` y los agrupa con `peek-ahead` desde `Etiqueta:` para crear un select con opciones.
+  - Detección de bloque de tabla: cuando se ven >=2 cabeceras de columna consecutivas (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA), se entra en modo "tabla" y se ignoran todas las líneas subsiguientes hasta encontrar 2+ líneas vacías.
+  - `inferType()` mejorado: usa `testWord()` (palabra completa) en vez de prefijos sueltos para evitar falsos positivos (ej: "Diaz" ya no se interpreta como "día" → date).
+  - Sanitización de etiquetas mejorada con `cleanLabel()` que también elimina `:` finales.
+- Reescribí completamente `pdf-generator.ts`:
+  - Nuevo parámetro `options.company` con `{ name, logoDataUrl }`.
+  - Encabezado con logo a la izquierda (máx 80x80 pt) + nombre empresa (Helvetica-Bold 14pt) + título del formato (Helvetica 11pt).
+  - Línea separadora horizontal entre encabezado y cuerpo.
+  - Embebe el logo como XObject JPEG (`/Filter /DCTDecode`) en el PDF.
+  - Cálculo de xref por BYTES (no por caracteres) para evitar corrupción con datos binarios.
+  - Sanitiza NBSP → espacio normal para evitar problemas con parsers PDF.
+  - Solo soporta JPEG; PNG se convierte antes vía canvas.
+- Creé `image-convert.ts` con `convertToJpegDataUrl()` que usa `<canvas>` en el navegador para convertir cualquier imagen (PNG/JPEG) a JPEG con fondo blanco, escalado máximo a 400px.
+- Modifiqué `forms-view.tsx`:
+  - Agregué un selector de empresa "Empresa para el encabezado" arriba del formulario (independiente de los campos de la plantilla), con preview del logo.
+  - En `handleSave()`: busca el primer campo tipo `company` diligenciado; si no hay, usa el selector de encabezado.
+  - Convierte el logo PNG→JPEG antes de pasarlo a `generateSubmissionPdf()`.
+- Scripts de prueba:
+  - `scripts/extract-docx.ts` extrae texto de cualquier DOCX.
+  - `scripts/test-real-docx.ts` verifica el parser contra el DOCX real.
+  - `scripts/test-pdf-gen.ts` verifica el generador de PDF con logo de prueba.
+  - `scripts/test-pdf-real-logo.ts` verifica el generador con el logo REAL del usuario.
+- Verificación end-to-end en navegador:
+  - Subí el DOCX real → detectó 11 campos (todos los del formulario, sin las filas de tabla).
+  - TIPO DE ACTIVIDAD quedó como select con las 5 opciones: Capacitación, Socialización, Charla, Pausa Activa, Otro.
+  - Guardé la plantilla, abrí el formulario, seleccioné "Soluciones NEW S.A.S." en el selector de empresa → apareció preview del logo.
+  - El PDF generado incluye el logo en el encabezado (verificado con pdftoppm + análisis de píxeles) y el nombre de la empresa.
+  - qpdf confirma: "No syntax or stream encoding errors found".
+
+Stage Summary:
+- Detección de campos mejorada: ahora reconoce etiquetas sin `:` (headers en mayúsculas/Title Case), agrupa opciones `Palabra____` en selects, e ignora tablas con datos pre-existentes.
+- PDF con logo de empresa: el encabezado del PDF generado incluye el logo de la empresa seleccionada (convertido a JPEG si es PNG) junto al nombre de la empresa y el título del formato.
+- Selector de empresa siempre visible en el formulario, independiente de los campos de la plantilla.
+- PDFs válidos según qpdf/pdftotext/pdfinfo.

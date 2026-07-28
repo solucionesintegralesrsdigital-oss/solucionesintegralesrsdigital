@@ -42,6 +42,7 @@ import {
   ExternalLink,
   Info,
   History,
+  Building2,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField } from "@/lib/types";
@@ -53,6 +54,7 @@ import {
   uploadFileToDrive,
 } from "@/lib/drive";
 import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
+import { convertToJpegDataUrl } from "@/lib/image-convert";
 
 export function FormsView() {
   const templates = useStore((s) => s.templates);
@@ -212,6 +214,9 @@ function FormFillSheet({
   const updateSubmission = useStore((s) => s.updateSubmission);
 
   const [values, setValues] = useState<Record<string, string>>({});
+  // Empresa seleccionada para el encabezado del PDF (independiente de los
+  // campos de la plantilla — siempre se puede escoger)
+  const [headerCompanyName, setHeaderCompanyName] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
@@ -224,6 +229,7 @@ function FormFillSheet({
 
   function resetForm() {
     setValues({});
+    setHeaderCompanyName("");
   }
 
   function validate(): string | null {
@@ -253,8 +259,41 @@ function FormFillSheet({
     setProgressLabel("Generando documento…");
 
     try {
-      // Generar PDF con los datos
-      const { content: pdfBase64 } = generateSubmissionPdf(template, submission);
+      // Determinar la empresa seleccionada:
+      // 1) Si el formulario tiene un campo tipo "company" diligenciado, usar ese.
+      // 2) Si no, usar la empresa del selector de encabezado.
+      const companyField = template.fields.find(
+        (f) => f.type === "company" && (values[f.id] ?? "").trim()
+      );
+      const selectedCompanyName =
+        (companyField ? values[companyField.id] : "") ||
+        headerCompanyName ||
+        "";
+      const selectedCompany = selectedCompanyName
+        ? companies.find((c) => c.name === selectedCompanyName) ?? null
+        : null;
+
+      // Convertir el logo a JPEG (para embeber en el PDF)
+      let logoDataUrlForPdf: string | null =
+        selectedCompany?.logoDataUrl ?? null;
+      if (logoDataUrlForPdf) {
+        const converted = await convertToJpegDataUrl(logoDataUrlForPdf, 400);
+        if (converted) logoDataUrlForPdf = converted;
+      }
+
+      // Generar PDF con los datos y el logo de la empresa
+      const { content: pdfBase64 } = generateSubmissionPdf(
+        template,
+        submission,
+        {
+          company: selectedCompany
+            ? {
+                name: selectedCompany.name,
+                logoDataUrl: logoDataUrlForPdf,
+              }
+            : null,
+        }
+      );
 
       setProgress(30);
       setProgressLabel("Conectando con Google…");
@@ -389,6 +428,66 @@ function FormFillSheet({
 
           {/* Drive status */}
           <DriveStatusBanner />
+
+          {/* Selector de empresa para el encabezado del PDF */}
+          <div className="rounded-lg border border-[#C9D6E5] bg-white p-3 space-y-2">
+            <Label className="text-sm font-medium flex items-center gap-1.5">
+              <Building2 className="size-4 text-[#105090]" />
+              Empresa para el encabezado
+              <span className="text-xs text-muted-foreground font-normal">
+                (su logo aparecerá en el PDF)
+              </span>
+            </Label>
+            <Select
+              value={headerCompanyName}
+              onValueChange={setHeaderCompanyName}
+            >
+              <SelectTrigger>
+                <SelectValue
+                  placeholder={
+                    companies.length === 0
+                      ? "No hay empresas registradas"
+                      : "Selecciona una empresa…"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {companies.map((c) => (
+                  <SelectItem key={c.id} value={c.name}>
+                    <span className="flex items-center gap-2">
+                      {c.logoDataUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.logoDataUrl}
+                          alt=""
+                          className="size-5 object-contain"
+                        />
+                      )}
+                      {c.name}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {headerCompanyName &&
+              companies.find((c) => c.name === headerCompanyName)
+                ?.logoDataUrl && (
+                <div className="flex items-center gap-2 rounded-md bg-brand-gradient-soft p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={
+                      companies.find((c) => c.name === headerCompanyName)
+                        ?.logoDataUrl ?? ""
+                    }
+                    alt="Logo"
+                    className="h-8 w-auto object-contain"
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    Logo listo para incluir en el encabezado del PDF
+                  </span>
+                </div>
+              )}
+          </div>
 
           {template.fields.map((field) => (
             <FieldRenderer

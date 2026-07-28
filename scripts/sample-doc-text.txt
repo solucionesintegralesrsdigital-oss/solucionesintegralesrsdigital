@@ -1,0 +1,674 @@
+
+
+TIPO DE ACTIVIDAD:
+
+Capacitación____
+
+Socialización_____
+
+Charla____
+
+Pausa Activa___
+
+Otro____
+
+TEMA A TRATAR
+
+
+
+TEMATICA
+
+
+
+DIRIGIDO A:
+
+
+
+LUGAR
+
+RESPONSABLE DE ACTIVIDAD
+
+
+
+
+
+Fecha
+
+Hora inicio
+
+Hora fin
+
+FIRMA
+
+
+
+
+
+
+
+
+
+OBJETIVO DE LA ACITIVDAD 
+
+
+
+
+
+
+
+
+
+
+
+N°
+
+NOMBRE Y APELLIDO
+
+CEDULA
+
+CARGO
+
+FIRMA
+
+1
+
+ Anaya Nisperuza Carlos Mario
+
+70529855
+
+
+
+
+
+2
+
+ Anaya Rivera Carlos Andres
+
+1033366239
+
+
+
+
+
+3
+
+ Berona Morales Albeiro Jose
+
+1003093025
+
+
+
+
+
+4
+
+ Callejas Bonolis Angel Dario
+
+1007340509
+
+
+
+
+
+5
+
+Carrascal Yepes Carlos Alberto
+
+70527291
+
+
+
+
+
+6
+
+Castro Bolivar Dionisio Alberto
+
+1003407647
+
+
+
+
+
+7
+
+ Causil Ramos Carlos Mario
+
+1033375758
+
+
+
+
+
+8
+
+ Correa Novoa Andres Felipe
+
+1007331699
+
+
+
+
+
+9
+
+Cuadrado Fernandez Jhon Geider
+
+1007674370
+
+
+
+
+
+10
+
+ Diaz Torres Jair Antonio
+
+1007397944
+
+
+
+
+
+11
+
+Escobar Blanco Cristian Mario 
+
+1035152078
+
+
+
+
+
+12
+
+Fuentes Blanco Delia Rocio 
+
+1033369009
+
+
+
+
+
+13
+
+Guerreros Hernandez Indis Jhoana
+
+1033376541
+
+
+
+
+
+14
+
+Julio Bruno Hernando Carlos
+
+1007398036
+
+
+
+
+
+15
+
+Macias Nisperuza Carlos Mario
+
+1033372494
+
+
+
+
+
+16
+
+Posada Eladio
+
+12113472
+
+
+
+
+
+17
+
+Ramirez Osorno Epifanio Hernando
+
+70522080
+
+
+
+
+
+18
+
+Ramos Villadiego Emira Luceira
+
+42654225
+
+
+
+
+
+19
+
+Salgado Restrepo Samir
+
+70531048
+
+
+
+
+
+20
+
+Arroyo Saez Daniel Alfonso
+
+1007686308
+
+
+
+
+
+21
+
+Betin Alvis Edgar Ebaristo
+
+78673866
+
+
+
+
+
+22
+
+Bravo Barrientos Hector Guillermo
+
+1033369196
+
+
+
+
+
+23
+
+Castro Tordecilla Carlos Ferney
+
+70529039
+
+
+
+
+
+24
+
+Correa Oquendo Edgar Dario
+
+70531274
+
+
+
+
+
+25
+
+Gonzalez Frias Menegildo
+
+70520717
+
+
+
+
+
+26
+
+Hernandez Galarcio Julio Miguel
+
+8189062
+
+
+
+
+
+27
+
+Humanes Castillo Carlos Mario
+
+1033373723
+
+
+
+
+
+28
+
+Humanes Castillo Fernando Jose
+
+1063653659
+
+
+
+
+
+29
+
+Patiño Toro Carlos Mario
+
+98497906
+
+
+
+
+
+30
+
+Prieto Romero Gustavo Ariel
+
+92186959
+
+
+
+
+
+31
+
+Saumeth Bello Wilmar Jose
+
+12593428
+
+
+
+
+
+32
+
+Saumeth Silva Heyder Jose
+
+1102802575
+
+
+
+
+
+33
+
+Soto Martinez Ivan David
+
+1124050373
+
+
+
+
+
+34
+
+Vellojin Espitia Jorge Mario
+
+1033372246
+
+
+
+
+
+35
+
+Alvarez Caro Jose Alfredo
+
+98619265
+
+
+
+
+
+36
+
+Arcia Poo Raul Fernando
+
+1033375128
+
+
+
+
+
+37
+
+Arrieta Carvajal Nalfi
+
+1067931959
+
+
+
+
+
+38
+
+Coronado Cogollo Carlos Daniel
+
+1193144701
+
+
+
+
+
+39
+
+Espinosa Colon Carlos Mario
+
+1033372586
+
+
+
+
+
+40
+
+Esquivel Montiel Jesus Antonio
+
+1063653408
+
+
+
+
+
+41
+
+Gonzalez Tordecilla Esneider
+
+1033372511
+
+
+
+
+
+42
+
+Guerrero Rebolledo Eliecer
+
+7487828
+
+
+
+
+
+43
+
+Gutierrez Doria Jonatan David
+
+1033375294
+
+
+
+
+
+44
+
+Moreno Leider Fernando
+
+1033375740
+
+
+
+
+
+45
+
+Osorio Monzon Andres Felipe
+
+1007298401
+
+
+
+
+
+46
+
+Pacheco Talaigua Rafael
+
+1001596115
+
+
+
+
+
+47
+
+Rebolledo Ortiz Gabriel
+
+1033372313
+
+
+
+
+
+48
+
+Romero Reyes Elver
+
+70530764
+
+
+
+
+
+49
+
+Salgado Oyola Fray Luis
+
+1033369101
+
+
+
+
+
+50
+
+Sanchez Ortega Keiner Jose
+
+1003093238
+
+
+
+
+
+51
+
+Velasquez Roqueme Alfredo Jose
+
+70528274
+
+
+
+
+
+52
+
+Villalba Alvarez Victor Alonso
+
+1063651247
+
+
+
+
+
+53
+
+Botero Ochoa Valentina
+
+1152455069
+
+
+
+
+
+54
+
+Botero Sanchez Carlos Mario
+
+70522834
+
+
+
+
+
+55
+
+Botero Sanchez Gloria Elena
+
+42652961
+
+
+
+
+
+56
+
+Bruno Diaz Jose Gregorio
+
+1033373226
+
+
+
+
+
+57
+
+Colorado Gonzalez Aleyda
+
+42653078
+
+
+
+
+
+58
+
+Corrales Cervantes Duvan Enrique
+
+1003093171
+
+
+
+
+
+59
+
+Jimenez Jimenez Nairo Antonio
+
+1063652639
+
+
+
+
+
+60
+
+Ochoa Londoño Alba Lucia
+
+43513655
+
+
+
+
+
+
+
