@@ -71,7 +71,7 @@ async function main() {
   };
 
   // 3. Generate PDF with the real company + logo
-  const result = generateSubmissionPdf(template, submission, {
+  const result = await generateSubmissionPdf(template, submission, {
     company: {
       name: "Soluciones NEW S.A.S.",
       logoDataUrl: jpegDataUrl,

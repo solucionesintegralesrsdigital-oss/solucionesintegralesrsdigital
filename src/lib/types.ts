@@ -26,11 +26,13 @@ export type FieldType =
   | "textarea"
   | "number"
   | "date"
+  | "time" // hora / tiempo (HH:mm)
   | "email"
   | "tel"
   | "select"
   | "company" // lista desplegable de empresas
-  | "activity"; // lista desplegable de actividades
+  | "activity" // lista desplegable de actividades
+  | "signature"; // firma (lápiz óptico o firma digital cargada)
 
 /** Definición de un campo dentro de una plantilla */
 export type TemplateField = {

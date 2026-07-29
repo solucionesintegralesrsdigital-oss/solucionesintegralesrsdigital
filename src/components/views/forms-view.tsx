@@ -55,6 +55,7 @@ import {
 } from "@/lib/drive";
 import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
 import { convertToJpegDataUrl } from "@/lib/image-convert";
+import { SignaturePad } from "@/components/signature-pad";
 
 export function FormsView() {
   const templates = useStore((s) => s.templates);
@@ -282,7 +283,7 @@ function FormFillSheet({
       }
 
       // Generar PDF con los datos y el logo de la empresa
-      const { content: pdfBase64 } = generateSubmissionPdf(
+      const { content: pdfBase64 } = await generateSubmissionPdf(
         template,
         submission,
         {
@@ -364,7 +365,7 @@ function FormFillSheet({
         driveFileId: uploaded.id,
         driveFileUrl: uploaded.webViewLink,
         driveFolderId: driveConfig.folderId,
-        driveFolderName: driveConfig.folderName,
+        driveFolderName: driveConfig.folderName ?? undefined,
       });
 
       toast.success("Formulario guardado en Google Drive", {
@@ -620,6 +621,15 @@ function FieldRenderer({
             onChange={(e) => onChange(e.target.value)}
           />
         );
+      case "time":
+        return (
+          <Input
+            type="time"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            inputMode="numeric"
+          />
+        );
       case "email":
         return (
           <Input
@@ -696,6 +706,10 @@ function FieldRenderer({
               ))}
             </SelectContent>
           </Select>
+        );
+      case "signature":
+        return (
+          <SignaturePad value={value} onChange={onChange} />
         );
       default:
         return (

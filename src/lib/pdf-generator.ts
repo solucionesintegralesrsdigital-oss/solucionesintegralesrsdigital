@@ -23,17 +23,29 @@ export type PdfLogoInfo = {
  * Genera un PDF con:
  *  - Encabezado: logo de la empresa (si existe) + nombre + título del formato
  *  - Cuerpo: los campos diligenciados
+ *    - Los campos tipo "signature" se embeben como imágenes JPEG en el cuerpo.
+ *    - El resto se imprime como texto "Etiqueta: valor".
  *  - Pie: DocFlow Móvil + fecha de generación
+ *
+ * ASÍNCRONA porque necesita cargar las firmas PNG (Image.onload) para
+ * dibujarlas en un canvas con fondo blanco y exportarlas como JPEG.
  */
-export function generateSubmissionPdf(
+export async function generateSubmissionPdf(
   template: DocumentTemplate,
   submission: FormSubmission,
   options?: { company?: { name: string; logoDataUrl: string | null } | null }
-): { content: string; dataUrl: string } {
+): Promise<{ content: string; dataUrl: string }> {
   const now = new Date(submission.createdAt);
 
-  // Construir las líneas del cuerpo
+  // Construir las líneas del cuerpo y la lista de imágenes embebidas (firmas)
   const bodyLines: string[] = [];
+  // Cada entrada: { label, pngBase64, width, height (px de la imagen original) }
+  const signatures: Array<{
+    label: string;
+    pngBase64: string;
+    width: number;
+    height: number;
+  }> = [];
 
   bodyLines.push(`Fecha: ${now.toLocaleString("es-CO")}`);
   if (template.description) {
@@ -48,8 +60,32 @@ export function generateSubmissionPdf(
 
   for (const field of template.fields) {
     const value = submission.data[field.id] ?? "";
-    const display = value && value.length > 0 ? value : "(sin diligenciar)";
-    bodyLines.push(`${field.label}: ${display}`);
+    if (field.type === "signature") {
+      // ¿Es un data URL PNG?
+      const m = value.match(/^data:image\/png;base64,(.+)$/);
+      if (m) {
+        const pngBase64 = m[1];
+        const dims = pngDimensions(pngBase64);
+        if (dims) {
+          signatures.push({
+            label: field.label,
+            pngBase64,
+            width: dims.width,
+            height: dims.height,
+          });
+          bodyLines.push(`${field.label}: (firma adjunta abajo)`);
+        } else {
+          bodyLines.push(`${field.label}: (firma inválida)`);
+        }
+      } else {
+        bodyLines.push(
+          `${field.label}: ${value && value.length > 0 ? value : "(sin firmar)"}`
+        );
+      }
+    } else {
+      const display = value && value.length > 0 ? value : "(sin diligenciar)";
+      bodyLines.push(`${field.label}: ${display}`);
+    }
   }
 
   bodyLines.push("");
@@ -67,11 +103,36 @@ export function generateSubmissionPdf(
   }
   const companyName = options?.company?.name ?? "";
 
+  // Convertir firmas PNG a JPEG con fondo blanco (para embeber en PDF).
+  // Necesitamos cargar cada PNG en un Image y dibujarlo en un canvas.
+  const signatureImages: Array<{
+    label: string;
+    jpegBase64: string;
+    width: number;
+    height: number;
+  }> = [];
+  for (const sig of signatures) {
+    const jpeg = await pngToJpegOnWhite(
+      sig.pngBase64,
+      sig.width,
+      sig.height
+    );
+    if (jpeg) {
+      signatureImages.push({
+        label: sig.label,
+        jpegBase64: jpeg.base64,
+        width: jpeg.width,
+        height: jpeg.height,
+      });
+    }
+  }
+
   const pdf = buildPdf({
     title: template.name,
     companyName,
     bodyLines,
     logo: logoInfo,
+    signatures: signatureImages,
   });
 
   return {
@@ -83,6 +144,88 @@ export function generateSubmissionPdf(
 // ============================================================
 // Utilidades
 // ============================================================
+
+/** Decodifica un PNG base64 y devuelve { width, height } en píxeles. */
+function pngDimensions(
+  base64: string
+): { width: number; height: number } | null {
+  try {
+    const bytes = atobBinary(base64);
+    if (bytes.length < 24) return null;
+    if (
+      bytes[0] !== 0x89 ||
+      bytes[1] !== 0x50 ||
+      bytes[2] !== 0x4e ||
+      bytes[3] !== 0x47
+    )
+      return null;
+    const width =
+      (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    const height =
+      (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (width <= 0 || height <= 0) return null;
+    return { width, height };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Carga una imagen desde un data URL y espera a que esté lista.
+ */
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = (e) => reject(e);
+    img.src = src;
+  });
+}
+
+/**
+ * Convierte un PNG base64 (típicamente con transparencia) en un JPEG base64
+ * con fondo blanco. Solo funciona en el navegador (usa <canvas>).
+ * Devuelve null si el entorno no tiene canvas disponible.
+ */
+async function pngToJpegOnWhite(
+  pngBase64: string,
+  width: number,
+  height: number
+): Promise<{ base64: string; width: number; height: number } | null> {
+  // Recortar a un máximo razonable para no hinchar el PDF
+  const maxW = 360;
+  const maxH = 140;
+  let targetW = width;
+  let targetH = height;
+  const ratio = width / height;
+  if (targetW > maxW) {
+    targetW = maxW;
+    targetH = Math.round(maxW / ratio);
+  }
+  if (targetH > maxH) {
+    targetH = maxH;
+    targetW = Math.round(maxH * ratio);
+  }
+  if (typeof document === "undefined") return null;
+  try {
+    const img = await loadImage(`data:image/png;base64,${pngBase64}`);
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    // Fondo blanco
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const out = canvas.toDataURL("image/jpeg", 0.92);
+    const m = out.match(/^data:image\/jpeg;base64,(.+)$/);
+    if (!m) return null;
+    return { base64: m[1], width: targetW, height: targetH };
+  } catch {
+    return null;
+  }
+}
 
 function parseDataUrlImage(
   dataUrl: string
@@ -103,14 +246,22 @@ function atobBinary(base64: string): Uint8Array {
 }
 
 // ============================================================
-// Constructor de PDF con logo en el encabezado
+// Constructor de PDF con logo en el encabezado + firmas embebidas
 // ============================================================
+
+type SignatureImage = {
+  label: string;
+  jpegBase64: string;
+  width: number;
+  height: number;
+};
 
 type BuildPdfArgs = {
   title: string;
   companyName: string;
   bodyLines: string[];
   logo: { mime: "image/png" | "image/jpeg"; base64: string } | null;
+  signatures: SignatureImage[];
 };
 
 /**
@@ -171,6 +322,10 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
   const safeTitle = sanitize(args.title);
   const safeCompany = sanitize(args.companyName);
   const safeBody = args.bodyLines.map(sanitize);
+  const safeSignatures = args.signatures.map((s) => ({
+    ...s,
+    label: sanitize(s.label),
+  }));
 
   // ----- Dimensiones del logo -----
   const logoMaxSize = 80;
@@ -230,23 +385,21 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     (separatorY - 20 - marginBottom) / lineHeight
   );
 
-  // ----- Construir PDF como secuencia de bytes -----
-  // Asignamos números de objeto:
-  // 1: catalog
-  // 2: pages
-  // 3: font Helvetica
-  // 4: font Helvetica-Bold
-  // 5: (opcional) image XObject
-  // 6+: page objects (2 per page: page + content)
-
+  // ----- Gestión de objetos PDF -----
+  // Usamos un Map<objectNum, Uint8Array> para no depender del orden de inserción.
   let nextObj = 1;
   const catalogNum = nextObj++;
   const pagesNum = nextObj++;
   const fontRegularNum = nextObj++;
   const fontBoldNum = nextObj++;
-  let imageObjNum = 0;
+  let logoObjNum = 0;
   if (useLogo) {
-    imageObjNum = nextObj++; // 5
+    logoObjNum = nextObj++; // 5
+  }
+  // Signature image objects
+  const signatureObjNums: number[] = [];
+  for (let i = 0; i < safeSignatures.length; i++) {
+    signatureObjNums.push(nextObj++);
   }
 
   // Partir cuerpo en páginas
@@ -255,6 +408,12 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     pageBodies.push(safeBody.slice(i, i + linesPerPage));
   }
   if (pageBodies.length === 0) pageBodies.push([""]);
+
+  // Si hay firmas, agregar una página final para mostrarlas
+  const hasSignaturePage = safeSignatures.length > 0;
+  if (hasSignaturePage) {
+    pageBodies.push([]); // página vacía que se rellenará con firmas
+  }
 
   // Asignar números de objeto a cada página y su contenido
   const pageObjNumbers: number[] = [];
@@ -265,11 +424,22 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
   }
 
   // ----- Contenido de cada página (streams) -----
-  const pageContents: Uint8Array[] = [];
-  const pageRefs: string[] = [];
+  const objectBytes = new Map<number, Uint8Array>();
+
+  function addObject(num: number, bytes: Uint8Array) {
+    objectBytes.set(num, bytes);
+  }
+
+  function escapePdfString(s: string): string {
+    return s
+      .replace(/\\/g, "\\\\")
+      .replace(/\(/g, "\\(")
+      .replace(/\)/g, "\\)");
+  }
 
   for (let p = 0; p < pageBodies.length; p++) {
     const isFirst = p === 0;
+    const isSignaturePage = hasSignaturePage && p === pageBodies.length - 1;
     const pageBody = pageBodies[p];
     let stream = "";
 
@@ -284,10 +454,7 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
       stream += "BT\n";
       for (const hl of headerLines) {
         const font = hl.bold ? "/F2" : "/F1";
-        const escaped = hl.text
-          .replace(/\\/g, "\\\\")
-          .replace(/\(/g, "\\(")
-          .replace(/\)/g, "\\)");
+        const escaped = escapePdfString(hl.text);
         stream += `${font} ${hl.size} Tf\n${hl.x} ${hl.y} Td\n(${escaped}) Tj\n`;
       }
       stream += "ET\n";
@@ -295,41 +462,65 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
       stream += `0.5 w\n${marginLeft} ${separatorY} m ${pageWidth - marginRight} ${separatorY} l S\n`;
     }
 
-    // Cuerpo
-    const bodyStartY = isFirst ? separatorY - 20 : pageHeight - 50;
-    stream += `BT\n/F1 ${fontSize} Tf\n${marginLeft} ${bodyStartY} Td\n${lineHeight} TL\n`;
-    pageBody.forEach((line, li) => {
-      const escaped = line
-        .replace(/\\/g, "\\\\")
-        .replace(/\(/g, "\\(")
-        .replace(/\)/g, "\\)");
-      if (li === 0) {
-        stream += `(${escaped}) Tj\n`;
-      } else {
-        stream += `T*\n(${escaped}) Tj\n`;
+    if (isSignaturePage) {
+      // Página de firmas: dibujar título + cada firma con su etiqueta
+      const sigTitleY = pageHeight - 60;
+      stream += "BT\n";
+      stream += `/F2 13 Tf\n${marginLeft} ${sigTitleY} Td\n(${escapePdfString("FIRMAS")}) Tj\n`;
+      stream += "ET\n";
+      stream += `0.5 w\n${marginLeft} ${sigTitleY - 8} m ${pageWidth - marginRight} ${sigTitleY - 8} l S\n`;
+
+      // Cada firma ocupa ~110pt de alto
+      const sigBlockHeight = 110;
+      const sigLabelGap = 14;
+      let cursorY = sigTitleY - 30;
+      for (let si = 0; si < safeSignatures.length; si++) {
+        const sig = safeSignatures[si];
+        const objNum = signatureObjNums[si];
+        const availableWidth = pageWidth - marginLeft - marginRight;
+        // Escalar la imagen al ancho disponible o a su ancho natural
+        let drawW = Math.min(sig.width, availableWidth);
+        let drawH = (sig.height / sig.width) * drawW;
+        // Limitar alto a sigBlockHeight - sigLabelGap
+        const maxImgH = sigBlockHeight - sigLabelGap - 10;
+        if (drawH > maxImgH) {
+          drawH = maxImgH;
+          drawW = (sig.width / sig.height) * drawH;
+        }
+        // Etiqueta
+        stream += "BT\n";
+        stream += `/F2 10 Tf\n${marginLeft} ${cursorY} Td\n(${escapePdfString(sig.label)}) Tj\n`;
+        stream += "ET\n";
+        // Imagen
+        const imgY = cursorY - sigLabelGap - drawH;
+        stream += `q\n${drawW} 0 0 ${drawH} ${marginLeft} ${imgY} cm\n/Sig${si + 1} Do\nQ\n`;
+        // Línea bajo la firma
+        const lineY = imgY - 4;
+        stream += `0.3 w\n${marginLeft} ${lineY} m ${marginLeft + Math.max(drawW, 200)} ${lineY} l S\n`;
+        cursorY = lineY - 24;
       }
-    });
-    stream += "ET\n";
+    } else {
+      // Cuerpo normal
+      const bodyStartY = isFirst ? separatorY - 20 : pageHeight - 50;
+      stream += `BT\n/F1 ${fontSize} Tf\n${marginLeft} ${bodyStartY} Td\n${lineHeight} TL\n`;
+      pageBody.forEach((line, li) => {
+        const escaped = escapePdfString(line);
+        if (li === 0) {
+          stream += `(${escaped}) Tj\n`;
+        } else {
+          stream += `T*\n(${escaped}) Tj\n`;
+        }
+      });
+      stream += "ET\n";
+    }
 
-    pageContents.push(latin1ToBytes(stream));
-    pageRefs.push(`${pageObjNumbers[p]} 0 R`);
+    addObject(contentObjNumbers[p], latin1ToBytes(stream));
   }
 
-  // ----- Construir objetos PDF (todos como Uint8Array) -----
-  const objectChunks: Uint8Array[] = [];
-  const objectOffsets: number[] = []; // byte offset de cada objeto (indexado por número de objeto)
-  // Inicializamos con nulls; llenaremos según vayamos agregando
-  for (let i = 0; i < nextObj; i++) objectOffsets.push(0);
+  // ----- Cabecera PDF -----
+  const pdfHeader = latin1ToBytes("%PDF-1.4\n");
 
-  function addObject(num: number, bytes: Uint8Array) {
-    objectOffsets[num] = 0; // se calculará después
-    objectChunks.push(bytes);
-  }
-
-  // Cabecera
-  const header = latin1ToBytes("%PDF-1.4\n");
-
-  // Catalog
+  // ----- Catalog -----
   addObject(
     catalogNum,
     latin1ToBytes(
@@ -337,13 +528,16 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     )
   );
 
-  // Pages (sin kids aún — los agregaremos al final)
-  // Lo reservamos con placeholder
-  const pagesObjIndex = objectChunks.length;
-  objectChunks.push(new Uint8Array(0)); // placeholder
-  objectOffsets[pagesNum] = 0;
+  // ----- Pages (referencias a todas las páginas) -----
+  const pageRefs = pageObjNumbers.map((n) => `${n} 0 R`).join(" ");
+  addObject(
+    pagesNum,
+    latin1ToBytes(
+      `${pagesNum} 0 obj\n<< /Type /Pages /Kids [${pageRefs}] /Count ${pageObjNumbers.length} >>\nendobj\n`
+    )
+  );
 
-  // Fonts
+  // ----- Fonts -----
   addObject(
     fontRegularNum,
     latin1ToBytes(
@@ -357,31 +551,63 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     )
   );
 
-  // Image XObject
+  // ----- Logo XObject -----
   if (useLogo && logoBytes && logoDims) {
     const header = `<< /Type /XObject /Subtype /Image /Width ${logoDims.w} /Height ${logoDims.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logoBytes.length} >>\nstream\n`;
     const footer = "\nendstream\nendobj\n";
-    const objHeader = latin1ToBytes(`${imageObjNum} 0 obj\n`);
     addObject(
-      imageObjNum,
-      concatBytes([objHeader, latin1ToBytes(header), logoBytes, latin1ToBytes(footer)])
+      logoObjNum,
+      concatBytes([
+        latin1ToBytes(`${logoObjNum} 0 obj\n`),
+        latin1ToBytes(header),
+        logoBytes,
+        latin1ToBytes(footer),
+      ])
     );
   }
 
-  // Page objects + content streams
+  // ----- Signature XObjects -----
+  for (let si = 0; si < safeSignatures.length; si++) {
+    const sig = safeSignatures[si];
+    const num = signatureObjNums[si];
+    const sigBytes = atobBinary(sig.jpegBase64);
+    const header = `<< /Type /XObject /Subtype /Image /Width ${sig.width} /Height ${sig.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${sigBytes.length} >>\nstream\n`;
+    const footer = "\nendstream\nendobj\n";
+    addObject(
+      num,
+      concatBytes([
+        latin1ToBytes(`${num} 0 obj\n`),
+        latin1ToBytes(header),
+        sigBytes,
+        latin1ToBytes(footer),
+      ])
+    );
+  }
+
+  // ----- Page objects -----
   for (let p = 0; p < pageBodies.length; p++) {
     const pn = pageObjNumbers[p];
     const cn = contentObjNumbers[p];
-    const content = pageContents[p];
-    const resources = `<< /Font << /F1 ${fontRegularNum} 0 R /F2 ${fontBoldNum} 0 R >> ${
-      p === 0 && useLogo ? `/XObject << /Im1 ${imageObjNum} 0 R >>` : ""
-    } >>`;
+    const isSignaturePage = hasSignaturePage && p === pageBodies.length - 1;
+
+    let xObjectRef = "";
+    if (p === 0 && useLogo) {
+      xObjectRef += `/Im1 ${logoObjNum} 0 R `;
+    }
+    if (isSignaturePage) {
+      for (let si = 0; si < safeSignatures.length; si++) {
+        xObjectRef += `/Sig${si + 1} ${signatureObjNums[si]} 0 R `;
+      }
+    }
+    const resources = `<< /Font << /F1 ${fontRegularNum} 0 R /F2 ${fontBoldNum} 0 R >> ${xObjectRef ? `/XObject << ${xObjectRef.trim()} >>` : ""} >>`;
+
     addObject(
       pn,
       latin1ToBytes(
         `${pn} 0 obj\n<< /Type /Page /Parent ${pagesNum} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources ${resources} /Contents ${cn} 0 R >>\nendobj\n`
       )
     );
+    const content = objectBytes.get(cn)!;
     addObject(
       cn,
       concatBytes([
@@ -392,65 +618,34 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     );
   }
 
-  // ----- Reemplazar el placeholder de Pages con el contenido real -----
-  const pagesObjStr = `${pagesNum} 0 obj\n<< /Type /Pages /Kids [${pageRefs.join(" ")}] /Count ${pageBodies.length} >>\nendobj\n`;
-  objectChunks[pagesObjIndex] = latin1ToBytes(pagesObjStr);
-
-  // ----- Calcular offsets reales de cada objeto -----
-  let cursor = header.length;
-  // Sabemos que objectChunks[i] corresponde al i-ésimo objeto agregado.
-  // Necesitamos mapear el orden de inserción al número de objeto.
-  // Para simplicidad, recorremos en orden de número de objeto:
-  // catalog(1), pages(2), fonts(3,4), [image(5)], pages...
-  // Pero los agregamos en orden: catalog, [pages placeholder], fonts, [image], pages...
-  // Eso coincide con el orden numérico. Verifiquemos:
-  // - addObject(catalogNum=1, ...)  → chunks[0]
-  // - pagesObjIndex = 1              → chunks[1]
-  // - addObject(fontRegularNum=3,…)  → chunks[2]
-  // - addObject(fontBoldNum=4,…)     → chunks[3]
-  // - if image: addObject(imageObjNum=5,…) → chunks[4]
-  // - then pages: addObject(pageObjNumbers[0]=6or5, ...) → chunks[5or4]
-  //   etc.
-  // El orden de `objectChunks` es exactamente el orden numérico de los objetos.
-
-  // Calculamos el offset de cada chunk en orden
-  const offsetsByChunk: number[] = [];
-  for (let i = 0; i < objectChunks.length; i++) {
-    offsetsByChunk.push(cursor);
-    cursor += objectChunks[i].length;
+  // ----- Construir secuencia final de bytes -----
+  // Iteramos los objetos en orden numérico.
+  const objectNumbers = Array.from(objectBytes.keys()).sort((a, b) => a - b);
+  const offsetsByObjNum = new Map<number, number>();
+  let cursor = pdfHeader.length;
+  for (const n of objectNumbers) {
+    offsetsByObjNum.set(n, cursor);
+    cursor += objectBytes.get(n)!.length;
   }
-
-  // Mapeo chunkIndex → número de objeto
-  // Como agregamos en orden 1, 2, 3, 4, [5], 6, 7, 8, 9, ...
-  // el chunk i corresponde al objeto (i+1) para los primeros, pero las páginas
-  // están en el orden pageObjNumbers que es estrictamente creciente.
-  // Verifiquemos el mapeo simplemente enumerando:
-  //  chunk 0 → catalogNum (1)
-  //  chunk 1 → pagesNum (2)
-  //  chunk 2 → fontRegularNum (3)
-  //  chunk 3 → fontBoldNum (4)
-  //  chunk 4 → imageObjNum (5) si existe, else primera página
-  //  chunk 5+ → páginas
-  // Esto da una correspondencia 1:1 entre chunkIndex+1 = objectNum
-  // (siempre y cuando no haya saltos, que no los hay).
 
   // ----- Construir xref -----
   const maxObj = nextObj; // último número de objeto + 1
   let xrefStr = `xref\n0 ${maxObj}\n0000000000 65535 f \n`;
   for (let n = 1; n < maxObj; n++) {
-    // El chunk correspondiente al objeto n es (n-1)
-    const off = offsetsByChunk[n - 1] ?? 0;
+    const off = offsetsByObjNum.get(n) ?? 0;
     xrefStr += String(off).padStart(10, "0") + " 00000 n \n";
   }
   const xrefOffset = cursor;
   xrefStr += `trailer\n<< /Size ${maxObj} /Root ${catalogNum} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
 
   // ----- Concatenar todo -----
-  const finalBytes = concatBytes([
-    header,
-    ...objectChunks,
-    latin1ToBytes(xrefStr),
-  ]);
+  const orderedChunks: Uint8Array[] = [pdfHeader];
+  for (const n of objectNumbers) {
+    orderedChunks.push(objectBytes.get(n)!);
+  }
+  orderedChunks.push(latin1ToBytes(xrefStr));
+
+  const finalBytes = concatBytes(orderedChunks);
 
   const base64 = bytesToBase64(finalBytes);
   return { base64 };

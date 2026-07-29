@@ -215,18 +215,79 @@ function inferType(label: string): FieldType {
   const testWord = (word: string) =>
     new RegExp(`(^|\\s)${word}(\\s|$)`).test(l) ||
     new RegExp(`(^|\\s)${word}(\\s|$)`).test(c);
+  // testStart: la etiqueta empieza con la palabra indicada (para "telefono", "tel")
+  const testStart = (word: string) =>
+    new RegExp(`^${word}`).test(l) || new RegExp(`^${word}`).test(c);
+
+  // --- Firma: debe ir primero, ya que "firma" no debe caer en textarea ---
+  // Detecta "firma", "firmar", "firmante", "rubrica", "signature"
+  if (
+    testWord("firma") ||
+    testWord("firmar") ||
+    testWord("firmante") ||
+    testWord("rubrica") ||
+    testWord("signature") ||
+    test(/(firm)/)
+  ) {
+    return "signature";
+  }
+
+  // --- Hora / Tiempo: distinto de fecha ---
+  // "hora inicio", "hora fin", "hora", "tiempo"
+  // debe verificarse ANTES que "fecha" porque algunos textos traen
+  // "Fecha y Hora" y queremos que "hora" se quede como tiempo.
+  if (
+    testWord("hora") ||
+    testWord("tiempo") ||
+    test(/(horainicio|horafin|horaini|horafin)/)
+  ) {
+    return "time";
+  }
+
+  // --- Responsable: siempre texto largo, según requisito del usuario.
+  //     Debe ir ANTES que la regla de "actividad" para que
+  //     "Responsable de actividad" sea textarea y no activity.
+  if (testWord("responsable")) {
+    return "textarea";
+  }
 
   if (testWord("correo") || testWord("email") || test(/(electr)/)) return "email";
-  if (testWord("tel") || testWord("celular") || testWord("movil") || testWord("whatsapp") || testWord("contacto")) return "tel";
-  // "fecha" como palabra, NO "dia" suelto (que coincidiría con "Diaz")
-  if (testWord("fecha") || testWord("hora")) return "date";
-  if (test(/(numero|cantidad|valor|precio|total|monto|porcentaje|costo|saldo|cuota|documento|identific|cedula)/))
+
+  // --- Teléfono: aceptar "tel" como prefijo (telefono, telefono, tel)
+  //     o como palabra completa (tel, celular, movil, whatsapp, contacto) ---
+  if (
+    testStart("tel") || // telefono, teléfono, tel, teléfono
+    testWord("tel") ||
+    testWord("celular") ||
+    testWord("movil") ||
+    testWord("whatsapp") ||
+    testWord("contacto")
+  )
+    return "tel";
+
+  // --- Fecha: solo "fecha", NO "dia" suelto (que coincidiría con "Diaz") ---
+  if (testWord("fecha")) return "date";
+
+  if (
+    test(
+      /(numero|cantidad|valor|precio|total|monto|porcentaje|costo|saldo|cuota|documento|identific|cedula)/
+    )
+  )
     return "number";
-  if (test(/(empresa|compania|razonsocial|nit|proveedor|contratista|cliente)/))
+  if (
+    test(/(empresa|compania|razonsocial|nit|proveedor|contratista|cliente)/)
+  )
     return "company";
   if (test(/(actividad|proceso|tarea|proyecto|operacion|servicio)/))
     return "activity";
-  if (test(/(descrip|observ|comenta|detalle|justific|notas|resumen|explic|novedad|anteced|objetivo|tema|tematic|dirigid|lugar|responsable|firm|nombre|apellido|cargo|tipo)/))
+
+  // --- Texto largo: descripción, observaciones, cargo, etc. ---
+  //     ("responsable" ya se manejó arriba.)
+  if (
+    test(
+      /(descrip|observ|comenta|detalle|justific|notas|resumen|explic|novedad|anteced|objetivo|tema|tematic|dirigid|lugar|cargo|tipo)/
+    )
+  )
     return "textarea";
 
   return "text";

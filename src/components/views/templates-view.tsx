@@ -49,10 +49,12 @@ import {
   ChevronDown,
   Hash,
   Calendar,
+  Clock,
   Mail,
   Phone,
   Type,
   AlignLeft,
+  Pen,
   Wand2,
   Loader2,
   RefreshCw,
@@ -67,11 +69,13 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   textarea: "Texto largo",
   number: "Número",
   date: "Fecha",
+  time: "Hora / Tiempo",
   email: "Correo electrónico",
   tel: "Teléfono",
   select: "Lista de opciones",
   company: "Empresa (lista desplegable)",
   activity: "Actividad (lista desplegable)",
+  signature: "Firma (lápiz óptico o digital)",
 };
 
 const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
@@ -79,11 +83,13 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   textarea: AlignLeft,
   number: Hash,
   date: Calendar,
+  time: Clock,
   email: Mail,
   tel: Phone,
   select: ChevronDown,
   company: Building2,
   activity: ClipboardList,
+  signature: Pen,
 };
 
 export function TemplatesView() {

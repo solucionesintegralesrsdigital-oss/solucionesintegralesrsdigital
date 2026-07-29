@@ -53,7 +53,7 @@ async function main() {
     status: "draft",
   };
 
-  const result = generateSubmissionPdf(template, submission, {
+  const result = await generateSubmissionPdf(template, submission, {
     company: {
       name: "Soluciones NEW S.A.S.",
       logoDataUrl: jpegDataUrl,
