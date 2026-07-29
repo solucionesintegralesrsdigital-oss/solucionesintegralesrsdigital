@@ -43,6 +43,9 @@ import {
   Info,
   History,
   Building2,
+  Plus,
+  Trash2,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField } from "@/lib/types";
@@ -56,6 +59,28 @@ import {
 import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
 import { convertToJpegDataUrl } from "@/lib/image-convert";
 import { SignaturePad } from "@/components/signature-pad";
+
+/**
+ * Parsea el valor de un campo "participants" (JSON string) a un array
+ * de objetos. Devuelve [] si el valor está vacío o es inválido.
+ */
+function parseParticipantsValue(value: string): Record<string, string>[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r) => r && typeof r === "object" && !Array.isArray(r)
+    ) as Record<string, string>[];
+  } catch {
+    return [];
+  }
+}
+
+/** Serializa un array de participantes a JSON string (para almacenar en FormSubmission.data). */
+function serializeParticipants(rows: Record<string, string>[]): string {
+  return JSON.stringify(rows);
+}
 
 export function FormsView() {
   const templates = useStore((s) => s.templates);
@@ -235,7 +260,16 @@ function FormFillSheet({
 
   function validate(): string | null {
     for (const f of template.fields) {
-      if (f.required && !(values[f.id] ?? "").trim()) {
+      if (!f.required) continue;
+      const raw = values[f.id] ?? "";
+      if (f.type === "participants") {
+        const rows = parseParticipantsValue(raw);
+        if (rows.length === 0) {
+          return `El campo "${f.label}" requiere al menos un participante`;
+        }
+        continue;
+      }
+      if (!raw.trim()) {
         return `El campo "${f.label}" es obligatorio`;
       }
     }
@@ -711,6 +745,15 @@ function FieldRenderer({
         return (
           <SignaturePad value={value} onChange={onChange} />
         );
+      case "participants":
+        return (
+          <ParticipantsEditor
+            columns={field.columns ?? []}
+            value={value}
+            onChange={onChange}
+            required={field.required}
+          />
+        );
       default:
         return (
           <Input
@@ -727,6 +770,132 @@ function FieldRenderer({
     <div className="space-y-1.5">
       {label}
       {content()}
+    </div>
+  );
+}
+
+// ============================================================
+// Editor de tabla de participantes
+// ============================================================
+function ParticipantsEditor({
+  columns,
+  value,
+  onChange,
+  required,
+}: {
+  columns: string[];
+  value: string;
+  onChange: (v: string) => void;
+  required: boolean;
+}) {
+  const rows = parseParticipantsValue(value);
+
+  function commit(newRows: Record<string, string>[]) {
+    onChange(serializeParticipants(newRows));
+  }
+
+  function addRow() {
+    const newRow: Record<string, string> = {};
+    for (const col of columns) newRow[col] = "";
+    commit([...rows, newRow]);
+  }
+
+  function removeRow(idx: number) {
+    commit(rows.filter((_, i) => i !== idx));
+  }
+
+  function setCell(idx: number, col: string, cellValue: string) {
+    const next = rows.map((r, i) =>
+      i === idx ? { ...r, [col]: cellValue } : r
+    );
+    commit(next);
+  }
+
+  if (columns.length === 0) {
+    return (
+      <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-2">
+        Esta tabla de participantes no tiene columnas definidas. Edita la
+        plantilla para agregarlas.
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay participantes. Toca{" "}
+          <b>&quot;Añadir participante&quot;</b> para agregar el primero.
+        </p>
+      )}
+
+      {rows.map((row, idx) => (
+        <div
+          key={idx}
+          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-2"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+              <Users className="size-3" />
+              Participante {idx + 1}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-destructive"
+              onClick={() => removeRow(idx)}
+              aria-label={`Eliminar participante ${idx + 1}`}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+          <div className="space-y-1.5">
+            {columns.map((col) => {
+              const isSignature =
+                /firma|rubrica|rúbrica|signature/i.test(col);
+              const cellVal = row[col] ?? "";
+              return (
+                <div key={col} className="space-y-0.5">
+                  <Label className="text-[11px] text-muted-foreground">
+                    {col}
+                  </Label>
+                  {isSignature ? (
+                    <SignaturePad
+                      value={cellVal}
+                      onChange={(v) => setCell(idx, col, v)}
+                    />
+                  ) : (
+                    <Input
+                      value={cellVal}
+                      onChange={(e) => setCell(idx, col, e.target.value)}
+                      placeholder={col}
+                      className="h-8 text-xs"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className="w-full h-9 border border-dashed border-[#7090D0] text-[#105090]"
+        onClick={addRow}
+      >
+        <Plus className="size-4" />
+        Añadir participante
+      </Button>
+
+      {required && rows.length === 0 && (
+        <p className="text-xs text-destructive">
+          Se requiere al menos un participante.
+        </p>
+      )}
     </div>
   );
 }

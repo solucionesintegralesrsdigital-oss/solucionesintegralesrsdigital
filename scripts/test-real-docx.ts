@@ -16,9 +16,12 @@ async function main() {
   console.log("Warnings:", result.warnings);
   console.log(`Fields (${result.fields.length}):`);
   for (const f of result.fields) {
+    const extras: string[] = [];
+    if (f.options) extras.push(`opciones: ${f.options.join(" / ")}`);
+    if (f.columns) extras.push(`columnas: ${f.columns.join(" / ")}`);
     console.log(
       `  - [${f.type}]${f.required ? "*" : ""} ${f.label}${
-        f.options ? `  (opciones: ${f.options.join(" / ")})` : ""
+        extras.length ? `  (${extras.join(" · ")})` : ""
       }`
     );
   }

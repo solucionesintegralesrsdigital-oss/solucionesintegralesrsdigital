@@ -133,3 +133,74 @@ Work Log:
 Stage Summary:
 - La aplicación ahora se muestra como "R&S DIGITAL" en todas las superficies visibles para el usuario (pestaña del navegador, header, login, registro, ajustes, usuarios, pie de PDF).
 - Se conservan intactos los identificadores internos (modelo de DB, cookies, secreto, localStorage) para no romper sesiones ni datos locales existentes.
+
+---
+Task ID: titles-and-participants
+Agent: main
+Task: Si el documento a subir tiene títulos, no agregarlos como campos del formulario; y si hay datos de varios participantes, identificarlos e incluirlos en el formulario.
+
+Work Log:
+- Leí el parser actual (`template-parser.ts`) y entendí el flujo:
+  1. isBlacklistedTitle (skip)
+  2. matchLabelColon (campo con ":")
+  3. matchCheckboxOption (opciones con underscore)
+  4. matchHeaderLine (campo sin ":")
+  5. Tabla: al detectar cabeceras, entraba en "table block mode" e ignoraba todo.
+- Leí `types.ts`, `forms-view.tsx`, `templates-view.tsx` y `pdf-generator.ts` para entender el modelo de datos y la generación de PDF.
+
+Cambios realizados:
+
+1. **types.ts**: agregué `"participants"` al tipo `FieldType` y un campo `columns?: string[]` a `TemplateField` para almacenar las columnas de la tabla.
+
+2. **template-parser.ts** (reescrito):
+   - Agregué `TITLE_PATTERNS` con regex para detectar títulos de documento (FORMATO DE…, ACTA DE…, INFORME DE…) y encabezados de sección (DATOS DEL…, INFORMACIÓN DE…, SECCIÓN…). Estas líneas se omiten.
+   - Agregué `BLACKLIST_EXACT_TITLES` con títulos típicos completos (FORMATO DE ASISTENCIA GENERAL, ACTA DE REUNIÓN, etc.).
+   - Agregué `PARTICIPANT_COLUMN_HINTS` con cabeceras típicas de tablas de participantes: NOMBRE, CÉDULA, CARGO, FIRMA, etc.
+   - Agregué `isParticipantColumnHeader()` que detecta si una línea es cabecera de participante.
+   - Agregué `tryParseParticipantBlock()` que detecta bloques de tabla de participantes:
+     - Fase 1: recolecta cabeceras (acepta líneas vacías intermedias, como las que aparecen en DOCX).
+     - Fase 2: consume filas de datos hasta encontrar una señal de parada (etiqueta con ":", opción con underscore, línea > 80 chars, ALL CAPS que no sea cabecera de participante, etc.).
+     - Acepta tablas con cabeceras en una sola línea (separadas por 2+ espacios o "|") o en líneas separadas.
+   - Reordené el flujo del parser para que matchLabelColon se verifique ANTES que isParticipantColumnHeader (así "Observaciones:" y "Firma:" se tratan como campos normales, no como columnas).
+   - Cambié `isSectionDivider()`: ahora sólo retorna true si la siguiente línea no vacía es una etiqueta con ":" o una opción con underscore. Ya NO retorna true si la siguiente es otro header sin colon (eso era muy agresivo y descartaba secuencias válidas de campos como TEMA A TRATAR / TEMATICA / LUGAR).
+
+3. **templates-view.tsx**:
+   - Agregué etiqueta "Tabla de participantes" e icono `Users` al tipo `participants`.
+   - Creé componente `ParticipantsColumnsEditor` que permite agregar/quitar columnas (badges con X).
+
+4. **forms-view.tsx**:
+   - Agregué utilidades `parseParticipantsValue` y `serializeParticipants` para manejar el valor JSON del campo participants.
+   - Actualicé `validate()` para requerir al menos un participante si el campo es obligatorio.
+   - Creé componente `ParticipantsEditor` que renderiza cada participante como una tarjeta con sus columnas. Si una columna se llama "Firma", renderiza un `SignaturePad`. Botón "Añadir participante" para agregar filas.
+
+5. **pdf-generator.ts**:
+   - Agregué `parseParticipantsForPdf()` para parsear el JSON.
+   - En el bucle de campos, agregué rama para `participants` que genera líneas con jerarquía:
+     ```
+     Participantes:
+       Participante 1:
+         Nombre: Juan Pérez
+         Cédula: 12345678
+         Cargo: Operario
+         Firma: (firma adjunta abajo)
+       Participante 2:
+         ...
+     ```
+   - Las firmas de cada participante se coleccionan en el array `signatures` con etiqueta única ("Participantes - Participante 1 - Firma") para embeberlas como imágenes en el PDF.
+
+Verificación:
+- DOCX real (`FORMATO DE ASISTENCIA GENERAL.docx`):
+  - Antes: 40 campos, incluyendo todos los nombres de participantes como campos de texto.
+  - Ahora: 11 campos + 1 tabla de participantes con columnas: N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA.
+  - Los nombres de los 38 participantes ya no aparecen como campos individuales.
+- PDF de muestra (`sample-template.pdf`):
+  - 12 campos correctamente identificados (Nombre del inspector, Fecha, Empresa, Actividad, Correo, Teléfono, Número, Descripción, Estado del equipo, Prioridad, Observaciones, Firma).
+  - NO se generó un falso bloque de participantes.
+- Prueba de generación de PDF con 3 participantes: el PDF resultante muestra la tabla de participantes correctamente con jerarquía, nombres, cédulas, cargos y firmas. Tamaño 1.7 KB, PDF válido según pdfinfo.
+- Type-check: sin errores nuevos.
+
+Stage Summary:
+- Los títulos del documento (FORMATO DE…, ACTA DE…, DATOS DEL…, INFORMACIÓN DE…) se omiten automáticamente y no se agregan como campos.
+- Las tablas de participantes se detectan (incluso si las cabeceras están separadas por líneas vacías, como en DOCX) y se devuelven como un único campo de tipo "participants" con sus columnas.
+- El formulario permite agregar N participantes dinámicamente, con firmas individuales por participante si la columna se llama "Firma".
+- El PDF generado incluye la tabla de participantes con jerarquía clara y las firmas embebidas como imágenes.

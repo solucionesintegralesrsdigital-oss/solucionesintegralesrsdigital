@@ -60,6 +60,54 @@ export async function generateSubmissionPdf(
 
   for (const field of template.fields) {
     const value = submission.data[field.id] ?? "";
+
+    // --- Tabla de participantes ---
+    if (field.type === "participants") {
+      const columns = field.columns ?? [];
+      const rows = parseParticipantsForPdf(value);
+      bodyLines.push(`${field.label}:`);
+      if (rows.length === 0) {
+        bodyLines.push("  (sin participantes)");
+      } else {
+        rows.forEach((row, idx) => {
+          bodyLines.push(`  Participante ${idx + 1}:`);
+          for (const col of columns) {
+            const cellVal = row[col] ?? "";
+            const isSignature = /firma|rubrica|r\u00fabrica|signature/i.test(col);
+            if (isSignature) {
+              const m = cellVal.match(/^data:image\/png;base64,(.+)$/);
+              if (m) {
+                const pngBase64 = m[1];
+                const dims = pngDimensions(pngBase64);
+                if (dims) {
+                  signatures.push({
+                    label: `${field.label} - Participante ${idx + 1} - ${col}`,
+                    pngBase64,
+                    width: dims.width,
+                    height: dims.height,
+                  });
+                  bodyLines.push(`    ${col}: (firma adjunta abajo)`);
+                } else {
+                  bodyLines.push(`    ${col}: (firma inv\u00e1lida)`);
+                }
+              } else {
+                bodyLines.push(
+                  `    ${col}: ${cellVal && cellVal.length > 0 ? cellVal : "(sin firmar)"}`
+                );
+              }
+            } else {
+              bodyLines.push(
+                `    ${col}: ${cellVal && cellVal.length > 0 ? cellVal : "(sin diligenciar)"}`
+              );
+            }
+          }
+        });
+      }
+      bodyLines.push("");
+      continue;
+    }
+
+    // --- Firma simple (campo de tipo signature) ---
     if (field.type === "signature") {
       // ¿Es un data URL PNG?
       const m = value.match(/^data:image\/png;base64,(.+)$/);
@@ -144,6 +192,20 @@ export async function generateSubmissionPdf(
 // ============================================================
 // Utilidades
 // ============================================================
+
+/** Parsea el valor JSON de un campo "participants" a un array de objetos. */
+function parseParticipantsForPdf(value: string): Record<string, string>[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r) => r && typeof r === "object" && !Array.isArray(r)
+    ) as Record<string, string>[];
+  } catch {
+    return [];
+  }
+}
 
 /** Decodifica un PNG base64 y devuelve { width, height } en píxeles. */
 function pngDimensions(

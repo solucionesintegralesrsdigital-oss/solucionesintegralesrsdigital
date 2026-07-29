@@ -32,7 +32,8 @@ export type FieldType =
   | "select"
   | "company" // lista desplegable de empresas
   | "activity" // lista desplegable de actividades
-  | "signature"; // firma (lápiz óptico o firma digital cargada)
+  | "signature" // firma (lápiz óptico o firma digital cargada)
+  | "participants"; // tabla de múltiples participantes (N filas)
 
 /** Definición de un campo dentro de una plantilla */
 export type TemplateField = {
@@ -45,6 +46,13 @@ export type TemplateField = {
   options?: string[];
   /** valor por defecto */
   defaultValue?: string;
+  /**
+   * Solo para tipo 'participants': nombres de las columnas de la tabla
+   * (ej: ["Nombre", "Cédula", "Cargo", "Firma"]).
+   * Las celdas cuyo nombre contenga "firma" se renderizarán como
+   * campo de firma al diligenciar.
+   */
+  columns?: string[];
 };
 
 /** Plantilla de documento subida por el usuario (vista 3) */

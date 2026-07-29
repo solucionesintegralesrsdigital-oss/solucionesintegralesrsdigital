@@ -59,6 +59,7 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FieldType, TemplateField } from "@/lib/types";
@@ -76,6 +77,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   company: "Empresa (lista desplegable)",
   activity: "Actividad (lista desplegable)",
   signature: "Firma (lápiz óptico o digital)",
+  participants: "Tabla de participantes",
 };
 
 const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
@@ -90,6 +92,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   company: Building2,
   activity: ClipboardList,
   signature: Pen,
+  participants: Users,
 };
 
 export function TemplatesView() {
@@ -855,8 +858,102 @@ function FieldEditor({
               registradas.
             </p>
           )}
+
+          {field.type === "participants" && (
+            <ParticipantsColumnsEditor
+              columns={field.columns ?? []}
+              onChange={(columns) => onChange({ columns })}
+            />
+          )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Editor de columnas para campo tipo "participants"
+// ============================================================
+function ParticipantsColumnsEditor({
+  columns,
+  onChange,
+}: {
+  columns: string[];
+  onChange: (cols: string[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+
+  function addColumn() {
+    const v = draft.trim();
+    if (!v) return;
+    if (columns.some((c) => c.toLowerCase() === v.toLowerCase())) {
+      toast.error("Esa columna ya existe");
+      return;
+    }
+    onChange([...columns, v]);
+    setDraft("");
+  }
+
+  function removeColumn(col: string) {
+    onChange(columns.filter((c) => c !== col));
+  }
+
+  return (
+    <div className="space-y-2 rounded-md border border-[#C9D6E5] bg-brand-gradient-soft/40 p-2">
+      <p className="text-xs text-muted-foreground">
+        Columnas de la tabla de participantes (ej: Nombre, Cédula, Cargo,
+        Firma). Si una columna se llama &quot;Firma&quot; se firmará al
+        diligenciar.
+      </p>
+      <div className="flex gap-2">
+        <Input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addColumn();
+            }
+          }}
+          placeholder="Nombre de columna"
+          className="h-8 text-xs flex-1"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="h-8 px-2"
+          onClick={addColumn}
+        >
+          <Plus className="size-3" />
+        </Button>
+      </div>
+      {columns.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {columns.map((col) => (
+            <Badge
+              key={col}
+              variant="secondary"
+              className="bg-white text-xs gap-1 pr-1"
+            >
+              {col}
+              <button
+                type="button"
+                onClick={() => removeColumn(col)}
+                className="hover:text-destructive"
+                aria-label={`Quitar ${col}`}
+              >
+                <X className="size-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      )}
+      {columns.length === 0 && (
+        <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-1">
+          Sin columnas. Agrega al menos una (ej: &quot;Nombre&quot;).
+        </p>
+      )}
     </div>
   );
 }

@@ -2,6 +2,17 @@
 // R&S DIGITAL - Parser de plantillas
 // Detecta automáticamente los campos de un formulario a partir
 // del contenido de un documento subido (PDF, DOCX, TXT, MD, CSV).
+//
+// Reglas clave:
+//   1. Los TÍTULOS del documento (FORMATO DE…, ACTA DE…, etc.) NO
+//      se convierten en campos.
+//   2. Los ENCABEZADOS DE SECCIÓN (DATOS DEL RESPONSABLE, INFORMACIÓN
+//      DEL EVENTO, etc.) NO se convierten en campos. Se detectan
+//      mirando si la siguiente línea no vacía es otra etiqueta o
+//      un encabezado (en cuyo caso esta línea es un título agrupador).
+//   3. Las TABLAS DE PARTICIPANTES (N° | NOMBRE | CÉDULA | CARGO |
+//      FIRMA con filas de datos) se detectan y se devuelven como un
+//      único campo de tipo "participants" con las columnas halladas.
 // ============================================================
 
 import type { FieldType, TemplateField } from "./types";
@@ -173,7 +184,7 @@ async function extractDocxText(file: File): Promise<string> {
 }
 
 // ============================================================
-// Detección de campos a partir del texto extraído
+// Utilidades de detección
 // ============================================================
 
 /** Limpia una etiqueta detectada: quita numeración, prefijos, etc. */
@@ -308,75 +319,142 @@ function normalizeText(text: string): string {
     .trim();
 }
 
-/** ¿La línea parece un encabezado de sección de un formulario? */
-const SECTION_HEADER_WORDS = new Set([
-  // Encabezados de sección típicos en formularios
-  "TEMA A TRATAR",
-  "TEMATICA",
-  "OBJETIVO",
-  "OBJETIVO DE LA ACTIVIDAD",
-  "OBJETIVO DE LA ACITIVDAD",
-  "LUGAR",
-  "RESPONSABLE DE ACTIVIDAD",
-  "RESPONSABLE",
-  "FIRMA",
-  "OBSERVACIONES",
-  "DESCRIPCION",
-  "NOMBRE Y APELLIDO",
-  "NOMBRE COMPLETO",
-  "CEDULA",
-  "CARGO",
-  "DIRECCION",
-  "CIUDAD",
-  "DEPARTAMENTO",
-  "HORA INICIO",
-  "HORA FIN",
-  "HORA",
-  "FECHA",
-]);
+// ------------------------------------------------------------
+// Detección de TÍTULes y ENCABEZADOS DE SECCIÓN (para omitirlos)
+// ------------------------------------------------------------
 
-/** Encabezados de tabla que NO queremos convertir en campos (suelen ir seguidos
- * de datos pre-existentes en filas posteriores). */
-const TABLE_DATA_HINTS = [
-  "NOMBRE Y APELLIDO",
-  "CEDULA",
-  "CARGO",
+/**
+ * Palabras/frases que indican que la línea es un TÍTULO de documento
+ * o un ENCABEZADO DE SECCIÓN (no un campo a diligenciar).
+ */
+const TITLE_PATTERNS: RegExp[] = [
+  // Títulos de documento
+  /^(formato\s+(de\s+)?|acta\s+(de\s+)?|informe\s+(de\s+)?|registro\s+(de\s+)?|formulario\s+(de\s+)?|ficha\s+(de\s+)?|control\s+(de\s+)?|planilla\s+(de\s+)?|lista\s+(de\s+)?|encuesta\s+(de\s+)?)/i,
+  // Encabezados de sección típicos
+  /^(datos\s+(del|de\s+la|de\s+los|de\s+las|generales))/i,
+  /^(informaci[oó]n\s+(del|de\s+la|de\s+los|de\s+las|general))/i,
+  /^(secci[oó]n\s+)/i,
+  /^(datos\s+del\s+(responsable|evento|proyecto|cliente|asistente|participante|proveedor))/i,
+  /^(datos\s+de\s+la\s+(empresa|actividad|inspecci[oó]n|visita|capacitaci[oó]n|reuni[oó]n))/i,
+  /^(informaci[oó]n\s+(complementaria|adicional|del\s+evento|de\s+la\s+actividad))/i,
+  /^(deta(lles|lles\s+del\s+evento))/i,
 ];
+
+/** ¿La línea parece un título o encabezado de sección por su contenido? */
+function looksLikeTitle(line: string): boolean {
+  const s = line.trim();
+  if (!s) return false;
+  // Coincidencia directa con patrones de título
+  for (const rx of TITLE_PATTERNS) {
+    if (rx.test(s)) return true;
+  }
+  return false;
+}
 
 /** ¿Es una línea de cabecera numérica de tabla? (N°, Nº, N°.) */
 function isNumberHeader(line: string): boolean {
-  return /^(n\s*°\s*\.?|n\s*º\s*\.?|n[oó]\.?\s*)$/i.test(line.trim());
+  return /^(n\s*°\s*\.?|n\s*º\s*\.?|n[oó]\.?\s*|no\.?\s*)$/i.test(line.trim());
 }
 
-/** ¿Es una fila de tabla con datos pre-existentes (un número seguido de texto)? */
-function isTableDataRow(line: string): boolean {
-  // "1" "123 Anaya Nisperuza Carlos Mario"
-  // La línea completa tras trim() o bien empieza con número solo
-  return /^\d{1,4}$/.test(line.trim());
-}
+/**
+ * ¿Es una cabecera típica de tabla de PARTICIPANTES?
+ * Estas cabeceras se convertirán en columnas de un campo "participants"
+ * en vez de en campos individuales.
+ */
+const PARTICIPANT_COLUMN_HINTS = [
+  "NOMBRE Y APELLIDO",
+  "NOMBRE COMPLETO",
+  "NOMBRE",
+  "APELLIDO",
+  "CEDULA",
+  "CÉDULA",
+  "DOCUMENTO",
+  "IDENTIFICACION",
+  "IDENTIFICACIÓN",
+  "CARGO",
+  "ROL",
+  "EMPRESA",
+  "DEPENDENCIA",
+  "AREA",
+  "ÁREA",
+  "EMAIL",
+  "CORREO",
+  "TELEFONO",
+  "TELÉFONO",
+  "CELULAR",
+  "CONTACTO",
+  "FIRMA",
+  "RUBRICA",
+  "RÚBRICA",
+  "ASISTENCIA",
+  "OBSERVACIONES",
+];
 
-/** ¿La línea es un encabezado de columna de tabla? */
-function isTableColumnHeader(line: string): boolean {
+/** Devuelve true si la línea es una cabecera típica de tabla de participantes. */
+function isParticipantColumnHeader(line: string): boolean {
   const upper = line.trim().toUpperCase();
-  return (
-    isNumberHeader(line) ||
-    TABLE_DATA_HINTS.some((h) => upper === h || upper.includes(h + " "))
+  if (!upper) return false;
+  if (isNumberHeader(line)) return true;
+  // Coincidencia exacta o seguida de espacio (no queremos que "NOMBRES DEL RESPONSABLE" caiga aquí)
+  return PARTICIPANT_COLUMN_HINTS.some(
+    (h) => upper === h || upper.startsWith(h + " ") || upper === h + ":"
   );
 }
 
-/** Palabras reservadas que NO deben convertirse en campos (títulos, secciones ya tratadas). */
-const BLACKLIST_TITLES = new Set([
+/** ¿Es una fila de tabla con datos pre-existentes (un número solo, típico de "N°")? */
+function isTableNumberRow(line: string): boolean {
+  return /^\d{1,4}$/.test(line.trim());
+}
+
+/** ¿Es una fila de tabla con datos pre-existentes (N° seguido de texto)? */
+function isParticipantDataRow(line: string): boolean {
+  const s = line.trim();
+  // "1  Juan Pérez  12345678  Operario" — empieza con número y tiene texto
+  if (/^\d{1,4}\s+\S/.test(s)) return true;
+  // Solo un número (caso en que cada celda quedó en su propia línea)
+  if (/^\d{1,4}$/.test(s)) return true;
+  return false;
+}
+
+/** Palabras reservadas que NO deben convertirse en campos (títulos principales). */
+const BLACKLIST_EXACT_TITLES = new Set([
   "FORMATO",
   "FORMATO DE INSPECCION",
+  "FORMATO DE INSPECCIÓN",
   "FORMATO DE ASISTENCIA",
   "FORMATO DE ASISTENCIA GENERAL",
+  "FORMATO DE CAPACITACION",
+  "FORMATO DE CAPACITACIÓN",
+  "FORMATO DE REUNION",
+  "FORMATO DE REUNIÓN",
+  "ACTA DE REUNION",
+  "ACTA DE REUNIÓN",
+  "ACTA DE ASISTENCIA",
+  "ACTA DE CAPACITACION",
+  "ACTA DE CAPACITACIÓN",
   "INFORMACION DILIGENCIADA",
+  "INFORMACIÓN DILIGENCIADA",
+  "INFORMACION GENERAL",
+  "INFORMACIÓN GENERAL",
 ]);
 
+/** ¿La línea es un título principal de documento que debe omitirse siempre? */
+function isBlacklistedTitle(line: string): boolean {
+  const upper = line.trim().toUpperCase();
+  if (!upper) return false;
+  if (BLACKLIST_EXACT_TITLES.has(upper)) return true;
+  for (const t of BLACKLIST_EXACT_TITLES) {
+    if (upper === t || upper.startsWith(t + " ")) return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------
+// Patrones de coincidencia de campos
+// ------------------------------------------------------------
+
 /** ¿La línea parece una opción marcada con underscore? (Capacitación____) */
-function matchCheckboxOption(
-  line: string
-): { label: string } | null {
+function matchCheckboxOption(line: string): { label: string } | null {
   const m = line.match(/^([A-Za-zÀ-ÿ0-9\s]{2,40}?)_{2,}$/);
   if (m) {
     const label = m[1].trim();
@@ -431,13 +509,10 @@ function matchHeaderLine(line: string): string | null {
     /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ0-9]*(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]+){0,4}$/.test(s);
 
   if (isAllCaps || isTitleCase) {
-    // Filtrar encabezados de columna de tabla
-    if (isTableColumnHeader(s)) return null;
     // Filtrar títulos principales de documento (FORMATO…)
-    const upper = s.toUpperCase();
-    for (const t of BLACKLIST_TITLES) {
-      if (upper === t || upper.startsWith(t + " ")) return null;
-    }
+    if (isBlacklistedTitle(s)) return null;
+    // Filtrar títulos por patrón ("DATOS DEL…", "INFORMACIÓN DE…", etc.)
+    if (looksLikeTitle(s)) return null;
     return s;
   }
   return null;
@@ -461,6 +536,161 @@ function tryParseOptions(value: string): string[] | null {
     if (parts.length >= 2 && parts.length <= 6) return parts;
   }
   return null;
+}
+
+// ------------------------------------------------------------
+// Detección de bloque de participantes
+// ------------------------------------------------------------
+
+/**
+ * Intenta consumir un bloque de tabla de participantes a partir de `startIdx`.
+ * Devuelve { columns, nextIdx } si lo detecta, o null si no.
+ *
+ * Estructura que detecta:
+ *   - Cabeceras separadas por líneas vacías (caso DOCX):
+ *       N°
+ *       NOMBRE Y APELLIDO
+ *       CEDULA
+ *       CARGO
+ *       FIRMA
+ *       1
+ *       Anaya ...
+ *       70529855
+ *       2
+ *       ...
+ *   - Cabeceras en una sola línea separadas por 2+ espacios o "|":
+ *       N°  NOMBRE  CÉDULA  CARGO  FIRMA
+ *       1   Juan    123     Op     ___
+ *       2   María   456     Op     ___
+ *
+ * Criterios de parada de la fase de datos:
+ *   - Una etiqueta con ":"
+ *   - Una opción con underscore ("Palabra____")
+ *   - Una línea que parece un encabezado NO listado como columna
+ *   - Una línea muy larga (>80 chars, párrafo)
+ */
+function tryParseParticipantBlock(
+  lines: string[],
+  startIdx: number
+): { columns: string[]; nextIdx: number } | null {
+  const collected: string[] = [];
+
+  // ---- Fase 1: recolectar cabeceras ----
+  // Avanzamos saltando líneas vacías. Cualquier línea que sea cabecera
+  // de participante se agrega. Si vemos una línea que NO es cabecera,
+  // terminamos la fase 1.
+  let i = startIdx;
+  let firstNonHeaderIdx = -1;
+
+  // Caso especial: varias cabeceras en la misma línea (separadas por 2+ espacios o "|")
+  const firstLine = lines[startIdx].trim();
+  const sameLineParts = firstLine
+    .split(/\s{2,}|\s*\|\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sameLineParts.length >= 2 && sameLineParts.every(isParticipantColumnHeader)) {
+    for (const p of sameLineParts) {
+      const clean = p.replace(/[:]+$/, "").trim();
+      if (clean && !collected.includes(clean)) collected.push(clean);
+    }
+    i = startIdx + 1;
+  } else {
+    // Cabeceras en líneas separadas (posiblemente con líneas vacías entre ellas)
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+      if (isParticipantColumnHeader(trimmed)) {
+        const clean = trimmed.replace(/[:]+$/, "").trim();
+        if (clean && !collected.includes(clean)) collected.push(clean);
+        i++;
+      } else {
+        firstNonHeaderIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (collected.length < 2) return null;
+
+  // ---- Fase 2: consumir filas de datos ----
+  // Saltamos líneas vacías. Cualquier línea que no sea una señal de parada
+  // se considera dato y se consume.
+  if (firstNonHeaderIdx === -1) {
+    // Consumimos todo hasta el final sin encontrar más cabeceras.
+    // Probablemente era un bloque de sólo cabeceras (raro). Lo aceptamos
+    // sólo si vimos al menos una fila de datos después.
+    // Como no hay datos, mejor rechazar.
+    // Pero si el documento termina justo después de las cabeceras, sí lo
+    // aceptamos (tabla vacía para que el usuario la diligencie).
+    return { columns: collected, nextIdx: i };
+  }
+
+  i = firstNonHeaderIdx;
+  let sawData = false;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+    // Señales de parada:
+    if (matchLabelColon(trimmed)) break;
+    if (matchCheckboxOption(trimmed)) break;
+    if (trimmed.length > 80) break;
+    if (looksLikeTitle(trimmed)) break;
+    if (isBlacklistedTitle(trimmed)) break;
+    // ALL CAPS que NO es cabecera de participante → probablemente
+    // una nueva sección (ej: "OBSERVACIONES", "ANEXOS").
+    // OJO: NO romper con Title Case, que son típicamente nombres de personas.
+    // OJO: Tampoco romper con números solos ("1", "70529855") que son datos.
+    const hasUpper = /[A-ZÁÉÍÓÚÑ]/.test(trimmed);
+    const hasLower = /[a-záéíóúñ]/.test(trimmed);
+    if (hasUpper && !hasLower && !isParticipantColumnHeader(trimmed)) {
+      break;
+    }
+    // Si no es señal de parada, lo consumimos como dato
+    sawData = true;
+    i++;
+  }
+
+  // Si no vimos ningún dato después de las cabeceras, probablemente no era
+  // una tabla de participantes real. Aun así lo aceptamos: el usuario
+  // puede querer una tabla vacía para diligenciar.
+  void sawData;
+
+  return { columns: collected, nextIdx: i };
+}
+
+// ------------------------------------------------------------
+// ¿La siguiente línea no vacía parece indicar que `headerLine` es
+// un título de sección (no un campo)?
+// ------------------------------------------------------------
+
+/**
+ * Determina si una línea que coincide con matchHeaderLine() es en realidad
+ * un ENCABEZADO DE SECCIÓN (debe omitirse) y no un campo.
+ *
+ * Criterio: si la siguiente línea no vacía también parece:
+ *   - una etiqueta con ":" (campo de formulario con valor a un lado), o
+ *   - una opción con underscore (Capacitación____),
+ * entonces la línea actual es un TÍTULO AGRUPADOR, no un campo.
+ *
+ * Si la siguiente es OTRO encabezado sin colon, NO es un divisor:
+ * son dos campos consecutivos (caso típico: TEMA A TRATAR / TEMATICA / LUGAR).
+ */
+function isSectionDivider(lines: string[], idx: number): boolean {
+  for (let j = idx + 1; j < lines.length; j++) {
+    const next = lines[j].trim();
+    if (!next) continue;
+    if (matchLabelColon(next)) return true;
+    if (matchCheckboxOption(next)) return true;
+    // Cualquier otra cosa (otro header, párrafo, dato, etc.) → NO es divisor
+    return false;
+  }
+  return false;
 }
 
 // ------------------------------------------------------------
@@ -491,7 +721,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   const addField = (
     labelRaw: string,
     type?: FieldType,
-    options?: string[]
+    options?: string[],
+    columns?: string[]
   ): boolean => {
     const label = cleanLabel(labelRaw);
     if (label.length < 2 || label.length > 80) return false;
@@ -504,6 +735,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       type: type ?? inferType(label),
       required: inferRequired(labelRaw),
       options,
+      columns,
     });
     seenLabels.add(key);
     return true;
@@ -511,70 +743,31 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
 
   const lines = normalized.split("\n");
   let i = 0;
-  // Detección de bloque de tabla: cuando vemos >=2 cabeceras de columna
-  // seguidas (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA, etc.), entramos
-  // en modo "tabla" e ignoramos todas las líneas subsiguientes hasta
-  // encontrar >=2 líneas vacías consecutivas (que indican fin del bloque).
-  let inTableBlock = false;
-  let pendingColumnHeaders = 0;
-  let consecutiveEmpty = 0;
 
   while (i < lines.length) {
     const line = lines[i].trim();
 
     if (!line) {
-      consecutiveEmpty++;
-      if (inTableBlock && consecutiveEmpty >= 2) {
-        inTableBlock = false;
-        pendingColumnHeaders = 0;
-      }
-      i++;
-      continue;
-    }
-    consecutiveEmpty = 0;
-
-    // Si estamos en bloque de tabla, ignorar TODO
-    if (inTableBlock) {
       i++;
       continue;
     }
 
-    // 1) ¿Es fila de datos numerados de una tabla? "1", "2", ...
-    if (isTableDataRow(line)) {
-      inTableBlock = true;
-      pendingColumnHeaders = 0;
+    // 1) ¿Título principal de documento? (FORMATO…, ACTA…)
+    if (isBlacklistedTitle(line)) {
       i++;
       continue;
     }
 
-    // 2) ¿Es cabecera de columna de tabla?
-    if (isTableColumnHeader(line)) {
-      pendingColumnHeaders++;
-      if (pendingColumnHeaders >= 2) {
-        inTableBlock = true;
-        // Quitar los últimos campos que sean cabeceras de tabla
-        while (fields.length > 0) {
-          const last = fields[fields.length - 1];
-          const up = last.label.toUpperCase();
-          if (
-            isNumberHeader(last.label) ||
-            TABLE_DATA_HINTS.some(
-              (h) => up === h || up.includes(h) || h.includes(up)
-            )
-          ) {
-            seenLabels.delete(dedupeKey(last.label));
-            fields.pop();
-          } else {
-            break;
-          }
-        }
-      }
+    // 2) ¿Título por patrón? (DATOS DEL…, INFORMACIÓN DE…)
+    if (looksLikeTitle(line)) {
       i++;
       continue;
     }
-    pendingColumnHeaders = 0;
 
     // 3) ¿Es "Etiqueta: ..." con o sin opciones?
+    //    Se verifica ANTES que isParticipantColumnHeader para que las
+    //    etiquetas con ":" (como "Observaciones:", "Firma:") se traten
+    //    como campos normales y no como columnas de tabla de participantes.
     const colonMatch = matchLabelColon(line);
     if (colonMatch) {
       // Si trae opciones en la misma línea ("A / B / C"), usar esas
@@ -590,14 +783,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         continue;
       }
       // Peek-ahead: ¿las siguientes líneas son opciones tipo "Palabra____"?
-      let peekIdx = i + 1; // empezar en la línea SIGUIENTE a "Etiqueta:"
+      let peekIdx = i + 1;
       while (peekIdx < lines.length && !lines[peekIdx].trim()) peekIdx++;
       const firstPeekOpt =
         peekIdx < lines.length
           ? matchCheckboxOption(lines[peekIdx].trim())
           : null;
       if (firstPeekOpt) {
-        // Es un select con opciones en líneas siguientes
         const opts: string[] = [firstPeekOpt.label];
         i = peekIdx + 1;
         while (i < lines.length) {
@@ -620,7 +812,6 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
           }
           break;
         }
-        // Dedupe opciones
         const uniqueOpts: string[] = [];
         const seenOpts = new Set<string>();
         for (const o of opts) {
@@ -639,11 +830,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       continue;
     }
 
-    // 4) ¿Es una opción con underscore? (Capacitación____)
-    //    Agrupar múltiples opciones consecutivas en un select
+    // 6) ¿Es una opción con underscore? (Capacitación____)
     const optMatch = matchCheckboxOption(line);
     if (optMatch) {
-      const groupStartIdx = i; // índice de la primera opción en `lines`
+      const groupStartIdx = i;
       const opts: string[] = [optMatch.label];
       i++;
       while (i < lines.length) {
@@ -681,7 +871,6 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         }
       }
       if (!label) label = "Opción";
-      // Dedupe opciones
       const uniqueOpts: string[] = [];
       const seenOpts = new Set<string>();
       for (const o of opts) {
@@ -695,9 +884,56 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       continue;
     }
 
-    // 5) ¿Es un encabezado de sección sin colon? (TEMA A TRATAR, LUGAR, ...)
+    // 7) ¿Inicio de bloque de participantes?
+    //    Sólo lo intentamos si la línea actual es una cabecera de
+    //    participante Y la siguiente línea no vacía también lo es o es
+    //    un dato numerado. Si no se forma un bloque, cae a la regla 8
+    //    (matchHeaderLine) para ver si es un campo normal.
+    if (isParticipantColumnHeader(line)) {
+      // Buscar la siguiente línea no vacía
+      let peekIdx = i + 1;
+      while (peekIdx < lines.length && !lines[peekIdx].trim()) peekIdx++;
+      const nextNonEmpty = peekIdx < lines.length ? lines[peekIdx].trim() : "";
+
+      const sameLineHeaders = line
+        .split(/\s{2,}|\s*\|\s*/)
+        .map((p) => p.trim())
+        .filter((p) => p && isParticipantColumnHeader(p));
+
+      const looksLikeBlock =
+        sameLineHeaders.length >= 2 ||
+        isParticipantColumnHeader(nextNonEmpty) ||
+        isParticipantDataRow(nextNonEmpty);
+
+      if (looksLikeBlock) {
+        const block = tryParseParticipantBlock(lines, i);
+        if (block) {
+          addField("Participantes", "participants", undefined, block.columns);
+          i = block.nextIdx;
+          continue;
+        }
+      }
+      // Si no es un bloque de participantes, NO la omitimos:
+      // cae a la regla 8 (matchHeaderLine).
+    }
+
+    // 7b) ¿Es fila de datos numerados suelta? (1, 2, 3...)
+    //     (Datos fuera de un bloque de participantes — los omitimos.)
+    if (isTableNumberRow(line)) {
+      i++;
+      continue;
+    }
+
+    // 8) ¿Es un encabezado de sección sin colon? (TEMA A TRATAR, LUGAR, ...)
+    //    PERO sólo si NO es un divisor de sección (su siguiente línea no vacía
+    //    no debe ser otra etiqueta/encabezado).
     const header = matchHeaderLine(line);
     if (header) {
+      if (isSectionDivider(lines, i)) {
+        // Es un título agrupador → omitir
+        i++;
+        continue;
+      }
       addField(header);
       i++;
       continue;
