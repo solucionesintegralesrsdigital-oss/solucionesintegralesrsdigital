@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { v4 as uuid } from "uuid";
 import { useStore } from "@/lib/store";
 import { parseTemplateFields } from "@/lib/template-parser";
@@ -306,6 +306,14 @@ function TemplateDialog({
     setParsing(false);
   }
 
+  // Sincroniza el formulario cuando se abre el diálogo o cambia el registro
+  // a editar. El callback onOpenChange de Radix NO se dispara cuando el
+  // padre llama a setOpen(true) programáticamente, por eso usamos useEffect.
+  useEffect(() => {
+    if (open) syncFromEditing();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing]);
+
   // Ejecuta el parser sobre el File seleccionado y rellena `fields`
   async function runAutoDetect(file: File) {
     setParsing(true);
@@ -464,10 +472,7 @@ function TemplateDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(v) => {
-        if (v) syncFromEditing();
-        onOpenChange(v);
-      }}
+      onOpenChange={onOpenChange}
     >
       <DialogContent className="max-w-md max-h-[92vh] overflow-hidden flex flex-col">
         <DialogHeader>

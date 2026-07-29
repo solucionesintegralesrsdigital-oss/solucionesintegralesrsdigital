@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -216,6 +216,14 @@ function ActivityDialog({
     }
   }
 
+  // Sincroniza el formulario cuando se abre el diálogo o cambia el registro
+  // a editar. El callback onOpenChange de Radix NO se dispara cuando el
+  // padre llama a setOpen(true) programáticamente, por eso usamos useEffect.
+  useEffect(() => {
+    if (open) syncFromEditing();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing]);
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
@@ -232,10 +240,7 @@ function ActivityDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(v) => {
-        if (v) syncFromEditing();
-        onOpenChange(v);
-      }}
+      onOpenChange={onOpenChange}
     >
       <DialogContent className="max-w-md">
         <DialogHeader>
