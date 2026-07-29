@@ -204,3 +204,48 @@ Stage Summary:
 - Las tablas de participantes se detectan (incluso si las cabeceras están separadas por líneas vacías, como en DOCX) y se devuelven como un único campo de tipo "participants" con sus columnas.
 - El formulario permite agregar N participantes dinámicamente, con firmas individuales por participante si la columna se llama "Firma".
 - El PDF generado incluye la tabla de participantes con jerarquía clara y las firmas embebidas como imágenes.
+
+---
+Task ID: parser-multi-participants-grid
+Agent: main
+Task: Al subir una plantilla (Acta de Reunión CCL.docx) con varios participantes listados como rejilla de etiquetas repetidas (Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:), identificar que son varios participantes y permitir agregarlos al formulario. Además, no agregar los títulos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión) como campos.
+
+Work Log:
+- Leí `src/lib/template-parser.ts` (962 líneas) y entendí la arquitectura: el parser ya detecta títulos (FORMATO, ACTA, DATOS DEL…) y tablas de participantes tabulares (N°|NOMBRE|CEDULA|CARGO|FIRMA con filas), pero NO detectaba rejillas de etiquetas repetidas como las del Acta de Reunión CCL.
+- Extraje el texto del DOCX subido con mammoth y verifiqué que la estructura era:
+  - Campos simples: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin.
+  - Sección "PARTICIPANTES EN LA REUNIÓN" con dos sub-secciones: "Miembros del Comité" (4 grupos de 2 firmantes) e "Invitados a la reunión" (1 grupo de 2 firmantes).
+  - Cada grupo era una rejilla: "Firma: Firma:" / "Nombre: Nombre:" / "Cargo en el comité: Cargo en el comité:" (o "Cargo: Cargo:").
+- Antes del cambio, el parser producía 9 campos: 6 simples + 3 títulos falsos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión). Las rejillas de participantes se ignoraban completamente.
+- Escribí script de prueba `scripts/test-parser.mjs` para ejecutar el parser en Node contra el DOCX real.
+- Implementé en `src/lib/template-parser.ts`:
+  1. **Nuevos patrones de título** en `TITLE_PATTERNS`: añadí `^(participantes|miembros|invitados|asistentes|firmantes)\b`, `^(lista de…)\b` y `^(relación de…)\b` para que las secciones de participantes se omitan como campos.
+  2. **Constante `PARTICIPANT_LABEL_BASES`** con palabras base (firma, nombre, cargo, cédula, email, etc.) para reconocer etiquetas de participantes.
+  3. **Función `normalizeLabel()`** para comparar etiquetas sin distinguir acentos ni mayúsculas.
+  4. **Función `isParticipantLabel(label)`**: devuelve true si la etiqueta empieza con una base conocida.
+  5. **Función `extractLabelColonTokens(line)`**: extrae todas las "etiqueta:" de una línea con regex `\b([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{1,40}?):` global.
+  6. **Constante `PARTICIPANT_SECTION_TITLE_PATTERNS`** y función `isParticipantSectionTitle(line)` para detectar títulos que sirven como etiqueta del bloque.
+  7. **Función `findPrecedingParticipantSectionTitle(lines, endIdx)`**: busca hacia atrás el título de sección más cercano (hasta 10 líneas no vacías) para usarlo como etiqueta del bloque de participantes. Se detiene si encuentra primero una etiqueta de campo (con colon) u opción con underscore.
+  8. **Función `tryParseLabelGrid(lines, startIdx)`**: detecta y consume una rejilla de etiquetas repetidas. Criterios: primera línea con 2+ tokens "etiqueta:", al menos uno participante, y (2+ tokens idénticos o todos participante). Escanea hacia adelante consumiendo líneas con tokens de participante, se detiene en título de sección, etiqueta ajena, o línea >100 chars. Reordena columnas para poner FIRMA al final.
+  9. **Integración en el loop principal** (regla 4, entre matchLabelColon y matchCheckboxOption): si `tryParseLabelGrid` detecta rejilla, crea un campo "participants" usando como etiqueta el título de sección anterior (o "Participantes" si no hay).
+- Actualicé el header del archivo con la regla 4 documentada.
+
+Verificación:
+- `Acta de Reunión CCL.docx`:
+  - Antes: 9 campos (6 simples + 3 títulos falsos). Sin bloque de participantes.
+  - Ahora: 8 campos: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin, **Miembros del Comité** (participants, cols: Nombre, Cargo en el comité, Firma), **Invitados a la reunión** (participants, cols: Nombre, Cargo, Firma).
+  - Los 3 títulos se omiten correctamente.
+  - Cada grupo de participantes se convierte en su propio campo "participants" con su etiqueta específica.
+- `FORMATO DE ASISTENCIA GENERAL.docx` (regresión): sigue produciendo 11 campos + 1 tabla de participantes con columnas N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA. Sin cambios.
+- Casos de borde probados con scripts sintéticos:
+  - Single label con contenido ("Cargo: Supervisor") → no es rejilla → campo normal. ✓
+  - 2 etiquetas participantes diferentes ("Nombre: Apellido:") → rejilla con 2 columnas. ✓
+  - Etiquetas no-participantes ("Hola: Mundo: Test:") → no es rejilla → ignorado. ✓
+  - Etiquetas repetidas no-participantes ("Color: Color:") → no es rejilla → ignorado. ✓
+- Type-check: sin errores nuevos.
+
+Stage Summary:
+- El parser ahora reconoce dos estructuras de participantes: (a) tablas con cabeceras N°|NOMBRE|CEDULA|CARGO|FIRMA (regla 3, existente) y (b) rejillas de etiquetas repetidas tipo "Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:" (regla 4, nueva).
+- Los títulos de sección de participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES, FIRMANTES, LISTA DE…, RELACIÓN DE…) se omiten como campos y se usan como etiqueta del bloque "participants" que les sigue.
+- Cuando un documento tiene múltiples grupos de participantes (p.ej. Miembros del Comité + Invitados), cada grupo se convierte en su propio campo "participants" con su etiqueta específica, preservando la estructura del documento.
+- En el formulario, cada campo "participants" renderiza el editor con botón "Añadir participante" para que el usuario agregue los que necesite.

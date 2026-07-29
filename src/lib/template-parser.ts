@@ -7,12 +7,20 @@
 //   1. Los TÍTULOS del documento (FORMATO DE…, ACTA DE…, etc.) NO
 //      se convierten en campos.
 //   2. Los ENCABEZADOS DE SECCIÓN (DATOS DEL RESPONSABLE, INFORMACIÓN
-//      DEL EVENTO, etc.) NO se convierten en campos. Se detectan
-//      mirando si la siguiente línea no vacía es otra etiqueta o
-//      un encabezado (en cuyo caso esta línea es un título agrupador).
+//      DEL EVENTO, PARTICIPANTES EN LA REUNIÓN, MIEMBROS DEL COMITÉ,
+//      INVITADOS A LA REUNIÓN, etc.) NO se convierten en campos.
+//      Se detectan mirando si la siguiente línea no vacía es otra
+//      etiqueta o un encabezado (en cuyo caso esta línea es un título
+//      agrupador).
 //   3. Las TABLAS DE PARTICIPANTES (N° | NOMBRE | CÉDULA | CARGO |
 //      FIRMA con filas de datos) se detectan y se devuelven como un
 //      único campo de tipo "participants" con las columnas halladas.
+//   4. Las REJILLAS DE ETIQUETAS REPETIDAS (típicas de actas con varios
+//      firmantes dispuestos en columnas: "Firma: Firma: / Nombre:
+//      Nombre: / Cargo: Cargo:" repetido N veces) se detectan y se
+//      devuelven como un campo "participants" por grupo (usando como
+//      etiqueta el título de sección más cercano, p.ej. "Miembros del
+//      Comité" o "Invitados a la reunión").
 // ============================================================
 
 import type { FieldType, TemplateField } from "./types";
@@ -338,6 +346,12 @@ const TITLE_PATTERNS: RegExp[] = [
   /^(datos\s+de\s+la\s+(empresa|actividad|inspecci[oó]n|visita|capacitaci[oó]n|reuni[oó]n))/i,
   /^(informaci[oó]n\s+(complementaria|adicional|del\s+evento|de\s+la\s+actividad))/i,
   /^(deta(lles|lles\s+del\s+evento))/i,
+  // Encabezados de sección de PARTICIPANTES (títulos agrupadores
+  // que NO deben convertirse en campos). Estas líneas sí se usan
+  // como ETIQUETA del bloque "participants" que les sigue.
+  /^(participantes|miembros|invitados|asistentes|firmantes)\b/i,
+  /^(lista\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+  /^(relaci[oó]n\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
 ];
 
 /** ¿La línea parece un título o encabezado de sección por su contenido? */
@@ -693,6 +707,234 @@ function isSectionDivider(lines: string[], idx: number): boolean {
   return false;
 }
 
+// ============================================================
+// Detección de REJILLA DE ETIQUETAS REPETIDAS
+// (varios participantes listados como "Firma: Firma: / Nombre:
+//  Nombre: / Cargo: Cargo:" repetido N veces en columnas)
+// ============================================================
+
+/**
+ * Palabras base que identifican etiquetas típicas de un participante.
+ * Se usan para detectar rejillas donde la misma etiqueta se repite
+ * varias veces (una por cada participante) en la misma línea.
+ */
+const PARTICIPANT_LABEL_BASES = [
+  "firma",
+  "firmante",
+  "rubrica",
+  "nombre",
+  "apellido",
+  "cargo",
+  "rol",
+  "funcion",
+  "cedula",
+  "documento",
+  "identificacio",
+  "email",
+  "correo",
+  "telefono",
+  "celular",
+  "contacto",
+  "empresa",
+  "dependencia",
+  "area",
+  "sede",
+  "asistencia",
+  "observacione",
+  "nota",
+];
+
+/** Normaliza una etiqueta para comparación (lowercase, sin acentos). */
+function normalizeLabel(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+/** ¿La etiqueta parece referirse a un dato de participante? */
+function isParticipantLabel(label: string): boolean {
+  const n = normalizeLabel(label);
+  if (!n) return false;
+  return PARTICIPANT_LABEL_BASES.some((base) => n.startsWith(base));
+}
+
+/**
+ * Extrae todas las "etiqueta:" que aparezcan al inicio de una palabra
+ * en la línea. Devuelve un array de etiquetas (sin el ":"), en orden
+ * de aparición.
+ *
+ * Ejemplos:
+ *   "Firma: Firma:"                                → ["Firma", "Firma"]
+ *   "Cargo en el comité: Cargo en el comité:"      → ["Cargo en el comité", "Cargo en el comité"]
+ *   "Nombre: Juan Pérez"                           → ["Nombre"]
+ *   "Hola mundo"                                   → []
+ */
+function extractLabelColonTokens(line: string): string[] {
+  const tokens: string[] = [];
+  const rx = /\b([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{1,40}?):/g;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(line)) !== null) {
+    const label = m[1].trim();
+    if (label.length >= 2 && label.length <= 50) {
+      tokens.push(label);
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Patrones que identifican títulos de sección relacionados con
+ * participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES,
+ * FIRMANTES, LISTA DE…, RELACIÓN DE…). Se usan para detectar el
+ * título que sirve como etiqueta del bloque "participants" que le
+ * sigue.
+ */
+const PARTICIPANT_SECTION_TITLE_PATTERNS: RegExp[] = [
+  /^(participantes|miembros|invitados|asistentes|firmantes)\b/i,
+  /^(lista\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+  /^(relaci[oó]n\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+];
+
+/** ¿La línea es un título de sección de participantes? */
+function isParticipantSectionTitle(line: string): boolean {
+  const s = line.trim();
+  if (!s) return false;
+  return PARTICIPANT_SECTION_TITLE_PATTERNS.some((rx) => rx.test(s));
+}
+
+/**
+ * Busca hacia atrás el título de sección de participantes más cercano
+ * que preceda a la posición `endIdx`. Devuelve el texto del título o
+ * null si no encuentra ninguno en las últimas ~10 líneas no vacías.
+ *
+ * Se detiene (devolviendo null) si encuentra primero una etiqueta de
+ * campo (con colon) u opción con underscore, porque eso significa que
+ * el título no era inmediatamente precedente.
+ */
+function findPrecedingParticipantSectionTitle(
+  lines: string[],
+  endIdx: number
+): string | null {
+  let nonEmptySeen = 0;
+  for (let j = endIdx - 1; j >= 0; j--) {
+    const t = lines[j].trim();
+    if (!t) continue;
+    nonEmptySeen++;
+    if (nonEmptySeen > 10) return null;
+    // Si vemos una etiqueta de campo u opción, no seguimos buscando:
+    // el título habría estado después de esta línea.
+    if (matchLabelColon(t)) return null;
+    if (matchCheckboxOption(t)) return null;
+    // Si es un título de sección de participantes, lo usamos.
+    if (isParticipantSectionTitle(t)) return t;
+  }
+  return null;
+}
+
+/**
+ * Intenta consumir un bloque de participantes que está estructurado
+ * como una REJILLA DE ETIQUETAS REPETIDAS (típico de actas de reunión
+ * con varios firmantes dispuestos en columnas).
+ *
+ * Estructura que detecta (tras normalizeText):
+ *   "Firma: Firma:"
+ *   "Nombre: Nombre:"
+ *   "Cargo en el comité: Cargo en el comité:"
+ *   ( ... líneas vacías ... )
+ *   "Firma: Firma:"
+ *   "Nombre: Nombre:"
+ *   "Cargo en el comité: Cargo en el comité:"
+ *   ( ... )
+ *
+ * Criterios:
+ *   - La primera línea tiene 2+ tokens "etiqueta:".
+ *   - Al menos uno de los tokens es una etiqueta de participante.
+ *   - Y además: o bien hay 2 tokens idénticos (p.ej. "Firma: Firma:"),
+ *     o bien todos los tokens son etiquetas de participante.
+ *
+ * El bloque se extiende consumiendo líneas consecutivas que también
+ * tengan tokens de participante. Se detiene al encontrar un título de
+ * sección, una etiqueta ajena, o una línea demasiado larga.
+ *
+ * Devuelve { columns, nextIdx } si detecta la rejilla, o null si no.
+ * Las columnas se devuelven con las de FIRMA al final (orden natural
+ * para una tabla de participantes: Nombre, Cargo, ..., Firma).
+ */
+function tryParseLabelGrid(
+  lines: string[],
+  startIdx: number
+): { columns: string[]; nextIdx: number } | null {
+  const firstLine = lines[startIdx];
+  const firstTokens = extractLabelColonTokens(firstLine);
+  if (firstTokens.length < 2) return null;
+
+  const participantTokens = firstTokens.filter(isParticipantLabel);
+  if (participantTokens.length === 0) return null;
+
+  // Aceptamos la línea si hay 2+ tokens idénticos (caso "Firma: Firma:")
+  // o si TODOS los tokens son etiquetas de participante (caso "Nombre: Apellido:").
+  const hasTwoIdentical = firstTokens.some(
+    (t, idx) => firstTokens.indexOf(t) !== idx
+  );
+  const allParticipant = participantTokens.length === firstTokens.length;
+  if (!hasTwoIdentical && !allParticipant) return null;
+
+  const columns: string[] = [];
+  const seen = new Set<string>();
+  const addColumn = (label: string) => {
+    const key = normalizeLabel(label);
+    if (!seen.has(key)) {
+      seen.add(key);
+      // Capitalizar primera letra para presentación consistente.
+      const cap =
+        label.charAt(0).toUpperCase() + label.slice(1);
+      columns.push(cap);
+    }
+  };
+  for (const t of firstTokens) addColumn(t);
+
+  let i = startIdx + 1;
+  let consecutiveEmpty = 0;
+  while (i < lines.length) {
+    const t = lines[i].trim();
+    if (!t) {
+      consecutiveEmpty++;
+      // Tras normalizeText lo normal es 0-1 líneas vacías; permitimos
+      // hasta 5 por si el documento trae más separación.
+      if (consecutiveEmpty > 5) break;
+      i++;
+      continue;
+    }
+    consecutiveEmpty = 0;
+
+    // Señales de parada:
+    if (isParticipantSectionTitle(t)) break;
+    if (looksLikeTitle(t)) break;
+    if (isBlacklistedTitle(t)) break;
+    if (t.length > 100) break;
+
+    const tokens = extractLabelColonTokens(t);
+    // Si no hay tokens, no es parte de la rejilla → parar
+    if (tokens.length === 0) break;
+    // Si ningún token es etiqueta de participante → parar
+    if (!tokens.some(isParticipantLabel)) break;
+
+    for (const tok of tokens) addColumn(tok);
+    i++;
+  }
+
+  // Reordenar columnas: las de FIRMA/RÚBRICA van al final.
+  const sigRx = /firma|rubrica|rúbrica|signature/i;
+  const reordered = [
+    ...columns.filter((c) => !sigRx.test(c)),
+    ...columns.filter((c) => sigRx.test(c)),
+  ];
+
+  return { columns: reordered, nextIdx: i };
+}
+
 // ------------------------------------------------------------
 // API pública
 // ------------------------------------------------------------
@@ -827,6 +1069,21 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       // Sin opciones → campo simple
       addField(colonMatch.label);
       i++;
+      continue;
+    }
+
+    // 4) ¿Es una REJILLA DE ETIQUETAS DE PARTICIPANTES?
+    //    (varios "Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:"
+    //    repetidos, típico de actas con varios firmantes dispuestos
+    //    en columnas). Se detecta ANTES que matchCheckboxOption y
+    //    del bloque tabular porque estas líneas tienen varios ":"
+    //    y no encajan en matchLabelColon.
+    const labelGrid = tryParseLabelGrid(lines, i);
+    if (labelGrid) {
+      const sectionTitle = findPrecedingParticipantSectionTitle(lines, i);
+      const fieldLabel = sectionTitle ?? "Participantes";
+      addField(fieldLabel, "participants", undefined, labelGrid.columns);
+      i = labelGrid.nextIdx;
       continue;
     }
 
