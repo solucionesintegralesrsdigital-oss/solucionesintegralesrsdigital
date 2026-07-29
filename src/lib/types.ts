@@ -1,5 +1,5 @@
 // ============================================================
-// DocFlow Móvil - Tipos de datos principales
+// R&S DIGITAL - Tipos de datos principales
 // ============================================================
 
 /** Empresa registrada por el usuario (vista 1) */

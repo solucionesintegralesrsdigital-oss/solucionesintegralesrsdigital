@@ -14,11 +14,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "DocFlow Móvil — Gestión Documental",
+  title: "R&S DIGITAL — Gestión Documental",
   description:
     "Aplicación móvil para gestionar empresas, actividades y plantillas de documentos con guardado automático en Google Drive.",
   keywords: [
-    "DocFlow",
+    "R&S DIGITAL",
     "documentos",
     "Google Drive",
     "gestión documental",
@@ -30,7 +30,7 @@ export const metadata: Metadata = {
   },
   manifest: undefined,
   openGraph: {
-    title: "DocFlow Móvil",
+    title: "R&S DIGITAL",
     description: "Gestión documental móvil con Google Drive",
     type: "website",
   },

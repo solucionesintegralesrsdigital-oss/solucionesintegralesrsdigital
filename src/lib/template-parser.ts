@@ -1,5 +1,5 @@
 // ============================================================
-// DocFlow Móvil - Parser de plantillas
+// R&S DIGITAL - Parser de plantillas
 // Detecta automáticamente los campos de un formulario a partir
 // del contenido de un documento subido (PDF, DOCX, TXT, MD, CSV).
 // ============================================================

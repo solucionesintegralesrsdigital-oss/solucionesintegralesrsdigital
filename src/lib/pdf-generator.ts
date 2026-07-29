@@ -25,7 +25,7 @@ export type PdfLogoInfo = {
  *  - Cuerpo: los campos diligenciados
  *    - Los campos tipo "signature" se embeben como imágenes JPEG en el cuerpo.
  *    - El resto se imprime como texto "Etiqueta: valor".
- *  - Pie: DocFlow Móvil + fecha de generación
+ *  - Pie: R&S DIGITAL + fecha de generación
  *
  * ASÍNCRONA porque necesita cargar las firmas PNG (Image.onload) para
  * dibujarlas en un canvas con fondo blanco y exportarlas como JPEG.
@@ -90,7 +90,7 @@ export async function generateSubmissionPdf(
 
   bodyLines.push("");
   bodyLines.push("-".repeat(50));
-  bodyLines.push(`DocFlow Móvil — Generado el ${now.toLocaleString("es-CO")}`);
+  bodyLines.push(`R&S DIGITAL — Generado el ${now.toLocaleString("es-CO")}`);
 
   // Logo de la empresa
   let logoInfo: { mime: "image/png" | "image/jpeg"; base64: string } | null = null;

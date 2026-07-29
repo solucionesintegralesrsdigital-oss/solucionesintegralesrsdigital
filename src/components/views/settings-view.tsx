@@ -347,7 +347,7 @@ export function SettingsView() {
       </Card>
 
       <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
-        DocFlow Móvil · v1.0 · Datos almacenados solo en este dispositivo
+        R&S DIGITAL · v1.0 · Datos almacenados solo en este dispositivo
       </p>
     </div>
   );

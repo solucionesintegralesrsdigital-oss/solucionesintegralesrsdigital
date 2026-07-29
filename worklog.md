@@ -1,4 +1,4 @@
-# DocFlow Móvil — Worklog
+# R&S DIGITAL — Worklog
 
 ---
 Task ID: autodetect-fields
@@ -102,3 +102,34 @@ Stage Summary:
 - PDF con logo de empresa: el encabezado del PDF generado incluye el logo de la empresa seleccionada (convertido a JPEG si es PNG) junto al nombre de la empresa y el título del formato.
 - Selector de empresa siempre visible en el formulario, independiente de los campos de la plantilla.
 - PDFs válidos según qpdf/pdftotext/pdfinfo.
+
+---
+Task ID: rename-app-rs-digital
+Agent: main
+Task: Cambiar el nombre visible de la aplicación a "R&S DIGITAL".
+
+Work Log:
+- Busqué todas las referencias a "DocFlow" / "DocFlow Móvil" en el proyecto.
+- Clasifiqué las referencias en dos grupos:
+  1. Cadenas visibles para el usuario (título del navegador, encabezados, login, registro, ajustes, usuarios, pie del PDF) → RENOMBRADAS.
+  2. Identificadores internos NO visibles que romperían sesiones/datos existentes → CONSERVADOS:
+     - Modelo Prisma `docflowUser` (requeriría migración).
+     - Cookie de sesión `docflow_session` (rompería sesiones activas).
+     - Secreto de sesión `docflow-movil-dev-secret-change-in-prod`.
+     - Clave de localStorage `docflow-movil-store` (rompería datos guardados localmente).
+     - Boundary multipart `-------docflow-` (irrelevante para el usuario).
+- Archivos modificados (cadenas visibles):
+  - `src/app/layout.tsx`: title, keywords, openGraph.
+  - `src/components/mobile-shell.tsx`: texto "Cargando…" y título en el header.
+  - `src/components/views/settings-view.tsx`: pie con la versión.
+  - `src/components/views/users-view.tsx`: descripción de la vista.
+  - `src/components/auth/login-view.tsx`: h1 y copyright.
+  - `src/components/auth/register-view.tsx`: texto de políticas.
+  - `src/lib/pdf-generator.ts`: pie del PDF generado.
+  - `package.json`: campo `name` → "rs-digital".
+- Archivos modificados (comentarios internos): `src/lib/types.ts`, `src/lib/template-parser.ts`, `src/lib/auth.ts`, `worklog.md`.
+- Verifiqué con `npx tsc --noEmit`: no se introdujeron errores nuevos (los únicos errores reportados son preexistentes en `examples/`, `skills/` y un issue de tipos `BufferSource` en `auth.ts` ajeno a este cambio).
+
+Stage Summary:
+- La aplicación ahora se muestra como "R&S DIGITAL" en todas las superficies visibles para el usuario (pestaña del navegador, header, login, registro, ajustes, usuarios, pie de PDF).
+- Se conservan intactos los identificadores internos (modelo de DB, cookies, secreto, localStorage) para no romper sesiones ni datos locales existentes.

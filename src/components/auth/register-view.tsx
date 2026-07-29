@@ -408,7 +408,7 @@ export function RegisterView({ onGoToLogin }: { onGoToLogin: () => void }) {
         </Card>
 
         <p className="text-center text-xs text-white/70 mt-4">
-          Al registrarte aceptas las políticas de uso de DocFlow Móvil
+          Al registrarte aceptas las políticas de uso de R&S DIGITAL
         </p>
       </div>
     </div>

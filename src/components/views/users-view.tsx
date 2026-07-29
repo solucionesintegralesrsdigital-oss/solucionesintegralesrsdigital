@@ -228,7 +228,7 @@ export function UsersView() {
       <header className="px-1">
         <h2 className="text-xl font-bold text-brand-ink">Usuarios</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Administra los usuarios que pueden acceder a DocFlow. Solo los
+          Administra los usuarios que pueden acceder a R&S DIGITAL. Solo los
           administradores pueden crear, editar o eliminar usuarios.
         </p>
       </header>

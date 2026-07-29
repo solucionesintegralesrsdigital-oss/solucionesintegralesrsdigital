@@ -57,7 +57,7 @@ export function LoginView({ onGoToRegister }: { onGoToRegister: () => void }) {
               className="h-14 w-auto object-contain"
             />
           </div>
-          <h1 className="text-2xl font-bold text-white">DocFlow Móvil</h1>
+          <h1 className="text-2xl font-bold text-white">R&S DIGITAL</h1>
           <p className="text-sm text-white/80 mt-1">
             Inicia sesión para acceder al sistema
           </p>
@@ -156,7 +156,7 @@ export function LoginView({ onGoToRegister }: { onGoToRegister: () => void }) {
         </Card>
 
         <p className="text-center text-xs text-white/70 mt-6">
-          © {new Date().getFullYear()} Soluciones · DocFlow Móvil
+          © {new Date().getFullYear()} Soluciones · R&S DIGITAL
         </p>
       </div>
 

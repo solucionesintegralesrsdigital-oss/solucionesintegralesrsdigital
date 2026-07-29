@@ -1,5 +1,5 @@
 // ============================================================
-// Auth helpers — DocFlow Móvil
+// Auth helpers — R&S DIGITAL
 // ------------------------------------------------------------
 // JWT simple firmado con HMAC-SHA256 usando Web Crypto API.
 // Sesión persistida en cookie httpOnly.

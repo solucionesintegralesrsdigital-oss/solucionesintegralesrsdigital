@@ -65,7 +65,7 @@ export function MobileShell() {
       <div className="min-h-screen bg-brand-gradient flex items-center justify-center">
         <div className="text-center text-white">
           <Loader2 className="size-10 animate-spin mx-auto mb-3" />
-          <p className="text-sm">Cargando DocFlow Móvil…</p>
+          <p className="text-sm">Cargando R&S DIGITAL…</p>
         </div>
       </div>
     );
@@ -137,7 +137,7 @@ function AppShell({
             </div>
             <div className="flex-1 min-w-0">
               <h1 className="text-base font-bold leading-tight">
-                DocFlow Móvil
+                R&S DIGITAL
               </h1>
               <p className="text-xs text-white/80">
                 Gestión documental con Google Drive
