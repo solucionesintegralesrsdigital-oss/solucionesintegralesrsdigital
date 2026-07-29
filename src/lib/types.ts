@@ -95,4 +95,5 @@ export type TabKey =
   | "activities"
   | "templates"
   | "forms"
+  | "users"
   | "settings";

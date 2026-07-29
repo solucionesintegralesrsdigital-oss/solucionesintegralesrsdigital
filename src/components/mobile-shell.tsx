@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "@/lib/store";
 import { useAuth } from "@/hooks/use-auth";
 import { LoginView } from "@/components/auth/login-view";
@@ -9,6 +9,7 @@ import { CompaniesView } from "@/components/views/companies-view";
 import { ActivitiesView } from "@/components/views/activities-view";
 import { TemplatesView } from "@/components/views/templates-view";
 import { FormsView } from "@/components/views/forms-view";
+import { UsersView } from "@/components/views/users-view";
 import { SettingsView } from "@/components/views/settings-view";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +30,7 @@ import {
   FileStack,
   FileText,
   Settings,
+  Users,
   LogOut,
   Loader2,
   Shield,
@@ -36,15 +38,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-const TABS: {
+// Todas las pestañas disponibles. Las marcadas como adminOnly solo
+// aparecen para usuarios con rol ADMINISTRADOR.
+const ALL_TABS: {
   key: TabKey;
   label: string;
   icon: React.ElementType;
+  adminOnly?: boolean;
 }[] = [
   { key: "companies", label: "Empresas", icon: Building2 },
   { key: "activities", label: "Actividades", icon: ClipboardList },
   { key: "templates", label: "Plantillas", icon: FileStack },
   { key: "forms", label: "Formularios", icon: FileText },
+  { key: "users", label: "Usuarios", icon: Users, adminOnly: true },
   { key: "settings", label: "Ajustes", icon: Settings },
 ];
 
@@ -89,15 +95,26 @@ function AppShell({
   const templates = useStore((s) => s.templates);
   const driveConfig = useStore((s) => s.driveConfig);
 
+  const isAdmin = user.role === "ADMINISTRADOR";
+
+  // Filtrar pestañas según rol
+  const TABS = ALL_TABS.filter((t) => !t.adminOnly || isAdmin);
+
   const badge: Record<TabKey, number> = {
     companies: companies.length,
     activities: activities.length,
     templates: templates.length,
     forms: templates.length,
+    users: 0,
     settings: driveConfig.folderId ? 1 : 0,
   };
 
-  const isAdmin = user.role === "ADMINISTRADOR";
+  // Si la pestaña actual no está permitida para el rol, resetear
+  useEffect(() => {
+    const allowed = TABS.some((t) => t.key === tab);
+    if (!allowed) setTab("companies");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin]);
 
   async function handleLogout() {
     await onLogout();
@@ -198,6 +215,7 @@ function AppShell({
           {tab === "activities" && <ActivitiesView />}
           {tab === "templates" && <TemplatesView />}
           {tab === "forms" && <FormsView />}
+          {tab === "users" && isAdmin && <UsersView />}
           {tab === "settings" && <SettingsView />}
         </main>
 
@@ -206,7 +224,10 @@ function AppShell({
           className="absolute bottom-0 left-0 right-0 bg-white border-t border-[#C9D6E5] shadow-[0_-2px_10px_rgba(16,80,144,0.08)] z-30"
           style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
         >
-          <div className="grid grid-cols-5 max-w-md mx-auto">
+          <div
+            className="max-w-md mx-auto grid"
+            style={{ gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))` }}
+          >
             {TABS.map((t) => {
               const Icon = t.icon;
               const active = tab === t.key;
