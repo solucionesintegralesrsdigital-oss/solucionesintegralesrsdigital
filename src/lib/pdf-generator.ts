@@ -24,10 +24,11 @@ export type PdfLogoInfo = {
  *  - Encabezado: logo de la empresa (si existe) + nombre + título del formato
  *  - Cuerpo: los campos diligenciados
  *    - Los campos tipo "signature" se embeben como imágenes JPEG en el cuerpo.
+ *    - Los campos tipo "image" (fotos) se embeben como imágenes JPEG en el cuerpo.
  *    - El resto se imprime como texto "Etiqueta: valor".
  *  - Pie: R&S DIGITAL + fecha de generación
  *
- * ASÍNCRONA porque necesita cargar las firmas PNG (Image.onload) para
+ * ASÍNCRONA porque necesita cargar las firmas/fotos (Image.onload) para
  * dibujarlas en un canvas con fondo blanco y exportarlas como JPEG.
  */
 export async function generateSubmissionPdf(
@@ -43,6 +44,14 @@ export async function generateSubmissionPdf(
   const signatures: Array<{
     label: string;
     pngBase64: string;
+    width: number;
+    height: number;
+  }> = [];
+  // Fotos (campos tipo "image"): se embeben como JPEG en página de ANEXOS.
+  // Cada entrada ya está en formato JPEG listo para embeber.
+  const photos: Array<{
+    label: string;
+    jpegBase64: string;
     width: number;
     height: number;
   }> = [];
@@ -130,6 +139,73 @@ export async function generateSubmissionPdf(
           `${field.label}: ${value && value.length > 0 ? value : "(sin firmar)"}`
         );
       }
+    } else if (field.type === "image") {
+      // --- Foto / imagen (campo de tipo image) ---
+      // El ImageUploader siempre produce JPEG, pero aceptamos PNG también.
+      const parsed = parseDataUrlImage(value);
+      if (parsed) {
+        // Si es PNG, convertir a JPEG con fondo blanco (las fotos
+        // normalmente ya son JPEG y no necesitan conversión, pero por
+        // robustez lo manejamos).
+        if (parsed.mime === "image/png") {
+          const pngDims = pngDimensions(parsed.base64);
+          if (pngDims) {
+            const jpeg = await pngToJpegOnWhite(
+              parsed.base64,
+              pngDims.width,
+              pngDims.height
+            );
+            if (jpeg) {
+              photos.push({
+                label: field.label,
+                jpegBase64: jpeg.base64,
+                width: jpeg.width,
+                height: jpeg.height,
+              });
+              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+            } else {
+              bodyLines.push(`${field.label}: (foto inválida)`);
+            }
+          } else {
+            bodyLines.push(`${field.label}: (foto inválida)`);
+          }
+        } else {
+          // JPEG: usar directamente, pero re-escalar si es muy grande.
+          const bytes = atobBinary(parsed.base64);
+          const dims = imageDimensions(bytes, "image/jpeg");
+          if (dims) {
+            const scaled = await jpegScaleIfNeeded(
+              parsed.base64,
+              dims.w,
+              dims.h
+            );
+            if (scaled) {
+              photos.push({
+                label: field.label,
+                jpegBase64: scaled.base64,
+                width: scaled.width,
+                height: scaled.height,
+              });
+              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+            } else {
+              // Si no se pudo escalar, usar el original tal cual.
+              photos.push({
+                label: field.label,
+                jpegBase64: parsed.base64,
+                width: dims.w,
+                height: dims.h,
+              });
+              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+            }
+          } else {
+            bodyLines.push(`${field.label}: (foto inválida)`);
+          }
+        }
+      } else {
+        bodyLines.push(
+          `${field.label}: ${value && value.length > 0 ? value : "(sin foto)"}`
+        );
+      }
     } else {
       const display = value && value.length > 0 ? value : "(sin diligenciar)";
       bodyLines.push(`${field.label}: ${display}`);
@@ -181,6 +257,7 @@ export async function generateSubmissionPdf(
     bodyLines,
     logo: logoInfo,
     signatures: signatureImages,
+    photos,
   });
 
   return {
@@ -289,6 +366,57 @@ async function pngToJpegOnWhite(
   }
 }
 
+/**
+ * Re-escala un JPEG data URL si su ancho o alto superan los máximos
+ * indicados. Devuelve null si el entorno no tiene canvas disponible
+ * (SSR) o si ocurre un error; en ese caso el llamador puede usar la
+ * imagen original sin escalar.
+ *
+ * Las fotos se re-escalan a un máximo de 480 px de ancho (suficiente
+ * para verse nítidas en el PDF sin hinchar el archivo).
+ */
+async function jpegScaleIfNeeded(
+  jpegBase64: string,
+  width: number,
+  height: number
+): Promise<{ base64: string; width: number; height: number } | null> {
+  const maxW = 480;
+  const maxH = 360;
+  // Si ya está dentro de los límites, no hace falta escalar.
+  if (width <= maxW && height <= maxH) {
+    return { base64: jpegBase64, width, height };
+  }
+  if (typeof document === "undefined") return null;
+  try {
+    const img = await loadImage(`data:image/jpeg;base64,${jpegBase64}`);
+    let targetW = width;
+    let targetH = height;
+    const ratio = width / height;
+    if (targetW > maxW) {
+      targetW = maxW;
+      targetH = Math.round(maxW / ratio);
+    }
+    if (targetH > maxH) {
+      targetH = maxH;
+      targetW = Math.round(maxH * ratio);
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const out = canvas.toDataURL("image/jpeg", 0.85);
+    const m = out.match(/^data:image\/jpeg;base64,(.+)$/);
+    if (!m) return null;
+    return { base64: m[1], width: targetW, height: targetH };
+  } catch {
+    return null;
+  }
+}
+
 function parseDataUrlImage(
   dataUrl: string
 ): { mime: "image/png" | "image/jpeg"; base64: string } | null {
@@ -324,6 +452,7 @@ type BuildPdfArgs = {
   bodyLines: string[];
   logo: { mime: "image/png" | "image/jpeg"; base64: string } | null;
   signatures: SignatureImage[];
+  photos: SignatureImage[];
 };
 
 /**
@@ -385,6 +514,10 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
   const safeCompany = sanitize(args.companyName);
   const safeBody = args.bodyLines.map(sanitize);
   const safeSignatures = args.signatures.map((s) => ({
+    ...s,
+    label: sanitize(s.label),
+  }));
+  const safePhotos = args.photos.map((s) => ({
     ...s,
     label: sanitize(s.label),
   }));
@@ -463,6 +596,11 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
   for (let i = 0; i < safeSignatures.length; i++) {
     signatureObjNums.push(nextObj++);
   }
+  // Photo image objects
+  const photoObjNums: number[] = [];
+  for (let i = 0; i < safePhotos.length; i++) {
+    photoObjNums.push(nextObj++);
+  }
 
   // Partir cuerpo en páginas
   const pageBodies: string[][] = [];
@@ -471,10 +609,20 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
   }
   if (pageBodies.length === 0) pageBodies.push([""]);
 
-  // Si hay firmas, agregar una página final para mostrarlas
+  // Si hay firmas, agregar una página final para mostrarlas.
+  // Si hay fotos, agregar otra página para mostrarlas.
+  // Mantenemos los índices para identificarlas en el loop de páginas.
   const hasSignaturePage = safeSignatures.length > 0;
+  const hasPhotosPage = safePhotos.length > 0;
+  let signaturePageIndex = -1;
+  let photosPageIndex = -1;
   if (hasSignaturePage) {
+    signaturePageIndex = pageBodies.length;
     pageBodies.push([]); // página vacía que se rellenará con firmas
+  }
+  if (hasPhotosPage) {
+    photosPageIndex = pageBodies.length;
+    pageBodies.push([]); // página vacía que se rellenará con fotos
   }
 
   // Asignar números de objeto a cada página y su contenido
@@ -501,7 +649,8 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
 
   for (let p = 0; p < pageBodies.length; p++) {
     const isFirst = p === 0;
-    const isSignaturePage = hasSignaturePage && p === pageBodies.length - 1;
+    const isSignaturePage = p === signaturePageIndex;
+    const isPhotosPage = p === photosPageIndex;
     const pageBody = pageBodies[p];
     let stream = "";
 
@@ -560,6 +709,50 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
         const lineY = imgY - 4;
         stream += `0.3 w\n${marginLeft} ${lineY} m ${marginLeft + Math.max(drawW, 200)} ${lineY} l S\n`;
         cursorY = lineY - 24;
+      }
+    } else if (isPhotosPage) {
+      // Página de fotos: dibujar título + cada foto con su etiqueta.
+      // Las fotos se muestran más grandes que las firmas.
+      const photoTitleY = pageHeight - 60;
+      stream += "BT\n";
+      stream += `/F2 13 Tf\n${marginLeft} ${photoTitleY} Td\n(${escapePdfString("FOTOS")}) Tj\n`;
+      stream += "ET\n";
+      stream += `0.5 w\n${marginLeft} ${photoTitleY - 8} m ${pageWidth - marginRight} ${photoTitleY - 8} l S\n`;
+
+      // Cada foto ocupa hasta ~280pt de alto (la foto es grande).
+      const photoBlockHeight = 280;
+      const photoLabelGap = 14;
+      let cursorY = photoTitleY - 30;
+      for (let pi = 0; pi < safePhotos.length; pi++) {
+        const photo = safePhotos[pi];
+        const objNum = photoObjNums[pi];
+        const availableWidth = pageWidth - marginLeft - marginRight;
+        // Si no queda espacio suficiente para esta foto, pasar a otra
+        // página (no implementado aquí por simplicidad: asumimos que
+        // caben 2 fotos por página).
+        // Escalar la imagen al ancho disponible o a su ancho natural
+        let drawW = Math.min(photo.width, availableWidth);
+        let drawH = (photo.height / photo.width) * drawW;
+        // Limitar alto a photoBlockHeight - photoLabelGap
+        const maxImgH = photoBlockHeight - photoLabelGap - 10;
+        if (drawH > maxImgH) {
+          drawH = maxImgH;
+          drawW = (photo.width / photo.height) * drawH;
+        }
+        // Si no hay suficiente espacio en Y, romper (no paginamos fotos)
+        if (cursorY - photoLabelGap - drawH < marginBottom) {
+          break;
+        }
+        // Etiqueta
+        stream += "BT\n";
+        stream += `/F2 10 Tf\n${marginLeft} ${cursorY} Td\n(${escapePdfString(photo.label)}) Tj\n`;
+        stream += "ET\n";
+        // Imagen
+        const imgY = cursorY - photoLabelGap - drawH;
+        stream += `q\n${drawW} 0 0 ${drawH} ${marginLeft} ${imgY} cm\n/Photo${pi + 1} Do\nQ\n`;
+        // Marco ligero alrededor de la foto
+        stream += `0.5 w\n${marginLeft} ${imgY} ${drawW} 0 re S\n`;
+        cursorY = imgY - 24;
       }
     } else {
       // Cuerpo normal
@@ -646,11 +839,30 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     );
   }
 
+  // ----- Photo XObjects -----
+  for (let pi = 0; pi < safePhotos.length; pi++) {
+    const photo = safePhotos[pi];
+    const num = photoObjNums[pi];
+    const photoBytes = atobBinary(photo.jpegBase64);
+    const header = `<< /Type /XObject /Subtype /Image /Width ${photo.width} /Height ${photo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${photoBytes.length} >>\nstream\n`;
+    const footer = "\nendstream\nendobj\n";
+    addObject(
+      num,
+      concatBytes([
+        latin1ToBytes(`${num} 0 obj\n`),
+        latin1ToBytes(header),
+        photoBytes,
+        latin1ToBytes(footer),
+      ])
+    );
+  }
+
   // ----- Page objects -----
   for (let p = 0; p < pageBodies.length; p++) {
     const pn = pageObjNumbers[p];
     const cn = contentObjNumbers[p];
-    const isSignaturePage = hasSignaturePage && p === pageBodies.length - 1;
+    const isSignaturePage = p === signaturePageIndex;
+    const isPhotosPage = p === photosPageIndex;
 
     let xObjectRef = "";
     if (p === 0 && useLogo) {
@@ -659,6 +871,11 @@ function buildPdf(args: BuildPdfArgs): { base64: string } {
     if (isSignaturePage) {
       for (let si = 0; si < safeSignatures.length; si++) {
         xObjectRef += `/Sig${si + 1} ${signatureObjNums[si]} 0 R `;
+      }
+    }
+    if (isPhotosPage) {
+      for (let pi = 0; pi < safePhotos.length; pi++) {
+        xObjectRef += `/Photo${pi + 1} ${photoObjNums[pi]} 0 R `;
       }
     }
     const resources = `<< /Font << /F1 ${fontRegularNum} 0 R /F2 ${fontBoldNum} 0 R >> ${xObjectRef ? `/XObject << ${xObjectRef.trim()} >>` : ""} >>`;

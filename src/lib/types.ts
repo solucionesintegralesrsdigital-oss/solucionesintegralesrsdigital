@@ -33,6 +33,7 @@ export type FieldType =
   | "company" // lista desplegable de empresas
   | "activity" // lista desplegable de actividades
   | "signature" // firma (lápiz óptico o firma digital cargada)
+  | "image" // foto / imagen subida por el usuario (cámara o galería)
   | "participants"; // tabla de múltiples participantes (N filas)
 
 /** Definición de un campo dentro de una plantilla */

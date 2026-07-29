@@ -59,6 +59,7 @@ import {
 import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
 import { convertToJpegDataUrl } from "@/lib/image-convert";
 import { SignaturePad } from "@/components/signature-pad";
+import { ImageUploader } from "@/components/image-uploader";
 
 /**
  * Parsea el valor de un campo "participants" (JSON string) a un array
@@ -266,6 +267,14 @@ function FormFillSheet({
         const rows = parseParticipantsValue(raw);
         if (rows.length === 0) {
           return `El campo "${f.label}" requiere al menos un participante`;
+        }
+        continue;
+      }
+      if (f.type === "image" || f.type === "signature") {
+        // Para imágenes/firmas el valor es un data URL; basta con
+        // comprobar que no esté vacío y empiece con "data:image".
+        if (!raw || !raw.startsWith("data:image")) {
+          return `El campo "${f.label}" es obligatorio`;
         }
         continue;
       }
@@ -744,6 +753,10 @@ function FieldRenderer({
       case "signature":
         return (
           <SignaturePad value={value} onChange={onChange} />
+        );
+      case "image":
+        return (
+          <ImageUploader value={value} onChange={onChange} />
         );
       case "participants":
         return (

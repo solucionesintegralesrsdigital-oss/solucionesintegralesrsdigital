@@ -249,3 +249,55 @@ Stage Summary:
 - Los títulos de sección de participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES, FIRMANTES, LISTA DE…, RELACIÓN DE…) se omiten como campos y se usan como etiqueta del bloque "participants" que les sigue.
 - Cuando un documento tiene múltiples grupos de participantes (p.ej. Miembros del Comité + Invitados), cada grupo se convierte en su propio campo "participants" con su etiqueta específica, preservando la estructura del documento.
 - En el formulario, cada campo "participants" renderiza el editor con botón "Añadir participante" para que el usuario agregue los que necesite.
+
+---
+Task ID: image-field-type
+Agent: main
+Task: Al formulario del documento FORMATO DE ASISTENCIA GENERAL.docx, permitir agregar campos con el nombre "Foto" de tipo de dato imagen.
+
+Work Log:
+- Leí `src/lib/types.ts` para entender el FieldType union (text, textarea, number, date, time, email, tel, select, company, activity, signature, participants) — confirmé que NO existía el tipo "image".
+- Agregué `"image"` al FieldType union en `src/lib/types.ts` con comentario: "foto / imagen subida por el usuario (cámara o galería)".
+- Actualicé `src/components/views/templates-view.tsx`:
+  - Importé el icono `Image as ImageIcon` de lucide-react.
+  - Agregué `image: "Imagen / Foto (cámara o galería)"` en `FIELD_TYPE_LABELS` (aparece en el selector de tipo al editar/agregar campos).
+  - Agregué `image: ImageIcon` en `FIELD_TYPE_ICONS` (icono mostrado junto al tipo en la lista de campos).
+- Creé `src/components/image-uploader.tsx`: componente reutilizable para capturar/cargar imágenes. Características:
+  - Dos botones grandes: "Tomar foto" (usa `<input capture="environment">` para abrir la cámara trasera en móviles) y "Cargar imagen" (selector de archivos tradicional).
+  - Vista previa de la imagen cargada (max-h-64) con opciones para "Tomar otra foto", "Cambiar imagen" y "Quitar".
+  - Valida tipo (image/*) y tamaño (máx 8 MB).
+  - Reescala la imagen a un máximo de 1024 px en el lado mayor usando <canvas>, con fondo blanco para PNGs transparentes.
+  - Devuelve siempre un data URL JPEG (calidad 0.85) listo para embeber en el PDF.
+  - Compatible con móvil (cámara) y escritorio (selector de archivos).
+- Actualicé `src/components/views/forms-view.tsx`:
+  - Importé `ImageUploader` desde `@/components/image-uploader`.
+  - Agregué `case "image": return <ImageUploader value={value} onChange={onChange} />;` en el switch `renderField()` (entre `signature` y `participants`).
+  - Actualicé `validate()` para tratar `image` y `signature` igual: el valor debe ser un data URL que empiece con "data:image". Si el campo es obligatorio y no hay imagen, muestra "El campo X es obligatorio".
+- Actualicé `src/lib/pdf-generator.ts` para manejar el nuevo tipo `image`:
+  - Agregué array `photos` paralelo a `signatures` (mismo shape: `{ label, jpegBase64, width, height }`).
+  - Agregué rama `else if (field.type === "image")` en el loop de campos que:
+    - Parsea el data URL con `parseDataUrlImage` (acepta PNG o JPEG).
+    - Si es PNG, lo convierte a JPEG con `pngToJpegOnWhite` (existente).
+    - Si es JPEG, lo re-escala con la nueva función `jpegScaleIfNeeded` (máx 480x360 px, calidad 0.85).
+    - Empuja el JPEG resultante a `photos` y agrega al body la línea "Foto: (foto adjunta abajo)".
+  - Agregué función helper `jpegScaleIfNeeded(jpegBase64, width, height)` que re-escala un JPEG data URL si supera los límites (480x360). Usa canvas con fondo blanco. Devuelve null si no hay canvas (SSR) o error.
+  - Actualicé `BuildPdfArgs` para aceptar `photos: SignatureImage[]`.
+  - En `buildPdf()`:
+    - Sanitizo `safePhotos` igual que `safeSignatures`.
+    - Asigno `photoObjNums` (un PDF XObject por foto).
+    - Agregué una "FOTOS" page opcional, paralela a la página de "FIRMAS". Las fotos se muestran más grandes (hasta 280pt de alto por bloque vs 110pt para firmas) y con un marco ligero alrededor.
+    - Cada foto se referencia como `/Photo1`, `/Photo2`, etc. en los recursos de la página de fotos.
+    - Build de Photo XObjects paralelo a Signature XObjects (DCTDecode JPEG).
+- Verifiqué type-check: sin errores nuevos en archivos modificados (sólo preexistente de auth.ts BufferSource).
+
+Stage Summary:
+- Existe un nuevo tipo de campo `image` ("Imagen / Foto") que se puede seleccionar al agregar/editar campos de cualquier plantilla.
+- Para la plantilla "FORMATO DE ASISTENCIA GENERAL.docx" (y cualquier otra), el usuario puede:
+  1. Abrir la plantilla en el editor.
+  2. Clic en "Agregar campo".
+  3. Escribir "Foto" como etiqueta.
+  4. Seleccionar tipo "Imagen / Foto (cámara o galería)" en el desplegable.
+  5. Guardar la plantilla.
+- Al diligenciar el formulario, el campo Foto muestra dos botones: "Tomar foto" (cámara en móvil) y "Cargar imagen" (galería). La imagen se re-escala a máx 1024px y se guarda como JPEG.
+- Al generar el PDF, las fotos se embeben en una página "FOTOS" dedicada (después del cuerpo y opcionalmente después de la página de firmas), con etiqueta y marco.
+- La validación del formulario exige una imagen (data URL) si el campo Foto es obligatorio.

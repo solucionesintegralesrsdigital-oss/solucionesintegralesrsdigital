@@ -60,6 +60,7 @@ import {
   RefreshCw,
   Sparkles,
   Users,
+  Image as ImageIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FieldType, TemplateField } from "@/lib/types";
@@ -77,6 +78,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   company: "Empresa (lista desplegable)",
   activity: "Actividad (lista desplegable)",
   signature: "Firma (lápiz óptico o digital)",
+  image: "Imagen / Foto (cámara o galería)",
   participants: "Tabla de participantes",
 };
 
@@ -92,6 +94,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   company: Building2,
   activity: ClipboardList,
   signature: Pen,
+  image: ImageIcon,
   participants: Users,
 };
 
