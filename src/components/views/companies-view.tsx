@@ -126,9 +126,13 @@ export function CompaniesView() {
                     <AlertDialogFooter>
                       <AlertDialogCancel>Cancelar</AlertDialogCancel>
                       <AlertDialogAction
-                        onClick={() => {
-                          removeCompany(c.id);
-                          toast.success("Empresa eliminada");
+                        onClick={async () => {
+                          const ok = await removeCompany(c.id);
+                          if (ok) {
+                            toast.success("Empresa eliminada");
+                          } else {
+                            toast.error("No se pudo eliminar la empresa");
+                          }
                         }}
                         className="bg-destructive text-white hover:bg-destructive/90"
                       >
@@ -147,15 +151,24 @@ export function CompaniesView() {
         open={open}
         onOpenChange={setOpen}
         editing={editing}
-        onSubmit={(values) => {
+        onSubmit={async (values) => {
           if (editing) {
-            updateCompany(editing.id, values);
-            toast.success("Empresa actualizada");
+            const ok = await updateCompany(editing.id, values);
+            if (ok) {
+              toast.success("Empresa actualizada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo actualizar la empresa");
+            }
           } else {
-            addCompany(values);
-            toast.success("Empresa registrada");
+            const created = await addCompany(values);
+            if (created) {
+              toast.success("Empresa registrada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo registrar la empresa");
+            }
           }
-          setOpen(false);
         }}
       />
     </div>

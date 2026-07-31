@@ -41,26 +41,34 @@ export function SettingsView() {
   const driveConfig = useStore((s) => s.driveConfig);
   const setDriveConfig = useStore((s) => s.setDriveConfig);
   const clearDriveConfig = useStore((s) => s.clearDriveConfig);
-  const resetAll = useStore((s) => s.resetAll);
+  const deleteAll = useStore((s) => s.deleteAll);
 
   const [clientId, setClientId] = useState(driveConfig.clientId);
   const [apiKey, setApiKey] = useState(driveConfig.apiKey);
   const [authenticating, setAuthenticating] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [savingCreds, setSavingCreds] = useState(false);
+  const [wiping, setWiping] = useState(false);
 
-  function handleSaveCreds() {
+  async function handleSaveCreds() {
     if (!clientId.trim()) {
       toast.error("El Client ID es obligatorio");
       return;
     }
-    setDriveConfig({
+    setSavingCreds(true);
+    const ok = await setDriveConfig({
       clientId: clientId.trim(),
       apiKey: apiKey.trim(),
       folderId: null,
       folderName: null,
       userEmail: null,
     });
-    toast.success("Credenciales guardadas. Ahora conecta tu cuenta.");
+    setSavingCreds(false);
+    if (ok) {
+      toast.success("Credenciales guardadas. Ahora conecta tu cuenta.");
+    } else {
+      toast.error("No se pudieron guardar las credenciales");
+    }
   }
 
   async function handleConnect() {
@@ -72,7 +80,11 @@ export function SettingsView() {
     try {
       const token = await requestAccessToken(clientId.trim(), true);
       const email = await getUserEmail(token);
-      setDriveConfig({ userEmail: email });
+      const ok = await setDriveConfig({ userEmail: email });
+      if (!ok) {
+        toast.error("No se pudo guardar la conexión");
+        return;
+      }
       toast.success("Cuenta de Google conectada", {
         description: email ?? undefined,
       });
@@ -100,10 +112,14 @@ export function SettingsView() {
         accessToken: token,
       });
       if (picked) {
-        setDriveConfig({
+        const ok = await setDriveConfig({
           folderId: picked.id,
           folderName: picked.name,
         });
+        if (!ok) {
+          toast.error("No se pudo guardar la carpeta");
+          return;
+        }
         toast.success("Carpeta seleccionada", {
           description: picked.name,
         });
@@ -118,8 +134,12 @@ export function SettingsView() {
     }
   }
 
-  function handleDisconnect() {
-    clearDriveConfig();
+  async function handleDisconnect() {
+    const ok = await clearDriveConfig();
+    if (!ok) {
+      toast.error("No se pudo desconectar");
+      return;
+    }
     setClientId("");
     setApiKey("");
     toast.success("Configuración de Drive eliminada");
@@ -206,8 +226,12 @@ export function SettingsView() {
           onClick={handleSaveCreds}
           variant="outline"
           className="w-full"
+          disabled={savingCreds}
         >
-          Guardar credenciales
+          {savingCreds ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : null}
+          {savingCreds ? "Guardando…" : "Guardar credenciales"}
         </Button>
       </Card>
 
@@ -308,8 +332,9 @@ export function SettingsView() {
           <h3 className="font-semibold">Zona avanzada</h3>
         </div>
         <p className="text-xs text-muted-foreground">
-          Borra todos los datos locales (empresas, actividades, plantillas,
-          envíos y configuración de Drive) almacenados en este dispositivo.
+          Borra todos los datos de tu cuenta (empresas, actividades,
+          plantillas, envíos y configuración de Drive) almacenados en el
+          servidor. Esta acción no se puede deshacer.
         </p>
         <AlertDialog>
           <AlertDialogTrigger asChild>
@@ -325,21 +350,28 @@ export function SettingsView() {
               </AlertDialogTitle>
               <AlertDialogDescription>
                 Se eliminarán todas las empresas, actividades, plantillas y
-                envíos guardados localmente. Esta acción no se puede deshacer.
+                envíos guardados en el servidor. Esta acción no se puede
+                deshacer.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancelar</AlertDialogCancel>
               <AlertDialogAction
-                onClick={() => {
-                  resetAll();
-                  setClientId("");
-                  setApiKey("");
-                  toast.success("Todos los datos fueron borrados");
+                onClick={async () => {
+                  setWiping(true);
+                  const ok = await deleteAll();
+                  setWiping(false);
+                  if (ok) {
+                    setClientId("");
+                    setApiKey("");
+                    toast.success("Todos los datos fueron borrados");
+                  } else {
+                    toast.error("No se pudieron borrar los datos");
+                  }
                 }}
                 className="bg-destructive text-white hover:bg-destructive/90"
               >
-                Borrar todo
+                {wiping ? "Borrando…" : "Borrar todo"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -347,7 +379,7 @@ export function SettingsView() {
       </Card>
 
       <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
-        R&S DIGITAL · v1.0 · Datos almacenados solo en este dispositivo
+        R&S DIGITAL · v1.1 · Datos sincronizados en el servidor
       </p>
     </div>
   );

@@ -137,9 +137,13 @@ export function ActivitiesView() {
                     <AlertDialogFooter>
                       <AlertDialogCancel>Cancelar</AlertDialogCancel>
                       <AlertDialogAction
-                        onClick={() => {
-                          removeActivity(a.id);
-                          toast.success("Actividad eliminada");
+                        onClick={async () => {
+                          const ok = await removeActivity(a.id);
+                          if (ok) {
+                            toast.success("Actividad eliminada");
+                          } else {
+                            toast.error("No se pudo eliminar la actividad");
+                          }
                         }}
                         className="bg-destructive text-white hover:bg-destructive/90"
                       >
@@ -158,15 +162,24 @@ export function ActivitiesView() {
         open={open}
         onOpenChange={setOpen}
         editing={editing}
-        onSubmit={(values) => {
+        onSubmit={async (values) => {
           if (editing) {
-            updateActivity(editing.id, values);
-            toast.success("Actividad actualizada");
+            const ok = await updateActivity(editing.id, values);
+            if (ok) {
+              toast.success("Actividad actualizada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo actualizar la actividad");
+            }
           } else {
-            addActivity(values);
-            toast.success("Actividad registrada");
+            const created = await addActivity(values);
+            if (created) {
+              toast.success("Actividad registrada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo registrar la actividad");
+            }
           }
-          setOpen(false);
         }}
       />
     </div>

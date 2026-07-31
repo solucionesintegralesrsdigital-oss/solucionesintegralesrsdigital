@@ -1,7 +1,6 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
 import { v4 as uuid } from "uuid";
 import type {
   Activity,
@@ -13,7 +12,21 @@ import type {
 } from "./types";
 
 // ============================================================
-// Store global con persistencia en localStorage
+// Store global — respaldado por backend (Prisma/SQLite)
+// ------------------------------------------------------------
+// Ya NO usamos localStorage para los datos del usuario.
+// Toda mutación llama a la API y actualiza el estado local
+// solo cuando el servidor confirma.
+//
+// Flujo de carga:
+//   1. AppShell se monta después del login
+//   2. Llama a `loadAll()` → GET /api/data
+//   3. Estado se puebla con los datos del usuario
+//
+// Migración única (legacy):
+//   Si el usuario tenía datos en localStorage (versión anterior),
+//   `migrateFromLocal()` los envía al backend una sola vez y
+//   luego limpia localStorage para evitar duplicados.
 // ============================================================
 
 type StoreState = {
@@ -24,25 +37,36 @@ type StoreState = {
   submissions: FormSubmission[];
   driveConfig: DriveConfig;
 
-  // Acciones: Empresas
+  // Estado de carga
+  loading: boolean;
+  loaded: boolean;
+  error: string | null;
+
+  // Carga inicial
+  loadAll: () => Promise<void>;
+
+  // Migración one-time desde localStorage
+  migrateFromLocal: () => Promise<void>;
+
+  // Empresas
   addCompany: (input: {
     name: string;
     logoDataUrl: string | null;
     nit?: string;
-  }) => Company;
-  updateCompany: (id: string, patch: Partial<Company>) => void;
-  removeCompany: (id: string) => void;
+  }) => Promise<Company | null>;
+  updateCompany: (id: string, patch: Partial<Company>) => Promise<boolean>;
+  removeCompany: (id: string) => Promise<boolean>;
 
-  // Acciones: Actividades
+  // Actividades
   addActivity: (input: {
     name: string;
     description?: string;
     color?: string;
-  }) => Activity;
-  updateActivity: (id: string, patch: Partial<Activity>) => void;
-  removeActivity: (id: string) => void;
+  }) => Promise<Activity | null>;
+  updateActivity: (id: string, patch: Partial<Activity>) => Promise<boolean>;
+  removeActivity: (id: string) => Promise<boolean>;
 
-  // Acciones: Plantillas
+  // Plantillas
   addTemplate: (input: {
     name: string;
     description: string;
@@ -52,25 +76,34 @@ type StoreState = {
     fileSize: number;
     mimeType: string;
     fields: TemplateField[];
-  }) => DocumentTemplate;
-  updateTemplate: (id: string, patch: Partial<DocumentTemplate>) => void;
-  removeTemplate: (id: string) => void;
+  }) => Promise<DocumentTemplate | null>;
+  updateTemplate: (id: string, patch: Partial<DocumentTemplate>) => Promise<boolean>;
+  removeTemplate: (id: string) => Promise<boolean>;
 
-  // Acciones: Envíos de formulario
+  // Envíos
   addSubmission: (input: {
     templateId: string;
     templateName: string;
     data: Record<string, string>;
-  }) => FormSubmission;
-  updateSubmission: (id: string, patch: Partial<FormSubmission>) => void;
-  removeSubmission: (id: string) => void;
+    status?: FormSubmission["status"];
+    driveFileId?: string;
+    driveFileUrl?: string;
+    driveFolderId?: string;
+    driveFolderName?: string;
+    errorMessage?: string;
+  }) => Promise<FormSubmission | null>;
+  updateSubmission: (id: string, patch: Partial<FormSubmission>) => Promise<boolean>;
+  removeSubmission: (id: string) => Promise<boolean>;
 
-  // Acciones: Configuración Drive
-  setDriveConfig: (patch: Partial<DriveConfig>) => void;
-  clearDriveConfig: () => void;
+  // Drive Config
+  setDriveConfig: (patch: Partial<DriveConfig>) => Promise<boolean>;
+  clearDriveConfig: () => Promise<boolean>;
 
-  // Util
-  resetAll: () => void;
+  // Reset (al cerrar sesión)
+  resetLocal: () => void;
+
+  // Borrar todos los datos del usuario en el backend
+  deleteAll: () => Promise<boolean>;
 };
 
 const initialDriveConfig: DriveConfig = {
@@ -81,131 +114,325 @@ const initialDriveConfig: DriveConfig = {
   userEmail: null,
 };
 
-export const useStore = create<StoreState>()(
-  persist(
-    (set, get) => ({
+const LOCAL_MIGRATION_FLAG = "docflow-local-migrated-v2";
+
+// ---------- Helpers ----------
+
+async function api<T = any>(
+  url: string,
+  options?: RequestInit
+): Promise<{ ok: boolean; data?: T; message?: string }> {
+  try {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers ?? {}),
+      },
+      credentials: "same-origin",
+    });
+    const json = await res.json();
+    if (!res.ok || !json.ok) {
+      return { ok: false, message: json.message ?? "Error en el servidor" };
+    }
+    return { ok: true, data: json.data as T };
+  } catch (e: any) {
+    return { ok: false, message: e?.message ?? "Error de red" };
+  }
+}
+
+export const useStore = create<StoreState>((set, get) => ({
+  companies: [],
+  activities: [],
+  templates: [],
+  submissions: [],
+  driveConfig: initialDriveConfig,
+  loading: false,
+  loaded: false,
+  error: null,
+
+  // ---------- Carga inicial ----------
+  loadAll: async () => {
+    set({ loading: true, error: null });
+    const r = await api<{
+      companies: Company[];
+      activities: Activity[];
+      templates: DocumentTemplate[];
+      submissions: FormSubmission[];
+      driveConfig: DriveConfig;
+    }>("/api/data");
+    if (r.ok && r.data) {
+      set({
+        companies: r.data.companies,
+        activities: r.data.activities,
+        templates: r.data.templates,
+        submissions: r.data.submissions,
+        driveConfig: r.data.driveConfig,
+        loading: false,
+        loaded: true,
+        error: null,
+      });
+    } else {
+      set({
+        loading: false,
+        loaded: true,
+        error: r.message ?? "No se pudieron cargar los datos",
+      });
+    }
+  },
+
+  // ---------- Migración desde localStorage ----------
+  migrateFromLocal: async () => {
+    // Solo ejecutar una vez por navegador
+    if (typeof window === "undefined") return;
+    if (localStorage.getItem(LOCAL_MIGRATION_FLAG)) return;
+
+    const LEGACY_KEY = "docflow-movil-store";
+    const raw = localStorage.getItem(LEGACY_KEY);
+    if (!raw) {
+      // No había datos locales, marcamos igual como migrado
+      localStorage.setItem(LOCAL_MIGRATION_FLAG, "1");
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(raw);
+      const state = parsed?.state;
+      if (!state) {
+        localStorage.setItem(LOCAL_MIGRATION_FLAG, "1");
+        return;
+      }
+
+      // Si no hay nada que migrar, marcamos y salimos
+      const hasData =
+        (state.companies?.length ?? 0) > 0 ||
+        (state.activities?.length ?? 0) > 0 ||
+        (state.templates?.length ?? 0) > 0 ||
+        (state.submissions?.length ?? 0) > 0 ||
+        state.driveConfig?.clientId ||
+        state.driveConfig?.folderId;
+
+      if (!hasData) {
+        localStorage.setItem(LOCAL_MIGRATION_FLAG, "1");
+        return;
+      }
+
+      const r = await api<{ migrated: any }>("/api/data/migrate-local", {
+        method: "POST",
+        body: JSON.stringify({
+          companies: state.companies ?? [],
+          activities: state.activities ?? [],
+          templates: state.templates ?? [],
+          submissions: state.submissions ?? [],
+          driveConfig: state.driveConfig ?? initialDriveConfig,
+        }),
+      });
+
+      if (r.ok) {
+        // Marcamos como migrado y limpiamos el store legacy
+        localStorage.setItem(LOCAL_MIGRATION_FLAG, "1");
+        localStorage.removeItem(LEGACY_KEY);
+        // Recargamos del backend para tener los IDs reales
+        await get().loadAll();
+      }
+    } catch {
+      // Si falla el parse, marcamos igual para no reintentar infinitamente
+      localStorage.setItem(LOCAL_MIGRATION_FLAG, "1");
+    }
+  },
+
+  // ---------- Empresas ----------
+  addCompany: async ({ name, logoDataUrl, nit }) => {
+    const r = await api<Company>("/api/data/companies", {
+      method: "POST",
+      body: JSON.stringify({ name, logoDataUrl, nit }),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({ companies: [r.data!, ...s.companies] }));
+      return r.data;
+    }
+    return null;
+  },
+  updateCompany: async (id, patch) => {
+    const r = await api<Company>(`/api/data/companies/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({
+        companies: s.companies.map((c) => (c.id === id ? r.data! : c)),
+      }));
+      return true;
+    }
+    return false;
+  },
+  removeCompany: async (id) => {
+    const r = await api(`/api/data/companies/${id}`, { method: "DELETE" });
+    if (r.ok) {
+      set((s) => ({ companies: s.companies.filter((c) => c.id !== id) }));
+      return true;
+    }
+    return false;
+  },
+
+  // ---------- Actividades ----------
+  addActivity: async ({ name, description, color }) => {
+    const r = await api<Activity>("/api/data/activities", {
+      method: "POST",
+      body: JSON.stringify({ name, description, color }),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({ activities: [r.data!, ...s.activities] }));
+      return r.data;
+    }
+    return null;
+  },
+  updateActivity: async (id, patch) => {
+    const r = await api<Activity>(`/api/data/activities/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({
+        activities: s.activities.map((a) => (a.id === id ? r.data! : a)),
+      }));
+      return true;
+    }
+    return false;
+  },
+  removeActivity: async (id) => {
+    const r = await api(`/api/data/activities/${id}`, { method: "DELETE" });
+    if (r.ok) {
+      set((s) => ({ activities: s.activities.filter((a) => a.id !== id) }));
+      return true;
+    }
+    return false;
+  },
+
+  // ---------- Plantillas ----------
+  addTemplate: async (input) => {
+    const r = await api<DocumentTemplate>("/api/data/templates", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({ templates: [r.data!, ...s.templates] }));
+      return r.data;
+    }
+    return null;
+  },
+  updateTemplate: async (id, patch) => {
+    const r = await api<DocumentTemplate>(`/api/data/templates/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({
+        templates: s.templates.map((t) => (t.id === id ? r.data! : t)),
+      }));
+      return true;
+    }
+    return false;
+  },
+  removeTemplate: async (id) => {
+    const r = await api(`/api/data/templates/${id}`, { method: "DELETE" });
+    if (r.ok) {
+      set((s) => ({
+        templates: s.templates.filter((t) => t.id !== id),
+        submissions: s.submissions.filter((su) => su.templateId !== id),
+      }));
+      return true;
+    }
+    return false;
+  },
+
+  // ---------- Envíos ----------
+  addSubmission: async (input) => {
+    const r = await api<FormSubmission>("/api/data/submissions", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({ submissions: [r.data!, ...s.submissions] }));
+      return r.data;
+    }
+    return null;
+  },
+  updateSubmission: async (id, patch) => {
+    const r = await api<FormSubmission>(`/api/data/submissions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({
+        submissions: s.submissions.map((su) => (su.id === id ? r.data! : su)),
+      }));
+      return true;
+    }
+    return false;
+  },
+  removeSubmission: async (id) => {
+    const r = await api(`/api/data/submissions/${id}`, { method: "DELETE" });
+    if (r.ok) {
+      set((s) => ({ submissions: s.submissions.filter((su) => su.id !== id) }));
+      return true;
+    }
+    return false;
+  },
+
+  // ---------- Drive Config ----------
+  setDriveConfig: async (patch) => {
+    const r = await api<DriveConfig>("/api/data/drive-config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+    if (r.ok && r.data) {
+      set({ driveConfig: r.data });
+      return true;
+    }
+    return false;
+  },
+  clearDriveConfig: async () => {
+    const r = await api<DriveConfig>("/api/data/drive-config", {
+      method: "DELETE",
+    });
+    if (r.ok && r.data) {
+      set({ driveConfig: r.data });
+      return true;
+    }
+    return false;
+  },
+
+  // ---------- Reset (al cerrar sesión) ----------
+  resetLocal: () => {
+    set({
       companies: [],
       activities: [],
       templates: [],
       submissions: [],
-      driveConfig: initialDriveConfig,
+      driveConfig: { ...initialDriveConfig },
+      loading: false,
+      loaded: false,
+      error: null,
+    });
+  },
 
-      // ---------- Empresas ----------
-      addCompany: ({ name, logoDataUrl, nit }) => {
-        const company: Company = {
-          id: uuid(),
-          name: name.trim(),
-          logoDataUrl,
-          nit: nit?.trim() || undefined,
-          createdAt: Date.now(),
-        };
-        set((s) => ({ companies: [company, ...s.companies] }));
-        return company;
-      },
-      updateCompany: (id, patch) =>
-        set((s) => ({
-          companies: s.companies.map((c) =>
-            c.id === id ? { ...c, ...patch } : c
-          ),
-        })),
-      removeCompany: (id) =>
-        set((s) => ({ companies: s.companies.filter((c) => c.id !== id) })),
-
-      // ---------- Actividades ----------
-      addActivity: ({ name, description, color }) => {
-        const activity: Activity = {
-          id: uuid(),
-          name: name.trim(),
-          description: description?.trim() || undefined,
-          color,
-          createdAt: Date.now(),
-        };
-        set((s) => ({ activities: [activity, ...s.activities] }));
-        return activity;
-      },
-      updateActivity: (id, patch) =>
-        set((s) => ({
-          activities: s.activities.map((a) =>
-            a.id === id ? { ...a, ...patch } : a
-          ),
-        })),
-      removeActivity: (id) =>
-        set((s) => ({ activities: s.activities.filter((a) => a.id !== id) })),
-
-      // ---------- Plantillas ----------
-      addTemplate: (input) => {
-        const template: DocumentTemplate = {
-          id: uuid(),
-          name: input.name.trim(),
-          description: input.description.trim(),
-          icon: input.icon,
-          fileName: input.fileName,
-          fileDataUrl: input.fileDataUrl,
-          fileSize: input.fileSize,
-          mimeType: input.mimeType,
-          fields: input.fields,
-          createdAt: Date.now(),
-        };
-        set((s) => ({ templates: [template, ...s.templates] }));
-        return template;
-      },
-      updateTemplate: (id, patch) =>
-        set((s) => ({
-          templates: s.templates.map((t) =>
-            t.id === id ? { ...t, ...patch } : t
-          ),
-        })),
-      removeTemplate: (id) =>
-        set((s) => ({
-          templates: s.templates.filter((t) => t.id !== id),
-          submissions: s.submissions.filter((su) => su.templateId !== id),
-        })),
-
-      // ---------- Envíos ----------
-      addSubmission: ({ templateId, templateName, data }) => {
-        const submission: FormSubmission = {
-          id: uuid(),
-          templateId,
-          templateName,
-          data,
-          createdAt: Date.now(),
-          status: "draft",
-        };
-        set((s) => ({ submissions: [submission, ...s.submissions] }));
-        return submission;
-      },
-      updateSubmission: (id, patch) =>
-        set((s) => ({
-          submissions: s.submissions.map((su) =>
-            su.id === id ? { ...su, ...patch } : su
-          ),
-        })),
-      removeSubmission: (id) =>
-        set((s) => ({ submissions: s.submissions.filter((su) => su.id !== id) })),
-
-      // ---------- Drive Config ----------
-      setDriveConfig: (patch) =>
-        set((s) => ({ driveConfig: { ...s.driveConfig, ...patch } })),
-      clearDriveConfig: () =>
-        set({ driveConfig: { ...initialDriveConfig } }),
-
-      resetAll: () =>
-        set({
-          companies: [],
-          activities: [],
-          templates: [],
-          submissions: [],
-          driveConfig: { ...initialDriveConfig },
-        }),
-    }),
-    {
-      name: "docflow-movil-store",
-      version: 1,
-      // No persistir el logo de empresa si es muy grande - lo guardamos como dataURL,
-      // pero advertimos en UI que solo se guarda localmente.
+  // ---------- Borrar todo en el backend ----------
+  deleteAll: async () => {
+    const r = await api("/api/data", { method: "DELETE" });
+    if (r.ok) {
+      set({
+        companies: [],
+        activities: [],
+        templates: [],
+        submissions: [],
+        driveConfig: { ...initialDriveConfig },
+      });
+      return true;
     }
-  )
-);
+    return false;
+  },
+}));
 
 // Selectores utilitarios
 export const useCompanyNames = () =>

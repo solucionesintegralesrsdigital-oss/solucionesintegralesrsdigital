@@ -197,9 +197,13 @@ export function TemplatesView() {
                       <AlertDialogFooter>
                         <AlertDialogCancel>Cancelar</AlertDialogCancel>
                         <AlertDialogAction
-                          onClick={() => {
-                            removeTemplate(t.id);
-                            toast.success("Plantilla eliminada");
+                          onClick={async () => {
+                            const ok = await removeTemplate(t.id);
+                            if (ok) {
+                              toast.success("Plantilla eliminada");
+                            } else {
+                              toast.error("No se pudo eliminar la plantilla");
+                            }
                           }}
                           className="bg-destructive text-white hover:bg-destructive/90"
                         >
@@ -219,15 +223,24 @@ export function TemplatesView() {
         open={open}
         onOpenChange={setOpen}
         editing={editing}
-        onSubmit={(values) => {
+        onSubmit={async (values) => {
           if (editing) {
-            updateTemplate(editing.id, values);
-            toast.success("Plantilla actualizada");
+            const ok = await updateTemplate(editing.id, values);
+            if (ok) {
+              toast.success("Plantilla actualizada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo actualizar la plantilla");
+            }
           } else {
-            addTemplate(values);
-            toast.success("Plantilla registrada");
+            const created = await addTemplate(values);
+            if (created) {
+              toast.success("Plantilla registrada");
+              setOpen(false);
+            } else {
+              toast.error("No se pudo registrar la plantilla");
+            }
           }
-          setOpen(false);
         }}
       />
     </div>

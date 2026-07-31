@@ -94,6 +94,12 @@ function AppShell({
   const activities = useStore((s) => s.activities);
   const templates = useStore((s) => s.templates);
   const driveConfig = useStore((s) => s.driveConfig);
+  const loading = useStore((s) => s.loading);
+  const loaded = useStore((s) => s.loaded);
+  const error = useStore((s) => s.error);
+  const loadAll = useStore((s) => s.loadAll);
+  const migrateFromLocal = useStore((s) => s.migrateFromLocal);
+  const resetLocal = useStore((s) => s.resetLocal);
 
   const isAdmin = user.role === "ADMINISTRADOR";
 
@@ -109,6 +115,23 @@ function AppShell({
     settings: driveConfig.folderId ? 1 : 0,
   };
 
+  // Cargar datos del backend al iniciar sesión. También intenta
+  // migrar el localStorage legacy (una sola vez por navegador).
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      // 1) Migrar localStorage legacy (no-op si ya se hizo o no hay datos)
+      await migrateFromLocal();
+      // 2) Cargar datos del backend
+      if (!cancelled && !loaded) await loadAll();
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
   // Si la pestaña actual no está permitida para el rol, resetear
   useEffect(() => {
     const allowed = TABS.some((t) => t.key === tab);
@@ -118,7 +141,20 @@ function AppShell({
 
   async function handleLogout() {
     await onLogout();
+    resetLocal();
     toast.success("Sesión cerrada");
+  }
+
+  // Mostrar spinner mientras se cargan los datos del backend
+  if (loading && !loaded) {
+    return (
+      <div className="min-h-screen bg-brand-gradient flex items-center justify-center">
+        <div className="text-center text-white">
+          <Loader2 className="size-10 animate-spin mx-auto mb-3" />
+          <p className="text-sm">Cargando tus datos…</p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -211,6 +247,19 @@ function AppShell({
 
         {/* Contenido principal */}
         <main className="flex-1 overflow-y-auto px-4 py-4 pb-28">
+          {error && (
+            <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive flex items-center justify-between gap-2">
+              <span>
+                No se pudieron cargar tus datos: {error}.{" "}
+                <button
+                  className="underline font-semibold"
+                  onClick={() => loadAll()}
+                >
+                  Reintentar
+                </button>
+              </span>
+            </div>
+          )}
           {tab === "companies" && <CompaniesView />}
           {tab === "activities" && <ActivitiesView />}
           {tab === "templates" && <TemplatesView />}

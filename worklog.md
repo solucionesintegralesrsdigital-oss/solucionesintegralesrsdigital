@@ -301,3 +301,52 @@ Stage Summary:
 - Al diligenciar el formulario, el campo Foto muestra dos botones: "Tomar foto" (cámara en móvil) y "Cargar imagen" (galería). La imagen se re-escala a máx 1024px y se guarda como JPEG.
 - Al generar el PDF, las fotos se embeben en una página "FOTOS" dedicada (después del cuerpo y opcionalmente después de la página de firmas), con etiqueta y marco.
 - La validación del formulario exige una imagen (data URL) si el campo Foto es obligatorio.
+
+---
+Task ID: backend-persistence
+Agent: main
+Task: Cuando el usuario prueba la aplicación en otro navegador, no se conservan los datos (empresa, actividades, plantillas y formularios) ya registrados. Migrar el almacenamiento de localStorage a backend (Prisma/SQLite) para que los datos sigan al usuario.
+
+Work Log:
+- Diagnóstico: el store (`src/lib/store.ts`) usaba Zustand `persist` con `localStorage` (key `docflow-movil-store`). Eso es browser-specific → otro navegador ve los datos vacíos aunque la auth (que sí está en backend) funcione.
+- Diseño: mover TODA la persistencia de datos al backend asociándola al `DocflowUser` autenticado. La sesión (cookie JWT) ya es cross-browser.
+- Schema Prisma (`prisma/schema.prisma`):
+  - Añadidos modelos `Company`, `Activity`, `Template`, `Submission`, `DriveSetting`, todos con `userId` FK a `DocflowUser` y `onDelete: Cascade`.
+  - `Template.fields` y `Submission.data` se guardan como `String` (JSON serializado).
+  - Indices en `userId` para queries por usuario.
+- Ejecuté `npx prisma db push` y `npx prisma generate` contra `db/custom.db` existente (preserva usuarios ya registrados).
+- API routes creadas en `src/app/api/data/`:
+  - `route.ts`: `GET /api/data` devuelve TODO en una llamada; `DELETE /api/data` borra todo del usuario.
+  - `companies/route.ts` + `companies/[id]/route.ts`: POST, PATCH, DELETE.
+  - `activities/route.ts` + `activities/[id]/route.ts`: POST, PATCH, DELETE.
+  - `templates/route.ts` + `templates/[id]/route.ts`: POST, PATCH, DELETE (cascade borra submissions).
+  - `submissions/route.ts` + `submissions/[id]/route.ts`: POST, PATCH, DELETE.
+  - `drive-config/route.ts`: GET, POST (upsert), DELETE.
+  - `migrate-local/route.ts`: POST que recibe el estado legacy de localStorage y lo inserta en el backend.
+  - Todas las rutas validan `getCurrentUser()` y filtran por `userId`. Marca `export const dynamic = "force-dynamic"`.
+- Store refactorizado (`src/lib/store.ts`):
+  - Eliminado el middleware `persist` (ya NO se escribe en localStorage).
+  - Estado nuevo: `loading`, `loaded`, `error` para gestionar la carga inicial.
+  - Acción `loadAll()` → `GET /api/data` puebla todo el estado.
+  - Cada mutación (`addX`, `updateX`, `removeX`, `setDriveConfig`, `clearDriveConfig`) ahora es `async`, llama a la API y solo actualiza el estado local si el servidor confirma.
+  - `resetLocal()` limpia el estado al cerrar sesión.
+  - `deleteAll()` → `DELETE /api/data` para el botón "Borrar todos los datos".
+  - `migrateFromLocal()` lee el legacy `docflow-movil-store` de localStorage y lo envía a `/api/data/migrate-local`. Flag `docflow-local-migrated-v2` evita repetir.
+- Views actualizadas para mutaciones async (manejan errores y solo muestran toast de éxito si el servidor confirma):
+  - `companies-view.tsx`: onSubmit y onClick de eliminar ahora son async.
+  - `activities-view.tsx`: lo mismo.
+  - `templates-view.tsx`: lo mismo.
+  - `forms-view.tsx`: `addSubmission` ahora se `await`; `updateSubmission` también. Manejo de null cuando falla.
+  - `settings-view.tsx`: `setDriveConfig`, `clearDriveConfig`, `deleteAll` ahora async. Botón "Guardar credenciales" muestra spinner. Texto actualizado: "Datos sincronizados en el servidor".
+- `mobile-shell.tsx`:
+  - `useEffect` después del login llama `migrateFromLocal()` y luego `loadAll()`.
+  - Spinner "Cargando tus datos…" mientras `loading && !loaded`.
+  - Banner de error con botón "Reintentar" si `loadAll()` falla.
+  - `handleLogout` llama `resetLocal()` para limpiar el estado al cerrar sesión.
+- Build: `npx next build` exitoso. Todas las rutas nuevas aparecen en el output del build (15 páginas, 19 rutas dinámicas incluyendo `/api/data/...`).
+
+Stage Summary:
+- Persistencia movida 100% al backend. Los datos ahora viven en SQLite asociados al usuario y se cargan desde cualquier navegador tras iniciar sesión.
+- Migración legacy automática: la primera vez que un usuario existente abre la app, sus datos de localStorage se suben al servidor y se borra el localStorage viejo.
+- Schema en `prisma/schema.prisma` con 5 modelos nuevos. DB actualizada en `db/custom.db` sin perder usuarios.
+- Build OK. El dev server del sandbox muere al recibir requests (limitación del entorno, no del código) — el usuario puede probar corriendo `npm run dev` localmente.

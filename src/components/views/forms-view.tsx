@@ -292,11 +292,16 @@ function FormFillSheet({
       return;
     }
 
-    const submission = addSubmission({
+    const submission = await addSubmission({
       templateId: template.id,
       templateName: template.name,
       data: values,
     });
+
+    if (!submission) {
+      toast.error("No se pudo guardar el envío (error de red o sesión)");
+      return;
+    }
 
     setSaving(true);
     setProgress(10);
@@ -403,7 +408,7 @@ function FormFillSheet({
       setProgress(100);
       setProgressLabel("¡Guardado!");
 
-      updateSubmission(submission.id, {
+      await updateSubmission(submission.id, {
         status: "saved-drive",
         driveFileId: uploaded.id,
         driveFileUrl: uploaded.webViewLink,
@@ -425,7 +430,7 @@ function FormFillSheet({
       onOpenChange(false);
     } catch (e: any) {
       console.error(e);
-      updateSubmission(submission.id, {
+      await updateSubmission(submission.id, {
         status: "error",
         errorMessage: e?.message ?? String(e),
       });
