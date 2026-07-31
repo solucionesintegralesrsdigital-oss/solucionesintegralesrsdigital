@@ -26,6 +26,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Card } from "@/components/ui/card";
+import { SharedDataBanner } from "@/components/ui/shared-data-banner";
 import { ClipboardList, Plus, Trash2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import type { Activity } from "@/lib/types";
@@ -59,6 +60,8 @@ export function ActivitiesView() {
           formularios (ej. Inspección, Mantenimiento, Auditoría).
         </p>
       </header>
+
+      <SharedDataBanner entity="actividades" />
 
       <Button
         onClick={() => {

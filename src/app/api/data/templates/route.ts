@@ -4,8 +4,7 @@ import { db } from "@/lib/db";
 import type { DocumentTemplate, TemplateField } from "@/lib/types";
 
 // ============================================================
-// POST /api/data/templates  → crear plantilla
-// Body: { name, description, icon, fileName, fileDataUrl, fileSize, mimeType, fields }
+// POST /api/data/templates  → crear plantilla (DATO GLOBAL)
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -40,7 +39,6 @@ export async function POST(req: Request) {
 
   const created = await db.template.create({
     data: {
-      userId: user.id,
       name,
       description,
       icon: body.icon ?? "FileText",
@@ -49,6 +47,8 @@ export async function POST(req: Request) {
       fileSize: body.fileSize ?? 0,
       mimeType: body.mimeType ?? "application/octet-stream",
       fields: JSON.stringify(body.fields ?? []),
+      createdById: user.id,
+      updatedById: user.id,
     },
   });
 

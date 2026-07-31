@@ -3,9 +3,9 @@ import { getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 
 // ============================================================
-// PATCH /api/data/companies/[id]  → actualizar
-// Body: Partial<{ name, logoDataUrl, nit }>
-// DELETE /api/data/companies/[id] → eliminar
+// PATCH /api/data/companies/[id]  → actualizar empresa global
+// DELETE /api/data/companies/[id] → eliminar empresa global
+// Cualquier usuario autenticado puede editar/eliminar.
 // ============================================================
 
 export async function PATCH(
@@ -25,9 +25,8 @@ export async function PATCH(
     return NextResponse.json({ ok: false, message: "JSON inválido" }, { status: 400 });
   }
 
-  // Aseguramos que la empresa pertenezca al usuario
   const existing = await db.company.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 
@@ -37,6 +36,7 @@ export async function PATCH(
       ...(body.name !== undefined ? { name: body.name.trim() } : {}),
       ...(body.logoDataUrl !== undefined ? { logoDataUrl: body.logoDataUrl } : {}),
       ...(body.nit !== undefined ? { nit: body.nit.trim() || null } : {}),
+      updatedById: user.id,
     },
   });
 
@@ -63,7 +63,7 @@ export async function DELETE(
   const { id } = await params;
 
   const existing = await db.company.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 

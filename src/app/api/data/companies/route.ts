@@ -4,8 +4,9 @@ import { db } from "@/lib/db";
 import type { Company } from "@/lib/types";
 
 // ============================================================
-// POST /api/data/companies  → crear empresa
-// Body: { name, logoDataUrl?, nit? }
+// POST /api/data/companies  → crear empresa (DATO GLOBAL)
+// Cualquier usuario autenticado puede crear. Se registra
+// createdById para auditoría.
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -27,10 +28,11 @@ export async function POST(req: Request) {
 
   const created = await db.company.create({
     data: {
-      userId: user.id,
       name,
       logoDataUrl: body.logoDataUrl ?? null,
       nit: body.nit?.trim() || null,
+      createdById: user.id,
+      updatedById: user.id,
     },
   });
 

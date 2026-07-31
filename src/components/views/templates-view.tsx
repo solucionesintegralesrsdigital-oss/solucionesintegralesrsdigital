@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { SharedDataBanner } from "@/components/ui/shared-data-banner";
 import {
   FileUp,
   Plus,
@@ -117,6 +118,8 @@ export function TemplatesView() {
           como listas desplegables al diligenciar.
         </p>
       </header>
+
+      <SharedDataBanner entity="plantillas" />
 
       <Button
         onClick={() => {

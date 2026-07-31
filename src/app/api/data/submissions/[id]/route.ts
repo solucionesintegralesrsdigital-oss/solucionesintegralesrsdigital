@@ -4,8 +4,8 @@ import { db } from "@/lib/db";
 import type { FormSubmission } from "@/lib/types";
 
 // ============================================================
-// PATCH /api/data/submissions/[id]  → actualizar
-// DELETE /api/data/submissions/[id] → eliminar
+// PATCH /api/data/submissions/[id]  → actualizar envío global
+// DELETE /api/data/submissions/[id] → eliminar envío global
 // ============================================================
 
 export async function PATCH(
@@ -34,7 +34,7 @@ export async function PATCH(
   }
 
   const existing = await db.submission.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 
@@ -48,6 +48,7 @@ export async function PATCH(
       ...(body.driveFolderId !== undefined ? { driveFolderId: body.driveFolderId } : {}),
       ...(body.driveFolderName !== undefined ? { driveFolderName: body.driveFolderName } : {}),
       ...(body.errorMessage !== undefined ? { errorMessage: body.errorMessage } : {}),
+      updatedById: user.id,
     },
   });
 
@@ -84,7 +85,7 @@ export async function DELETE(
   const { id } = await params;
 
   const existing = await db.submission.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 

@@ -4,8 +4,9 @@ import { db } from "@/lib/db";
 import type { FormSubmission } from "@/lib/types";
 
 // ============================================================
-// POST /api/data/submissions  → crear envío
-// Body: { templateId, templateName, data, status?, driveFileId?, ... }
+// POST /api/data/submissions  → crear envío (DATO GLOBAL)
+// Cualquier usuario autenticado puede crear un envío para
+// cualquier plantilla existente.
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -37,9 +38,9 @@ export async function POST(req: Request) {
     );
   }
 
-  // Validar que la plantilla pertenece al usuario
+  // Validar que la plantilla exista
   const tpl = await db.template.findUnique({ where: { id: body.templateId } });
-  if (!tpl || tpl.userId !== user.id) {
+  if (!tpl) {
     return NextResponse.json(
       { ok: false, message: "Plantilla no encontrada" },
       { status: 404 }
@@ -48,7 +49,6 @@ export async function POST(req: Request) {
 
   const created = await db.submission.create({
     data: {
-      userId: user.id,
       templateId: body.templateId,
       templateName: body.templateName,
       data: JSON.stringify(body.data ?? {}),
@@ -58,6 +58,8 @@ export async function POST(req: Request) {
       driveFolderId: body.driveFolderId ?? null,
       driveFolderName: body.driveFolderName ?? null,
       errorMessage: body.errorMessage ?? null,
+      createdById: user.id,
+      updatedById: user.id,
     },
   });
 

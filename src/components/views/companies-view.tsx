@@ -25,6 +25,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Card } from "@/components/ui/card";
+import { SharedDataBanner } from "@/components/ui/shared-data-banner";
 import { Building2, ImagePlus, Plus, Trash2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import type { Company } from "@/lib/types";
@@ -56,6 +57,8 @@ export function CompaniesView() {
           adjuntar el logo de cada empresa.
         </p>
       </header>
+
+      <SharedDataBanner entity="empresas" />
 
       <Button
         onClick={handleOpenCreate}

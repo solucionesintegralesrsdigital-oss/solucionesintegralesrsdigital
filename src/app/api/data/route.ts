@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
 
 // ============================================================
 // GET /api/data
-// Devuelve todos los datos del usuario autenticado en una sola
-// llamada. Se usa al iniciar la app para poblar el store.
+// Devuelve TODOS los datos globales (compartidos por todos los
+// usuarios) + la configuración de Drive del usuario autenticado.
 // ============================================================
 export async function GET() {
   const user = await getCurrentUser();
@@ -25,26 +25,13 @@ export async function GET() {
   }
 
   const [companies, activities, templates, submissions, driveSetting] = await Promise.all([
-    db.company.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-    }),
-    db.activity.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-    }),
-    db.template.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-    }),
-    db.submission.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: "desc" },
-    }),
+    db.company.findMany({ orderBy: { createdAt: "desc" } }),
+    db.activity.findMany({ orderBy: { createdAt: "desc" } }),
+    db.template.findMany({ orderBy: { createdAt: "desc" } }),
+    db.submission.findMany({ orderBy: { createdAt: "desc" } }),
     db.driveSetting.findUnique({ where: { userId: user.id } }),
   ]);
 
-  // Mapear a los tipos del frontend
   const companiesTyped: Company[] = companies.map((c) => ({
     id: c.id,
     name: c.name,
@@ -126,20 +113,27 @@ function safeParseRecord(s: string): Record<string, string> {
 
 // ============================================================
 // DELETE /api/data
-// Borra TODOS los datos del usuario autenticado (empresas,
-// actividades, plantillas, envíos y configuración de Drive).
+// Borra TODOS los datos GLOBALES (empresas, actividades,
+// plantillas, envíos) + la configuración de Drive del usuario.
+// Solo disponible para ADMINISTRADORES.
 // ============================================================
 export async function DELETE() {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
   }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden borrar todos los datos" },
+      { status: 403 }
+    );
+  }
 
   await db.$transaction([
-    db.submission.deleteMany({ where: { userId: user.id } }),
-    db.template.deleteMany({ where: { userId: user.id } }),
-    db.activity.deleteMany({ where: { userId: user.id } }),
-    db.company.deleteMany({ where: { userId: user.id } }),
+    db.submission.deleteMany(),
+    db.template.deleteMany(),
+    db.activity.deleteMany(),
+    db.company.deleteMany(),
     db.driveSetting.deleteMany({ where: { userId: user.id } }),
   ]);
 

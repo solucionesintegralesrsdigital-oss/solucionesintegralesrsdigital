@@ -35,6 +35,7 @@ import {
   Loader2,
   Shield,
   User as UserIcon,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -179,6 +180,19 @@ function AppShell({
                 Gestión documental con Google Drive
               </p>
             </div>
+            {/* Refrescar datos compartidos */}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-white hover:bg-white/15 hover:text-white h-9 px-2"
+              aria-label="Refrescar datos"
+              onClick={async () => {
+                await loadAll();
+                toast.success("Datos actualizados");
+              }}
+            >
+              <RefreshCw className="size-4" />
+            </Button>
             {/* Cerrar sesión */}
             <AlertDialog>
               <AlertDialogTrigger asChild>

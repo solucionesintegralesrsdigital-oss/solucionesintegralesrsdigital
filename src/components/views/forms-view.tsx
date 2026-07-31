@@ -31,6 +31,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { Card } from "@/components/ui/card";
+import { SharedDataBanner } from "@/components/ui/shared-data-banner";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -104,6 +105,8 @@ export function FormsView() {
           desplegables.
         </p>
       </header>
+
+      <SharedDataBanner entity="formularios" />
 
       {templates.length === 0 ? (
         <EmptyState />

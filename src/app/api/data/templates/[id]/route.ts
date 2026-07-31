@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import type { TemplateField } from "@/lib/types";
 
 // ============================================================
-// PATCH /api/data/templates/[id]  → actualizar
+// PATCH /api/data/templates/[id]  → actualizar plantilla global
 // DELETE /api/data/templates/[id] → eliminar (cascade borra submissions)
 // ============================================================
 
@@ -35,7 +35,7 @@ export async function PATCH(
   }
 
   const existing = await db.template.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 
@@ -50,6 +50,7 @@ export async function PATCH(
       ...(body.fileSize !== undefined ? { fileSize: body.fileSize } : {}),
       ...(body.mimeType !== undefined ? { mimeType: body.mimeType } : {}),
       ...(body.fields !== undefined ? { fields: JSON.stringify(body.fields) } : {}),
+      updatedById: user.id,
     },
   });
 
@@ -86,7 +87,7 @@ export async function DELETE(
   const { id } = await params;
 
   const existing = await db.template.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 

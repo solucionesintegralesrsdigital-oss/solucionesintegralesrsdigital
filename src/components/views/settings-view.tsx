@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useStore } from "@/lib/store";
+import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -42,6 +43,8 @@ export function SettingsView() {
   const setDriveConfig = useStore((s) => s.setDriveConfig);
   const clearDriveConfig = useStore((s) => s.clearDriveConfig);
   const deleteAll = useStore((s) => s.deleteAll);
+  const { user } = useAuth();
+  const isAdmin = user?.role === "ADMINISTRADOR";
 
   const [clientId, setClientId] = useState(driveConfig.clientId);
   const [apiKey, setApiKey] = useState(driveConfig.apiKey);
@@ -325,61 +328,70 @@ export function SettingsView() {
         </Button>
       </Card>
 
-      {/* Datos de la app */}
-      <Card className="p-4 space-y-3 border-destructive/30">
-        <div className="flex items-center gap-2">
-          <Settings className="size-4 text-destructive" />
-          <h3 className="font-semibold">Zona avanzada</h3>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Borra todos los datos de tu cuenta (empresas, actividades,
-          plantillas, envíos y configuración de Drive) almacenados en el
-          servidor. Esta acción no se puede deshacer.
-        </p>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button variant="outline" className="w-full text-destructive">
-              <Trash2 className="size-4" />
-              Borrar todos los datos
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                ¿Borrar todos los datos?
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                Se eliminarán todas las empresas, actividades, plantillas y
-                envíos guardados en el servidor. Esta acción no se puede
-                deshacer.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancelar</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={async () => {
-                  setWiping(true);
-                  const ok = await deleteAll();
-                  setWiping(false);
-                  if (ok) {
-                    setClientId("");
-                    setApiKey("");
-                    toast.success("Todos los datos fueron borrados");
-                  } else {
-                    toast.error("No se pudieron borrar los datos");
-                  }
-                }}
-                className="bg-destructive text-white hover:bg-destructive/90"
-              >
-                {wiping ? "Borrando…" : "Borrar todo"}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </Card>
+      {/* Datos de la app — solo ADMIN puede borrar todo (datos compartidos) */}
+      {isAdmin && (
+        <Card className="p-4 space-y-3 border-destructive/30">
+          <div className="flex items-center gap-2">
+            <Settings className="size-4 text-destructive" />
+            <h3 className="font-semibold">Zona avanzada</h3>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            <b>¡Atención!</b> Las empresas, actividades, plantillas y envíos
+            son <b>compartidos por todos los usuarios</b>. Al borrar, se
+            eliminan para todos. Solo la configuración de Drive que se borra
+            es la tuya.
+          </p>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="outline" className="w-full text-destructive">
+                <Trash2 className="size-4" />
+                Borrar todos los datos
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  ¿Borrar todos los datos globales?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Se eliminarán <b>todas</b> las empresas, actividades,
+                  plantillas y envíos del sistema (visibles para todos los
+                  usuarios), además de tu configuración de Drive. Esta
+                  acción no se puede deshacer y afectará a todos los
+                  usuarios.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={async () => {
+                    setWiping(true);
+                    const ok = await deleteAll();
+                    setWiping(false);
+                    if (ok) {
+                      setClientId("");
+                      setApiKey("");
+                      toast.success("Todos los datos fueron borrados");
+                    } else {
+                      toast.error(
+                        "No se pudieron borrar los datos (¿tu rol es administrador?)"
+                      );
+                    }
+                  }}
+                  className="bg-destructive text-white hover:bg-destructive/90"
+                >
+                  {wiping ? "Borrando…" : "Borrar todo"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </Card>
+      )}
 
       <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
-        R&S DIGITAL · v1.1 · Datos sincronizados en el servidor
+        R&S DIGITAL · v1.2 · Empresas, actividades, plantillas y formularios
+        son compartidos por todos los usuarios. La conexión de Google Drive
+        es privada de cada usuario.
       </p>
     </div>
   );

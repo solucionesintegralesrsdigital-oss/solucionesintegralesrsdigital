@@ -350,3 +350,35 @@ Stage Summary:
 - Migración legacy automática: la primera vez que un usuario existente abre la app, sus datos de localStorage se suben al servidor y se borra el localStorage viejo.
 - Schema en `prisma/schema.prisma` con 5 modelos nuevos. DB actualizada en `db/custom.db` sin perder usuarios.
 - Build OK. El dev server del sandbox muere al recibir requests (limitación del entorno, no del código) — el usuario puede probar corriendo `npm run dev` localmente.
+
+---
+Task ID: shared-data-all-users
+Agent: main
+Task: Permitir que los datos empresa, actividades, plantillas y formularios ya registrados le carguen a todos los usuarios, y que los datos nuevos también se reflejen para todos.
+
+Work Log:
+- Cambio de modelo: los datos de `Company`, `Activity`, `Template`, `Submission` pasan de "privados por usuario" a "GLOBALES y compartidos por todos los usuarios". `DriveSetting` sigue siendo por usuario (cada quien conecta su propia cuenta de Google).
+- Schema Prisma (`prisma/schema.prisma`):
+  - Quité `userId` y la relación `user` de `Company`, `Activity`, `Template`, `Submission`.
+  - Quité las relaciones 1-N en `DocflowUser` (mantuve solo `driveSetting`).
+  - Agregué campos de auditoría opcionales: `createdById` y `updatedById` (String?, sin FK — solo registro informativo de quién creó/editó).
+  - Mantuve `Submission.templateId` con `onDelete: Cascade`.
+- `npx prisma db push` + `npx prisma generate` sobre `db/custom.db` existente. Los datos ya cargados por el usuario pasan automáticamente a ser globales (la columna `userId` se elimina pero los registros quedan).
+- API routes actualizadas en `src/app/api/data/`:
+  - `route.ts` GET: ya no filtra por `userId` — devuelve TODOS los registros globales + la `DriveSetting` del usuario autenticado.
+  - `route.ts` DELETE: ahora requiere rol `ADMINISTRADOR` (borra datos compartidos → no puede hacerlo cualquier usuario).
+  - `companies/[id]`, `activities/[id]`, `templates/[id]`, `submissions/[id]` (PATCH/DELETE): ya no validan ownership, solo autenticación. Cualquier usuario autenticado puede editar/eliminar registros globales.
+  - `migrate-local/route.ts`: ahora verifica si el backend ya tiene datos globales; si es así, solo migra la `DriveSetting` del usuario y salta la migración de empresas/actividades/plantillas/envíos para evitar duplicados.
+- UI:
+  - `settings-view.tsx`: el botón "Borrar todos los datos" solo aparece para `ADMINISTRADOR`. Texto actualizado advirtiendo que los datos son compartidos y afecta a todos. Footer actualizado a v1.2.
+  - Nuevo componente `src/components/ui/shared-data-banner.tsx` con banner informativo "datos compartidos por todos los usuarios".
+  - Banner insertado en `companies-view`, `activities-view`, `templates-view`, `forms-view` para que quede claro que son datos compartidos.
+  - `mobile-shell.tsx`: agregué botón de "Refrescar" (icono RefreshCw) en el header para que el usuario pueda recargar los datos del servidor y ver los cambios hechos por otros usuarios sin tener que cerrar sesión.
+- Build OK. 15 páginas, 19 rutas dinámicas.
+
+Stage Summary:
+- Datos ahora GLOBALES: cualquier usuario autenticado ve y edita las mismas empresas, actividades, plantillas y formularios.
+- Lo que un usuario crea/edita/borra se refleja para todos los demás (tras pulsar el botón "Refrescar" o al recargar la página).
+- Drive config sigue siendo por usuario (cada uno conecta su Google).
+- Botón "Borrar todo" restringido a ADMINISTRADOR con advertencia clara.
+- Migración legacy segura: si ya hay datos globales en el backend, no se duplican.

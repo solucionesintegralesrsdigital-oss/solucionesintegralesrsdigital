@@ -4,8 +4,7 @@ import { db } from "@/lib/db";
 import type { Activity } from "@/lib/types";
 
 // ============================================================
-// POST /api/data/activities  → crear actividad
-// Body: { name, description?, color? }
+// POST /api/data/activities  → crear actividad (DATO GLOBAL)
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -27,10 +26,11 @@ export async function POST(req: Request) {
 
   const created = await db.activity.create({
     data: {
-      userId: user.id,
       name,
       description: body.description?.trim() || null,
       color: body.color ?? null,
+      createdById: user.id,
+      updatedById: user.id,
     },
   });
 

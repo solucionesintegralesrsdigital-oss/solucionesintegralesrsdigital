@@ -13,19 +13,16 @@ import type {
 // ============================================================
 // POST /api/data/migrate-local
 // Recibe todo el estado localStorage del navegador y lo inserta
-// en el backend para el usuario autenticado. Solo debe usarse una
-// vez (al primer login después de la migración a backend).
+// en el backend. Solo debe usarse una vez (al primer login después
+// de la migración a backend).
 //
-// Body: {
-//   companies: Company[],
-//   activities: Activity[],
-//   templates: DocumentTemplate[],
-//   submissions: FormSubmission[],
-//   driveConfig: DriveConfig
-// }
-//
-// Para evitar duplicados, primero borra TODO lo que el usuario ya
-// tenga en backend y luego inserta lo que llega del localStorage.
+// IMPORTANTE — datos GLOBALES:
+// Como empresas/actividades/plantillas/envíos ahora son compartidos
+// por todos los usuarios, SOLO migramos si el backend está vacío.
+// Si ya hay datos (creados por otro usuario u otra sesión previa),
+// se ignoran los datos locales y se marca como migrado para no
+// reintentar. La configuración de Drive SÍ se migra siempre
+// (es por usuario).
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -46,55 +43,95 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, message: "JSON inválido" }, { status: 400 });
   }
 
+  // Contar cuántos datos globales ya hay en el backend
+  const [companyCount, activityCount, templateCount, submissionCount] = await Promise.all([
+    db.company.count(),
+    db.activity.count(),
+    db.template.count(),
+    db.submission.count(),
+  ]);
+
+  const backendHasData =
+    companyCount > 0 || activityCount > 0 || templateCount > 0 || submissionCount > 0;
+
+  // ---- Drive config: siempre se migra (es por usuario) ----
+  const driveConfig = body.driveConfig;
+  if (driveConfig && (driveConfig.clientId || driveConfig.apiKey || driveConfig.folderId)) {
+    await db.driveSetting.upsert({
+      where: { userId: user.id },
+      create: {
+        userId: user.id,
+        clientId: driveConfig.clientId ?? "",
+        apiKey: driveConfig.apiKey ?? "",
+        folderId: driveConfig.folderId ?? null,
+        folderName: driveConfig.folderName ?? null,
+        userEmail: driveConfig.userEmail ?? null,
+      },
+      update: {
+        clientId: driveConfig.clientId ?? "",
+        apiKey: driveConfig.apiKey ?? "",
+        folderId: driveConfig.folderId ?? null,
+        folderName: driveConfig.folderName ?? null,
+        userEmail: driveConfig.userEmail ?? null,
+      },
+    });
+  }
+
+  // Si el backend ya tiene datos globales, NO migrar (evitar duplicados).
+  // Se marca como migrado para no reintentar.
+  if (backendHasData) {
+    return NextResponse.json({
+      ok: true,
+      migrated: {
+        companies: 0,
+        activities: 0,
+        templates: 0,
+        submissions: 0,
+        driveConfig: driveConfig ? true : false,
+        skipped: true,
+        reason: "El backend ya contiene datos globales; se omitió la migración para evitar duplicados.",
+      },
+    });
+  }
+
+  // ---- Migración completa (backend vacío) ----
   const companies = body.companies ?? [];
   const activities = body.activities ?? [];
   const templates = body.templates ?? [];
   const submissions = body.submissions ?? [];
-  const driveConfig = body.driveConfig;
 
-  // Borramos lo existente (cascade se encarga de submissions ligadas a templates)
-  await db.$transaction([
-    db.submission.deleteMany({ where: { userId: user.id } }),
-    db.template.deleteMany({ where: { userId: user.id } }),
-    db.activity.deleteMany({ where: { userId: user.id } }),
-    db.company.deleteMany({ where: { userId: user.id } }),
-    db.driveSetting.deleteMany({ where: { userId: user.id } }),
-  ]);
-
-  // Insertamos companies
   if (companies.length > 0) {
     await db.company.createMany({
       data: companies.map((c) => ({
         id: c.id,
-        userId: user.id,
         name: c.name,
         logoDataUrl: c.logoDataUrl ?? null,
         nit: c.nit ?? null,
+        createdById: user.id,
+        updatedById: user.id,
         createdAt: new Date(c.createdAt),
       })),
     });
   }
 
-  // Insertamos activities
   if (activities.length > 0) {
     await db.activity.createMany({
       data: activities.map((a) => ({
         id: a.id,
-        userId: user.id,
         name: a.name,
         description: a.description ?? null,
         color: a.color ?? null,
+        createdById: user.id,
+        updatedById: user.id,
         createdAt: new Date(a.createdAt),
       })),
     });
   }
 
-  // Insertamos templates
   if (templates.length > 0) {
     await db.template.createMany({
       data: templates.map((t) => ({
         id: t.id,
-        userId: user.id,
         name: t.name,
         description: t.description,
         icon: t.icon,
@@ -103,17 +140,17 @@ export async function POST(req: Request) {
         fileSize: t.fileSize,
         mimeType: t.mimeType,
         fields: JSON.stringify(t.fields satisfies TemplateField[]),
+        createdById: user.id,
+        updatedById: user.id,
         createdAt: new Date(t.createdAt),
       })),
     });
   }
 
-  // Insertamos submissions (referenciando templateId que ya existe)
   if (submissions.length > 0) {
     await db.submission.createMany({
       data: submissions.map((s) => ({
         id: s.id,
-        userId: user.id,
         templateId: s.templateId,
         templateName: s.templateName,
         data: JSON.stringify(s.data ?? {}),
@@ -123,22 +160,10 @@ export async function POST(req: Request) {
         driveFolderId: s.driveFolderId ?? null,
         driveFolderName: s.driveFolderName ?? null,
         errorMessage: s.errorMessage ?? null,
+        createdById: user.id,
+        updatedById: user.id,
         createdAt: new Date(s.createdAt),
       })),
-    });
-  }
-
-  // Guardamos driveConfig
-  if (driveConfig && (driveConfig.clientId || driveConfig.apiKey || driveConfig.folderId)) {
-    await db.driveSetting.create({
-      data: {
-        userId: user.id,
-        clientId: driveConfig.clientId ?? "",
-        apiKey: driveConfig.apiKey ?? "",
-        folderId: driveConfig.folderId ?? null,
-        folderName: driveConfig.folderName ?? null,
-        userEmail: driveConfig.userEmail ?? null,
-      },
     });
   }
 
@@ -150,6 +175,7 @@ export async function POST(req: Request) {
       templates: templates.length,
       submissions: submissions.length,
       driveConfig: driveConfig ? true : false,
+      skipped: false,
     },
   });
 }

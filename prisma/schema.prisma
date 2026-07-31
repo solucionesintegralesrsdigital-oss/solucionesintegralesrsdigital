@@ -43,50 +43,42 @@ model DocflowUser {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  // Relaciones 1-N con los datos del usuario
-  companies    Company[]
-  activities   Activity[]
-  templates    Template[]
-  submissions  Submission[]
+  // Solo la configuración de Drive es privada por usuario;
+  // los demás datos (empresas, actividades, plantillas, envíos)
+  // son GLOBALES y compartidos por todos los usuarios.
   driveSetting DriveSetting?
 }
 
 // ============================================================
-// Datos de la aplicación — asociados a cada usuario
-// (persistencia en backend para compartir entre navegadores)
+// Datos GLOBALES de la aplicación — compartidos por todos los
+// usuarios. Cualquier usuario autenticado puede verlos y editarlos.
 // ============================================================
 
 model Company {
   id          String   @id @default(cuid())
-  userId      String
   name        String
   logoDataUrl String?
   nit         String?
+  // Auditoría opcional: quién creó/actualizó el registro
+  createdById String?
+  updatedById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
-
-  user        DocflowUser @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
 }
 
 model Activity {
   id          String   @id @default(cuid())
-  userId      String
   name        String
   description String?
   color       String?
+  createdById String?
+  updatedById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
-
-  user        DocflowUser @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
 }
 
 model Template {
   id          String   @id @default(cuid())
-  userId      String
   name        String
   description String
   icon        String
@@ -95,18 +87,16 @@ model Template {
   fileSize    Int
   mimeType    String
   fields      String   // JSON serializado de TemplateField[]
+  createdById String?
+  updatedById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  user          DocflowUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
   submissions   Submission[]
-
-  @@index([userId])
 }
 
 model Submission {
   id             String   @id @default(cuid())
-  userId         String
   templateId     String
   templateName   String
   data           String   // JSON serializado de Record<string, string>
@@ -116,16 +106,20 @@ model Submission {
   driveFolderId  String?
   driveFolderName String?
   errorMessage   String?
+  createdById    String?
+  updatedById    String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  user        DocflowUser @relation(fields: [userId], references: [id], onDelete: Cascade)
   template    Template    @relation(fields: [templateId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
   @@index([templateId])
 }
 
+// ============================================================
+// Configuración de Drive — PRIVADA por usuario
+// (cada usuario conecta su propia cuenta de Google)
+// ============================================================
 model DriveSetting {
   userId     String   @id
   clientId   String   @default("")

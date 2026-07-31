@@ -3,8 +3,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 
 // ============================================================
-// PATCH /api/data/activities/[id]  → actualizar
-// DELETE /api/data/activities/[id] → eliminar
+// PATCH /api/data/activities/[id]  → actualizar actividad global
+// DELETE /api/data/activities/[id] → eliminar actividad global
 // ============================================================
 
 export async function PATCH(
@@ -25,7 +25,7 @@ export async function PATCH(
   }
 
   const existing = await db.activity.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 
@@ -35,6 +35,7 @@ export async function PATCH(
       ...(body.name !== undefined ? { name: body.name.trim() } : {}),
       ...(body.description !== undefined ? { description: body.description.trim() || null } : {}),
       ...(body.color !== undefined ? { color: body.color } : {}),
+      updatedById: user.id,
     },
   });
 
@@ -61,7 +62,7 @@ export async function DELETE(
   const { id } = await params;
 
   const existing = await db.activity.findUnique({ where: { id } });
-  if (!existing || existing.userId !== user.id) {
+  if (!existing) {
     return NextResponse.json({ ok: false, message: "No encontrado" }, { status: 404 });
   }
 
