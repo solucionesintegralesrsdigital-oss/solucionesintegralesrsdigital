@@ -382,3 +382,35 @@ Stage Summary:
 - Drive config sigue siendo por usuario (cada uno conecta su Google).
 - Botón "Borrar todo" restringido a ADMINISTRADOR con advertencia clara.
 - Migración legacy segura: si ya hay datos globales en el backend, no se duplican.
+
+---
+Task ID: auto-realtime-sync
+Agent: main
+Task: Agregar sincronización automática en tiempo real (refrescar los datos cada 30 segundos o usar WebSockets para que los cambios se reflejen sin tocar el botón).
+
+Work Log:
+- Decidí polling cada 30s en lugar de WebSockets porque:
+  1. Más simple y robusto (no requiere servidor socket.io aparte)
+  2. Funciona con API routes stateless de Next.js
+  3. Suficiente para una app de gestión documental (no necesita sub-segundo)
+- Cambios en `src/lib/store.ts`:
+  - Agregado estado `syncing: boolean` (sync en background) y `lastSyncedAt: number | null` (timestamp de última sync exitosa).
+  - Nueva acción `syncAll()`: igual que `loadAll()` pero NO toca `loading`/`error` (no muestra spinner, no muestra error si falla). Solo actualiza datos si el fetch fue exitoso. Si hay una carga inicial en curso, se salta.
+  - `loadAll()` ahora también setea `lastSyncedAt: Date.now()` al completar exitosamente.
+  - `resetLocal()` limpia `syncing` y `lastSyncedAt` al cerrar sesión.
+- Cambios en `src/components/mobile-shell.tsx`:
+  - Helper `formatRelativeTime(ts)`: devuelve "ahora mismo" / "hace Xs" / "hace Xmin" / "hace Xh" / "hace Xd" en español.
+  - `useEffect` con `setInterval` cada 30s que llama `syncAll()` (solo si la pestaña está visible).
+  - Listener `visibilitychange`: al volver a la pestaña, sync inmediata + reinicia polling; al ocultar, pausa polling (ahorra requests).
+  - Tick cada 10s para refrescar el texto de "Actualizado hace Xs" en tiempo real.
+  - Indicador sutil al inicio del contenido: punto azul pulsante (sincronizando) / verde (actualizado) / gris (sin datos todavía) + texto "Actualizado hace Xs · auto cada 30s".
+  - Botón "Refrescar" del header ahora muestra icono girando cuando `syncing` está activo y se deshabilita durante la sync.
+- Build OK. 15 páginas, 19 rutas dinámicas.
+
+Stage Summary:
+- Los datos ahora se sincronizan automáticamente cada 30 segundos sin necesidad de tocar el botón "Refrescar".
+- Al volver a la pestaña (después de cambiar de tab o regresar de otra app), se hace sync inmediata para mostrar los cambios hechos por otros usuarios.
+- El polling se pausa cuando la pestaña está oculta para no hacer requests innecesarios.
+- Un indicador sutil en la parte superior del contenido muestra el estado de sync: "Sincronizando…" (azul pulsante) o "Actualizado hace Xs · auto cada 30s" (verde).
+- El botón "Refrescar" manual sigue disponible y ahora muestra el icono girando durante la sync.
+- La sync en background NO interrumpe al usuario: no muestra spinner fullscreen, no muestra errores (si falla, simplemente reintenta en el próximo ciclo), y no sobrescribe formularios en edición porque el estado de inputs vive en React local, no en el store.

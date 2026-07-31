@@ -57,6 +57,21 @@ const ALL_TABS: {
 
 type AuthScreen = "login" | "register";
 
+// Formatea un timestamp (ms) como tiempo relativo corto en español:
+// "hace 5s", "hace 2min", "hace 1h", "hace 3d"
+function formatRelativeTime(ts: number): string {
+  const diff = Math.max(0, Date.now() - ts);
+  const s = Math.floor(diff / 1000);
+  if (s < 5) return "ahora mismo";
+  if (s < 60) return `hace ${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `hace ${m}min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `hace ${h}h`;
+  const d = Math.floor(h / 24);
+  return `hace ${d}d`;
+}
+
 export function MobileShell() {
   const { user, loading, logout } = useAuth();
   const [authScreen, setAuthScreen] = useState<AuthScreen>("login");
@@ -98,11 +113,21 @@ function AppShell({
   const loading = useStore((s) => s.loading);
   const loaded = useStore((s) => s.loaded);
   const error = useStore((s) => s.error);
+  const syncing = useStore((s) => s.syncing);
+  const lastSyncedAt = useStore((s) => s.lastSyncedAt);
   const loadAll = useStore((s) => s.loadAll);
+  const syncAll = useStore((s) => s.syncAll);
   const migrateFromLocal = useStore((s) => s.migrateFromLocal);
   const resetLocal = useStore((s) => s.resetLocal);
 
   const isAdmin = user.role === "ADMINISTRADOR";
+
+  // Tick para refrescar el texto de "Actualizado hace Xs" cada 10s
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 10_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Filtrar pestañas según rol
   const TABS = ALL_TABS.filter((t) => !t.adminOnly || isAdmin);
@@ -132,6 +157,60 @@ function AppShell({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
+
+  // ============================================================
+  // Sincronización automática en tiempo real
+  // ------------------------------------------------------------
+  //   • Polling cada 30 segundos (mientras la pestaña esté visible)
+  //   • Sync inmediata al volver a la pestaña (visibilitychange)
+  //   • Se pausa cuando la pestaña está oculta para ahorrar requests
+  //   • No interrumpe al usuario (sin spinner, sin sobrescribir formularios
+  //     en edición porque esos viven en estado local de React)
+  // ============================================================
+  useEffect(() => {
+    if (!user) return;
+    const POLL_MS = 30_000; // 30 segundos
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const startPolling = () => {
+      // Evita duplicar intervalos
+      if (intervalId) return;
+      intervalId = setInterval(() => {
+        // Solo sync si la pestaña está visible
+        if (document.visibilityState === "visible") {
+          syncAll();
+        }
+      }, POLL_MS);
+    };
+
+    const stopPolling = () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        // Al volver a la pestaña, sync inmediata + reiniciar polling
+        syncAll();
+        startPolling();
+      } else {
+        // Pestaña oculta: pausamos polling
+        stopPolling();
+      }
+    };
+
+    // Arrancar
+    startPolling();
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, syncAll]);
 
   // Si la pestaña actual no está permitida para el rol, resetear
   useEffect(() => {
@@ -180,18 +259,21 @@ function AppShell({
                 Gestión documental con Google Drive
               </p>
             </div>
-            {/* Refrescar datos compartidos */}
+            {/* Refrescar datos compartidos + indicador de sync */}
             <Button
               size="sm"
               variant="ghost"
-              className="text-white hover:bg-white/15 hover:text-white h-9 px-2"
+              className="text-white hover:bg-white/15 hover:text-white h-9 px-2 relative"
               aria-label="Refrescar datos"
+              disabled={syncing}
               onClick={async () => {
                 await loadAll();
                 toast.success("Datos actualizados");
               }}
             >
-              <RefreshCw className="size-4" />
+              <RefreshCw
+                className={`size-4 ${syncing ? "animate-spin" : ""}`}
+              />
             </Button>
             {/* Cerrar sesión */}
             <AlertDialog>
@@ -261,6 +343,25 @@ function AppShell({
 
         {/* Contenido principal */}
         <main className="flex-1 overflow-y-auto px-4 py-4 pb-28">
+          {/* Indicador sutil de sincronización automática */}
+          <div className="mb-3 flex items-center justify-between text-[10px] text-muted-foreground/80">
+            <span className="flex items-center gap-1">
+              <span
+                className={`inline-block size-1.5 rounded-full ${
+                  syncing
+                    ? "bg-blue-500 animate-pulse"
+                    : lastSyncedAt
+                    ? "bg-emerald-500"
+                    : "bg-gray-300"
+                }`}
+              />
+              {syncing
+                ? "Sincronizando…"
+                : lastSyncedAt
+                ? `Actualizado ${formatRelativeTime(lastSyncedAt)} · auto cada 30s`
+                : "Sincronización automática cada 30s"}
+            </span>
+          </div>
           {error && (
             <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive flex items-center justify-between gap-2">
               <span>

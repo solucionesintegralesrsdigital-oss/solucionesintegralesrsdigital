@@ -38,12 +38,17 @@ type StoreState = {
   driveConfig: DriveConfig;
 
   // Estado de carga
-  loading: boolean;
-  loaded: boolean;
+  loading: boolean;       // carga inicial (muestra spinner fullscreen)
+  loaded: boolean;        // ¿ya se cargó al menos una vez?
   error: string | null;
+  syncing: boolean;       // sincronización en background (sin spinner)
+  lastSyncedAt: number | null;  // timestamp (ms) de la última sync exitosa
 
-  // Carga inicial
+  // Carga inicial (muestra spinner)
   loadAll: () => Promise<void>;
+
+  // Sincronización en background (sin spinner, no toca `loading`/`error`)
+  syncAll: () => Promise<void>;
 
   // Migración one-time desde localStorage
   migrateFromLocal: () => Promise<void>;
@@ -150,8 +155,10 @@ export const useStore = create<StoreState>((set, get) => ({
   loading: false,
   loaded: false,
   error: null,
+  syncing: false,
+  lastSyncedAt: null,
 
-  // ---------- Carga inicial ----------
+  // ---------- Carga inicial (spinner fullscreen) ----------
   loadAll: async () => {
     set({ loading: true, error: null });
     const r = await api<{
@@ -171,6 +178,7 @@ export const useStore = create<StoreState>((set, get) => ({
         loading: false,
         loaded: true,
         error: null,
+        lastSyncedAt: Date.now(),
       });
     } else {
       set({
@@ -178,6 +186,40 @@ export const useStore = create<StoreState>((set, get) => ({
         loaded: true,
         error: r.message ?? "No se pudieron cargar los datos",
       });
+    }
+  },
+
+  // ---------- Sincronización en background ----------
+  // Igual que loadAll pero sin tocar `loading` ni mostrar errores en UI
+  // (solo actualiza datos si el fetch fue exitoso). Esto permite que el
+  // polling automático cada 30s refresque los datos compartidos sin
+  // interrumpir al usuario.
+  syncAll: async () => {
+    // Si hay una carga inicial en curso, no hacemos nada
+    if (get().loading) return;
+    set({ syncing: true });
+    const r = await api<{
+      companies: Company[];
+      activities: Activity[];
+      templates: DocumentTemplate[];
+      submissions: FormSubmission[];
+      driveConfig: DriveConfig;
+    }>("/api/data");
+    if (r.ok && r.data) {
+      set({
+        companies: r.data.companies,
+        activities: r.data.activities,
+        templates: r.data.templates,
+        submissions: r.data.submissions,
+        driveConfig: r.data.driveConfig,
+        loaded: true,
+        error: null,
+        lastSyncedAt: Date.now(),
+        syncing: false,
+      });
+    } else {
+      // En background no mostramos error, solo marcamos que terminó
+      set({ syncing: false });
     }
   },
 
@@ -414,6 +456,8 @@ export const useStore = create<StoreState>((set, get) => ({
       loading: false,
       loaded: false,
       error: null,
+      syncing: false,
+      lastSyncedAt: null,
     });
   },
 
