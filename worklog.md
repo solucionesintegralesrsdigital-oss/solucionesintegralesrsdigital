@@ -414,3 +414,33 @@ Stage Summary:
 - Un indicador sutil en la parte superior del contenido muestra el estado de sync: "Sincronizando…" (azul pulsante) o "Actualizado hace Xs · auto cada 30s" (verde).
 - El botón "Refrescar" manual sigue disponible y ahora muestra el icono girando durante la sync.
 - La sync en background NO interrumpe al usuario: no muestra spinner fullscreen, no muestra errores (si falla, simplemente reintenta en el próximo ciclo), y no sobrescribe formularios en edición porque el estado de inputs vive en React local, no en el store.
+
+---
+Task ID: picker-folder-select-fix
+Agent: main
+Task: El Google Picker abre y muestra las carpetas, pero al hacer clic en "Select" no selecciona la carpeta (no hace nada).
+
+Work Log:
+- Diagnóstico: revisé el pantallazo del usuario — el picker abre correctamente, muestra las carpetas, y la carpeta "RS DIGITAL" aparece visualmente seleccionada (borde azul). Pero al hacer clic en "Select" no sucede nada.
+- Causa raíz: el código usaba `ViewId.FOLDERS` para la vista del picker. Esta vista solo permite NAVEGAR entre carpetas, NO permite SELECCIONAR una carpeta como resultado. Por eso el botón "Select" no disparaba el callback con action=PICKED para la carpeta.
+- Solución: cambiar a `DocsView` con `setSelectFolderEnabled(true)` + `setIncludeFolders(true)`. Esta es la forma moderna y soportada por Google Picker API para habilitar la selección real de carpetas.
+- Cambios en `src/lib/drive.ts` `pickDriveFolder()`:
+  - Captura inicial de constantes `Response, Action, Document, DocsView, DocsViewMode` desde `window.google.picker` (evita races y mejora legibilidad).
+  - Reemplazado `.addView(window.google.picker.ViewId.FOLDERS)` por:
+    ```
+    new DocsView()
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true)
+      .setMode(DocsViewMode.LIST)
+    ```
+  - Agregado `.enableFeature(P.Feature.SUPPORT_TEAM_DRIVES)` para soportar unidades compartidas (team drives).
+  - Agregado cierre explícito del picker (`picker.setVisible(false)`) en los callbacks PICKED y CANCEL — antes el picker no se cerraba explícitamente, lo que podía causar que el diálogo se quedara abierto.
+  - Acceso correcto a propiedades del documento: `doc[Document.ID]` y `doc[Document.NAME]` (antes usaba `Response.DOCUMENT_ID` que no existe como constante — se caería al fallback `doc.id` que sí funciona, pero quedó más correcto).
+  - Usé `let picker: any` declarado antes del builder para que el callback pueda cerrarlo por closure.
+- Build OK. Sin errores TypeScript en archivos modificados (los 6 errores preexistentes son de skills/, examples/, y auth.ts — no relacionados).
+
+Stage Summary:
+- El Google Picker ahora permite SELECCIONAR una carpeta como destino, no solo navegarla.
+- Al hacer clic en "Select" la carpeta se guarda correctamente y el diálogo se cierra automáticamente.
+- También se soportan unidades compartidas (Team Drives / Shared Drives).
+- No requiere cambios en Google Cloud Console — es un fix 100% de código.

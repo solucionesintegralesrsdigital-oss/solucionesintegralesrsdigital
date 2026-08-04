@@ -183,6 +183,11 @@ export async function uploadFileToDrive(
 /**
  * Abre el Google Picker para seleccionar una carpeta.
  * Requiere apiKey + clientId + token de acceso.
+ *
+ * Nota importante: usar `ViewId.FOLDERS` solo permite navegar carpetas
+ * pero NO seleccionarlas como resultado. Para que el botón "Select"
+ * devuelva realmente la carpeta elegida hay que usar `DocsView` con
+ * `setSelectFolderEnabled(true)` y `setIncludeFolders(true)`.
  */
 export async function pickDriveFolder(opts: {
   apiKey: string;
@@ -191,25 +196,41 @@ export async function pickDriveFolder(opts: {
 }): Promise<{ id: string; name: string } | null> {
   await loadGapi();
   await loadGIS();
+
+  // Capturamos las constantes una sola vez (evita races con window.google)
+  const P = window.google.picker;
+  const { Response, Action, Document, DocsView, DocsViewMode } = P;
+
   return new Promise((resolve, reject) => {
     try {
-      const picker = new window.google.picker.PickerBuilder()
-        .addView(
-          window.google.picker.ViewId.FOLDERS)
+      // DocsView habilita la SELECCIÓN de carpetas (no solo navegación)
+      const view = new DocsView()
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(true)
+        .setMode(DocsViewMode.LIST);
+
+      let picker: any;
+      picker = new P.PickerBuilder()
+        .addView(view)
+        .enableFeature(P.Feature.SUPPORT_TEAM_DRIVES)
         .setOAuthToken(opts.accessToken)
         .setDeveloperKey(opts.apiKey)
         .setCallback((data: any) => {
-          if (data[window.google.picker.Response.ACTION] === window.google.picker.Action.PICKED) {
-            const doc = data[window.google.picker.Response.DOCUMENTS]?.[0];
+          const action = data[Response.ACTION];
+          if (action === Action.PICKED) {
+            const doc = data[Response.DOCUMENTS]?.[0];
+            // Cerrar el picker explícitamente antes de resolver
+            try { picker.setVisible(false); } catch {}
             if (doc) {
               resolve({
-                id: doc[window.google.picker.Document.ID],
-                name: doc[window.google.picker.Document.NAME],
+                id: doc[Document.ID] ?? doc.id,
+                name: doc[Document.NAME] ?? doc.name,
               });
             } else {
               resolve(null);
             }
-          } else if (data[window.google.picker.Response.ACTION] === window.google.picker.Action.CANCEL) {
+          } else if (action === Action.CANCEL) {
+            try { picker.setVisible(false); } catch {}
             resolve(null);
           }
         })
