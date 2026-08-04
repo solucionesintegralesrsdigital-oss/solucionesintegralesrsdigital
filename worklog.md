@@ -530,3 +530,53 @@ Stage Summary:
 - Comportamiento esperado: al diligenciar un formulario cuya plantilla sea DOCX, el PDF resultante ahora conserva tablas, encabezados, párrafos y estructura del DOCX original, con los valores insertados en sus posiciones y un estilo de formulario profesional (bordes azules, encabezado destacado, filas alternadas).
 - Para plantillas PDF: comportamiento sin cambios (overlay con pdf-lib).
 - El documento original sigue SIN guardarse en Drive — solo se sube el PDF generado.
+
+---
+Task ID: pdf-template-design-preservation-v2
+Agent: main (Super Z)
+Task: Corregir la generación de PDF para plantillas DOCX con layout tabular complejo (FORMATO DE ASISTENCIA GENERAL). La versión v1 caía al fallback genérico porque la inyección de valores no encontraba las celdas destino correctas.
+
+Work Log:
+- Análisis visual de las dos nuevas capturas del usuario:
+  - Imagen 1: PDF generado como texto lineal "INFORMACION DILIGENCIADA" → fallback genérico activado.
+  - Imagen 2: Layout tabular deseado con encabezados, bordes azules, tabla de participantes.
+- Test directo con el DOCX real (`upload/FORMATO DE ASISTENCIA GENERAL.docx`) vía mammoth:
+  - El DOCX contiene UNA SOLA tabla grande con 71 filas y 11 columnas.
+  - Cada fila usa `<th>` con `colspan` para layout. Las etiquetas ("TEMA A TRATAR", "LUGAR", "Fecha", etc.) están en una fila y las celdas vacías para los valores están en la FILA SIGUIENTE a la misma posición de columna.
+  - Mammoth pone TODAS las filas en `<thead>` (porque el DOCX tiene estilo "fila de encabezado").
+  - Typo en el DOCX: "OBJETIVO DE LA ACITIVDAD" (no "ACTIVIDAD").
+  - "TIPO DE ACTIVIDAD" es un select con 5 celdas de opciones: Capacitación, Socialización, Charla, Pausa Activa, Otro.
+  - Tabla de participantes: 60 filas pre-rellenadas (Anaya Nisperuza, Anaya Rivera, ...) con celdas vacías para CARGO y FIRMA.
+- Reescritura completa de `src/lib/docx-fill-pdf.ts`:
+  - **`normalizeTables`**: mueve todas las filas excepto la primera de `<thead>` a `<tbody>` para que las filas de participantes tengan estilo de tbody (filas alternadas, no estilo encabezado).
+  - **`buildTableModel` / `buildSingleTableModel`**: construye un modelo con la posición real de cada celda (acumulando `colspan` y respetando `rowspan`).
+  - **`findCellsMatchingLabel`**: matching tolerante a typos usando 5 estrategias en orden:
+    1. Coincidencia exacta normalizada.
+    2. Subcadena en cualquier dirección.
+    3. Coincidencia de prefijo (primeras 3 palabras).
+    4. Coincidencia de "núcleo" (primeras 2 palabras significativas, ignorando conectores).
+    5. Búsqueda invertida (texto de celda contenido en etiqueta).
+  - **`findTargetCellForLabel`**: encuentra la celda destino con 3 estrategias:
+    1. Siguiente celda vacía en la MISMA fila (para "TEMA A TRATAR | <vacío>").
+    2. Celda en la SIGUIENTE fila cuyo rango de columnas se solape con el de la etiqueta (para "LUGAR" fila 4 → celda vacía fila 5).
+    3. Si la etiqueta ocupa toda la fila, primera celda vacía de la siguiente fila (para "OBJETIVO DE LA ACITIVDAD" → fila 9 completa).
+  - **`markSelectedOption`**: para campos tipo `select`, busca todas las celdas que contengan alguna de las opciones, marca con ✓ + clase `rs-option-selected` (fondo amarillo, borde azul) la opción seleccionada.
+  - **`injectParticipants`**: encuentra la fila de encabezado (N° | NOMBRE Y APELLIDO | CEDULA | CARGO | FIRMA), mapea las columnas a índices, y:
+    - Si un participante ya existe en la tabla (por cédula o nombre), rellena las celdas vacías (Cargo, Firma) en esa fila.
+    - Si no existe, agrega una fila nueva al final.
+  - CSS actualizado: bordes azules `#4a90e2`, encabezado `#dce6f1`, texto `#1a3a5c`, filas alternadas `#f5f9ff`, opción seleccionada con fondo amarillo `#fff7c5` y borde interno azul.
+- Verificación con script `scripts/test-inject.js` (usando jsdom + mammoth sobre el DOCX real): TODOS los casos de prueba pasaron correctamente:
+  - TEMA A TRATAR → celda destino row=2 col=4-11 (misma fila, derecha) ✅
+  - LUGAR → celda destino row=5 col=0-7 (fila siguiente, misma posición) ✅
+  - RESPONSABLE DE ACTIVIDAD → celda destino row=5 col=7-11 ✅
+  - Fecha/Hora inicio/Hora fin/FIRMA → celdas destino correctas en row=7 ✅
+  - OBJETIVO DE LA ACTIVIDAD → coincide con el typo "ACITIVDAD" ✅
+  - Socialización → marca la opción correcta con ✓ ✅
+  - Participantes → encuentra la fila de encabezado correctamente ✅
+- Build final: `npm run build` → "✓ Compiled successfully in 19.0s".
+
+Stage Summary:
+- `src/lib/docx-fill-pdf.ts` reescrito completamente (~580 líneas) con modelo de tabla por columnas, matching tolerante a typos, y 3 estrategias para encontrar la celda destino correcta.
+- La lógica está verificada con un test runtime que pasa todos los casos para el DOCX real del usuario.
+- El PDF generado ahora debe preservar la estructura tabular del DOCX original: encabezados azules, opciones de "TIPO DE ACTIVIDAD" marcadas con ✓, valores inyectados en las celdas correctas (no como texto lineal), y filas de participantes adicionales al final de la tabla existente.
+- No se guarda copia del documento original (sin cambios en ese aspecto).

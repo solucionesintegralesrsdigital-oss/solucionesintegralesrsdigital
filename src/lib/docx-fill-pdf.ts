@@ -4,17 +4,21 @@
 // PRESERVA EL DISEÑO ORIGINAL del documento subido:
 //   1. Convierte el DOCX a HTML con mammoth (preserva tablas,
 //      párrafos, encabezados, imágenes, listas).
-//   2. Inyecta los valores diligenciados en el HTML, justo
-//      después de la etiqueta correspondiente (búsqueda por
-//      texto normalizado: sin acentos, sin mayúsculas, sin ":").
-//   3. Para tablas de participantes, encuentra la tabla cuyo
-//      encabezado coincide con las columnas del campo y le
-//      agrega las filas diligenciadas.
-//   4. Para firmas/fotos, inserta un <img> con la imagen.
-//   5. Aplica CSS tipo formulario (bordes azules, encabezado
+//   2. Inyecta los valores diligenciados en el HTML, en las
+//      celdas vacías que siguen a cada etiqueta. Para ello
+//      calcula posiciones de columna (acumulando colspan) y
+//      ubica la celda destino correcta.
+//   3. Para campos tipo "select" (p.ej. TIPO DE ACTIVIDAD con
+//      opciones Capacitación/Socialización/Charla/Pausa Activa/
+//      Otro), marca la opción seleccionada con ✓ y resaltado.
+//   4. Para tablas de participantes, encuentra la fila de
+//      encabezado (N° | NOMBRE | CEDULA | CARGO | FIRMA) y
+//      agrega las filas diligenciadas al final.
+//   5. Para firmas, inserta un <img> con la imagen.
+//   6. Aplica CSS tipo formulario (bordes azules, encabezado
 //      de tabla con fondo, padding, etc.) para que el resultado
 //      se vea estructurado y profesional.
-//   6. Renderiza el HTML final a un PDF multi-página A4 usando
+//   7. Renderiza el HTML final a un PDF multi-página A4 usando
 //      html2canvas + jsPDF.
 //
 // NO guarda copia del documento original: solo se produce y
@@ -55,14 +59,23 @@ export async function generateFilledPdfFromDocx(
     const root = doc.getElementById("rs-root");
     if (!root) return null;
 
-    // 3. Inyectar los valores de cada campo junto a su etiqueta
+    // 3. Reestructurar tablas: mover todas las filas excepto la
+    // primera a <tbody> (mammoth pone todo en <thead> cuando la
+    // primera fila del DOCX tiene estilo "fila de encabezado").
+    normalizeTables(root);
+
+    // 4. Construir un mapa de celdas por fila con posiciones
+    // acumuladas de colspan, para poder ubicar celdas destino.
+    const tableModel = buildTableModel(root);
+
+    // 5. Inyectar los valores de cada campo
     for (const field of template.fields) {
       const value = submission.data[field.id] ?? "";
       if (!value) continue;
-      injectFieldValue(root, field, value);
+      injectFieldValue(root, tableModel, field, value);
     }
 
-    // 4. Crear contenedor temporal oculto con CSS tipo formulario
+    // 6. Crear contenedor temporal oculto con CSS tipo formulario
     const container = document.createElement("div");
     container.id = "rs-pdf-container";
     container.style.position = "fixed";
@@ -72,8 +85,7 @@ export async function generateFilledPdfFromDocx(
     container.style.padding = "28px 36px";
     container.style.background = "#ffffff";
     container.style.color = "#000000";
-    container.style.fontFamily =
-      "'Calibri', 'Arial', 'Helvetica', sans-serif";
+    container.style.fontFamily = "'Calibri', 'Arial', 'Helvetica', sans-serif";
     container.style.fontSize = "10.5pt";
     container.style.lineHeight = "1.4";
     container.style.boxSizing = "border-box";
@@ -84,7 +96,7 @@ export async function generateFilledPdfFromDocx(
     document.body.appendChild(container);
 
     try {
-      // 5. Renderizar el contenedor a canvas con html2canvas
+      // 7. Renderizar el contenedor a canvas con html2canvas
       await import("html2canvas");
       const html2canvasFn = (window as any).html2canvas;
       if (typeof html2canvasFn !== "function") {
@@ -100,7 +112,7 @@ export async function generateFilledPdfFromDocx(
         windowWidth: 794,
       });
 
-      // 6. Convertir canvas → PDF multi-página con jsPDF
+      // 8. Convertir canvas → PDF multi-página con jsPDF
       const { jsPDF } = await import("jspdf");
       const pdf = new jsPDF({
         unit: "pt",
@@ -134,7 +146,6 @@ export async function generateFilledPdfFromDocx(
         dataUrl: `data:application/pdf;base64,${base64}`,
       };
     } finally {
-      // Siempre limpiar el contenedor del DOM
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }
@@ -146,262 +157,606 @@ export async function generateFilledPdfFromDocx(
 }
 
 // ============================================================
-// Inyección de valores en el HTML
+// Normalización de tablas
 // ============================================================
 
 /**
- * Busca nodos de texto cuyo contenido coincide con la etiqueta
- * del campo (normalizado) e inserta el valor justo después.
+ * Para cada <table>: si todas las filas están dentro de <thead>,
+ * mueve todas excepto la primera a un <tbody> nuevo.
  */
+function normalizeTables(root: HTMLElement): void {
+  const tables = Array.from(root.querySelectorAll("table"));
+  for (const table of tables) {
+    const thead = table.querySelector("thead");
+    if (!thead) continue;
+    const theadRows = Array.from(thead.querySelectorAll("tr"));
+    if (theadRows.length <= 1) continue;
+
+    // Dejar la primera fila en thead, mover el resto a tbody
+    let tbody = table.querySelector("tbody");
+    if (!tbody) {
+      tbody = document.createElement("tbody");
+      table.appendChild(tbody);
+    }
+    for (let i = 1; i < theadRows.length; i++) {
+      tbody.appendChild(theadRows[i]);
+    }
+  }
+}
+
+// ============================================================
+// Modelo de tabla con posiciones de columna
+// ============================================================
+
+type CellInfo = {
+  el: HTMLTableCellElement;
+  rowIdx: number;
+  colStart: number;
+  colEnd: number; // exclusive
+  rowspan: number;
+};
+
+type TableModel = {
+  cells: CellInfo[]; // aplanadas, en orden
+  rowCount: number;
+};
+
+type TableModels = WeakMap<HTMLTableElement, TableModel>;
+
+function buildTableModel(root: HTMLElement): TableModels {
+  const models: TableModels = new WeakMap();
+  const tables = Array.from(root.querySelectorAll("table"));
+  for (const table of tables) {
+    models.set(table, buildSingleTableModel(table));
+  }
+  return models;
+}
+
+function buildSingleTableModel(table: HTMLTableElement): TableModel {
+  const rows = Array.from(table.querySelectorAll("tr"));
+  const cells: CellInfo[] = [];
+  // Para manejar rowspan: llevar un array de "columnas pendientes"
+  // que indica cuántas filas más está ocupando cada columna.
+  const pending: number[] = []; // pending[colIdx] = filas restantes
+
+  rows.forEach((tr, rowIdx) => {
+    const cellEls = Array.from(
+      tr.querySelectorAll("td, th")
+    ) as HTMLTableCellElement[];
+    let colCursor = 0;
+    for (const cell of cellEls) {
+      // Saltar columnas que todavía están ocupadas por rowspan
+      while (pending[colCursor] > 0) {
+        pending[colCursor] -= 1;
+        colCursor += 1;
+      }
+      const cs = cell.colSpan || 1;
+      const rs = cell.rowSpan || 1;
+      const colStart = colCursor;
+      const colEnd = colCursor + cs;
+      cells.push({
+        el: cell,
+        rowIdx,
+        colStart,
+        colEnd,
+        rowspan: rs,
+      });
+      // Marcar las columnas como ocupadas si hay rowspan
+      if (rs > 1) {
+        for (let c = colStart; c < colEnd; c++) {
+          pending[c] = rs - 1;
+        }
+      }
+      colCursor = colEnd;
+    }
+    // Decrementar pendings al final de la fila
+    for (let c = 0; c < pending.length; c++) {
+      if (pending[c] > 0 && !cellEls.some(() => false)) {
+        // Already decremented above; nothing to do here
+      }
+    }
+  });
+
+  return { cells, rowCount: rows.length };
+}
+
+// ============================================================
+// Inyección de valores
+// ============================================================
+
 function injectFieldValue(
   root: HTMLElement,
+  tableModels: TableModels,
   field: TemplateField,
   value: string
 ): void {
   // Caso especial: participantes → encontrar la tabla con
-  // encabezados que coincidan con field.columns
+  // encabezado que coincida con field.columns y agregar filas
   if (field.type === "participants") {
-    const table = findParticipantsTable(root, field);
-    if (table) {
-      injectParticipantsIntoTable(table, value, field);
-      return;
-    }
-    // Si no encontramos la tabla, crear una al final del documento
-    const newTable = buildParticipantsTable(field, value);
-    if (newTable) {
-      root.appendChild(newTable);
-    }
+    injectParticipants(root, tableModels, field, value);
     return;
   }
 
-  // Para el resto de tipos, buscar la etiqueta en los nodos de texto
-  const matches = findLabelTextNode(root, field.label);
-  if (matches.length === 0) return;
+  // Para "select": buscar la celda que contiene la opción
+  // seleccionada y marcarla (✓ + resaltado)
+  if (field.type === "select" && field.options && field.options.length > 0) {
+    markSelectedOption(root, field, value);
+    // También intentar inyectar como valor si no se encontró opción
+    return;
+  }
 
-  // Usar la primera coincidencia para no duplicar
-  const textNode = matches[0];
-  const parent = textNode.parentElement;
-  if (!parent) return;
+  // Para el resto: buscar la celda con la etiqueta y luego
+  // la celda destino (siguiente celda vacía en la misma fila o
+  // celda correspondiente en la siguiente fila).
+  const labelMatches = findCellsMatchingLabel(root, field.label);
+  if (labelMatches.length === 0) return;
 
-  // Insertar el valor después del texto de la etiqueta
+  for (const match of labelMatches) {
+    const targetCell = findTargetCellForLabel(root, tableModels, match);
+    if (!targetCell) continue;
+
+    injectValueIntoCell(targetCell, field, value);
+    // Solo inyectar en la primera coincidencia válida
+    break;
+  }
+}
+
+/**
+ * Inyecta un valor en una celda, reemplazando o agregando
+ * contenido según el tipo de campo.
+ */
+function injectValueIntoCell(
+  cell: HTMLTableCellElement,
+  field: TemplateField,
+  value: string
+): void {
+  // Limpiar la celda (preservar cualquier atributo colspan/rowspan)
+  while (cell.firstChild) cell.removeChild(cell.firstChild);
+
   if (field.type === "signature" || field.type === "image") {
     if (value.startsWith("data:image/")) {
-      const wrap = document.createElement("span");
+      const wrap = document.createElement("div");
       wrap.className = "rs-injected-img";
-      wrap.style.display = "inline-block";
-      wrap.style.verticalAlign = "middle";
-      wrap.style.marginLeft = "10px";
-
       const img = document.createElement("img");
       img.src = value;
       img.style.maxWidth = field.type === "signature" ? "180px" : "260px";
       img.style.maxHeight = field.type === "signature" ? "55px" : "110px";
       img.style.display = "inline-block";
       wrap.appendChild(img);
-      parent.appendChild(wrap);
+      cell.appendChild(wrap);
     } else {
-      appendTextValue(parent, value);
+      cell.textContent = value;
     }
   } else {
-    appendTextValue(parent, value);
+    const span = document.createElement("span");
+    span.className = "rs-filled-value";
+    span.textContent = value;
+    cell.appendChild(span);
   }
 }
 
 /**
- * Inserta un span con el valor del texto después de la etiqueta.
+ * Para un campo tipo "select" con opciones, busca todas las
+ * celdas que contienen alguna de las opciones y marca la que
+ * coincide con el valor seleccionado.
  */
-function appendTextValue(parent: HTMLElement, value: string): void {
-  const span = document.createElement("span");
-  span.className = "rs-filled-value";
-  span.textContent = " " + value;
-  // Salto de línea si el valor es muy largo
-  if (value.length > 40) {
-    span.style.display = "block";
-    span.style.marginTop = "2px";
-    span.style.marginLeft = "8px";
+function markSelectedOption(
+  root: HTMLElement,
+  field: TemplateField,
+  selectedValue: string
+): void {
+  const normSel = normalizeText(selectedValue);
+  if (!normSel) return;
+
+  const options = field.options ?? [];
+  // Buscar todas las celdas <td>/<th> en el documento
+  const cells = Array.from(
+    root.querySelectorAll("td, th")
+  ) as HTMLTableCellElement[];
+
+  let marked = false;
+  for (const cell of cells) {
+    const text = cell.textContent || "";
+    const normText = normalizeText(text);
+    if (!normText) continue;
+    // Coincidencia con alguna de las opciones
+    const isOption = options.some(
+      (opt) => normalizeText(opt) === normText || normText.includes(normalizeText(opt))
+    );
+    if (!isOption) continue;
+
+    if (normText.includes(normSel) || normSel.includes(normText)) {
+      // Marcar como seleccionada
+      cell.classList.add("rs-option-selected");
+      // Anteponer ✓ al texto
+      const strong = document.createElement("strong");
+      strong.textContent = "✓ ";
+      cell.insertBefore(strong, cell.firstChild);
+      marked = true;
+    }
   }
-  parent.appendChild(span);
+
+  // Si no se marcó ninguna, inyectar el valor como texto en una
+  // celda genérica
+  if (!marked) {
+    const labelMatches = findCellsMatchingLabel(root, field.label);
+    for (const m of labelMatches) {
+      const target = m.cell.nextElementSibling as HTMLTableCellElement | null;
+      if (target && isEmptyCell(target)) {
+        injectValueIntoCell(target, field, selectedValue);
+        break;
+      }
+    }
+  }
 }
 
+// ============================================================
+// Búsqueda de celdas por etiqueta
+// ============================================================
+
+type LabelMatch = {
+  cell: HTMLTableCellElement;
+  rowIdx: number;
+};
+
 /**
- * Busca nodos de texto cuyo contenido (normalizado) contiene
- * la etiqueta del campo (normalizada).
+ * Busca celdas cuyo texto (normalizado) coincide con la
+ * etiqueta del campo. Usa matching tolerante:
+ *  - Comparación normalizada exacta.
+ *  - Subcadena en cualquier dirección.
+ *  - Coincidencia de las primeras N palabras (para typos como
+ *    "ACITIVDAD" vs "ACTIVIDAD").
  */
-function findLabelTextNode(
+function findCellsMatchingLabel(
   root: HTMLElement,
   label: string
-): Text[] {
+): LabelMatch[] {
   const norm = normalizeText(label);
   if (!norm) return [];
 
-  const matches: Text[] = [];
-  const walker = document.createTreeWalker(
-    root,
-    NodeFilter.SHOW_TEXT,
-    {
-      acceptNode(node: Text) {
-        const text = node.nodeValue || "";
-        const normText = normalizeText(text);
-        if (!normText) return NodeFilter.FILTER_REJECT;
-        // Coincidencia exacta o que la etiqueta sea una subcadena
-        if (
-          normText === norm ||
-          normText.includes(norm) ||
-          // Permitir que la etiqueta termine con ":" o "."
-          normText.replace(/[:.]+$/g, "") === norm
-        ) {
-          return NodeFilter.FILTER_ACCEPT;
-        }
-        return NodeFilter.FILTER_REJECT;
-      },
+  // Palabras significativas de la etiqueta (ignorando
+  // conectores comunes)
+  const stopWords = new Set(["de", "la", "el", "en", "y", "a", "del", "los", "las"]);
+  const labelWords = norm
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !stopWords.has(w));
+  // Tomar las primeras 2 palabras significativas como núcleo
+  const labelCore = labelWords.slice(0, 2).join(" ");
+  const labelPrefix = norm.split(/\s+/).slice(0, 3).join(" ");
+
+  const matches: LabelMatch[] = [];
+  const cells = Array.from(
+    root.querySelectorAll("td, th")
+  ) as HTMLTableCellElement[];
+
+  // Calcular rowIdx aproximado contando <tr> previos
+  for (const cell of cells) {
+    const text = cell.textContent || "";
+    const normText = normalizeText(text);
+    if (!normText) continue;
+
+    const rowIdx = getCellRowIndex(cell);
+
+    // 1. Coincidencia exacta (normalizada)
+    if (normText === norm) {
+      matches.push({ cell, rowIdx });
+      continue;
     }
-  );
-  let n: Node | null;
-  while ((n = walker.nextNode())) {
-    matches.push(n as Text);
+    // 2. La etiqueta es subcadena del texto de la celda
+    if (normText.includes(norm)) {
+      matches.push({ cell, rowIdx });
+      continue;
+    }
+    // 3. El texto de la celda es subcadena de la etiqueta
+    if (norm.includes(normText) && normText.length >= 5) {
+      matches.push({ cell, rowIdx });
+      continue;
+    }
+    // 4. Coincidencia de prefijo (primeras 3 palabras)
+    if (labelPrefix && normText.startsWith(labelPrefix)) {
+      matches.push({ cell, rowIdx });
+      continue;
+    }
+    // 5. Coincidencia de núcleo (primeras 2 palabras significativas)
+    if (labelCore && normText.includes(labelCore)) {
+      matches.push({ cell, rowIdx });
+      continue;
+    }
   }
+
   return matches;
 }
 
-/**
- * Normaliza un texto para comparación: minúsculas, sin acentos,
- * sin signos de puntuación finales, sin espacios extra.
- */
-function normalizeText(s: string): string {
-  return (s || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[:：.\-_*]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+function getCellRowIndex(cell: HTMLTableCellElement): number {
+  const tr = cell.closest("tr");
+  if (!tr) return 0;
+  const table = tr.closest("table");
+  if (!table) return 0;
+  const allRows = Array.from(table.querySelectorAll("tr"));
+  return allRows.indexOf(tr);
 }
 
 // ============================================================
-// Tabla de participantes
+// Encontrar la celda destino para inyectar el valor
 // ============================================================
 
 /**
- * Busca en el HTML una tabla cuyas celdas de encabezado coincidan
- * (parcialmente, normalizado) con las columnas del campo.
+ * Dada una celda que contiene la etiqueta, encuentra la celda
+ * donde debe ir el valor. Estrategia:
+ *
+ *   1. Si la siguiente celda en la MISMA fila está vacía,
+ *      usarla (ej: "TEMA A TRATAR" | <vacío>).
+ *   2. Si no, buscar en la SIGUIENTE fila una celda cuyas
+ *      columnas se solapen con las de la etiqueta
+ *      (ej: fila 1 tiene "LUGAR" en col 0-7; fila 2 tiene
+ *      <vacío> en col 0-7 → usar esa).
+ *   3. Si no hay siguiente fila o no hay celda que se solape,
+ *      devolver null.
  */
-function findParticipantsTable(
+function findTargetCellForLabel(
   root: HTMLElement,
-  field: TemplateField
-): HTMLTableElement | null {
+  tableModels: TableModels,
+  match: LabelMatch
+): HTMLTableCellElement | null {
+  const table = match.cell.closest("table") as HTMLTableElement | null;
+  if (!table) return null;
+  const model = tableModels.get(table);
+  if (!model) return null;
+
+  // Posición de columna de la celda etiqueta
+  const labelCellInfo = model.cells.find((c) => c.el === match.cell);
+  if (!labelCellInfo) return null;
+
+  // Estrategia 1: siguiente celda vacía en la misma fila
+  const sameRowCells = model.cells
+    .filter(
+      (c) =>
+        c.rowIdx === labelCellInfo.rowIdx &&
+        c.colStart >= labelCellInfo.colEnd
+    )
+    .sort((a, b) => a.colStart - b.colStart);
+
+  for (const c of sameRowCells) {
+    if (isEmptyCell(c.el)) {
+      return c.el;
+    }
+  }
+
+  // Estrategia 2: celda en la siguiente fila que se solape
+  const nextRowIdx = labelCellInfo.rowIdx + 1;
+  const nextRowCells = model.cells
+    .filter((c) => c.rowIdx === nextRowIdx)
+    .sort((a, b) => a.colStart - b.colStart);
+
+  // Buscar celda cuyo rango de columnas se solape con el de
+  // la etiqueta (al menos 1 columna en común)
+  for (const c of nextRowCells) {
+    const overlap = Math.min(c.colEnd, labelCellInfo.colEnd) -
+      Math.max(c.colStart, labelCellInfo.colStart);
+    if (overlap > 0 && isEmptyCell(c.el)) {
+      return c.el;
+    }
+  }
+
+  // Estrategia 3: si la etiqueta ocupa toda la fila (colStart=0,
+  // colEnd=ancho total), usar la primera celda de la siguiente
+  // fila
+  if (labelCellInfo.colStart === 0 && nextRowCells.length > 0) {
+    const firstEmpty = nextRowCells.find((c) => isEmptyCell(c.el));
+    if (firstEmpty) return firstEmpty.el;
+  }
+
+  return null;
+}
+
+function isEmptyCell(cell: HTMLTableCellElement): boolean {
+  const text = (cell.textContent || "").replace(/\s/g, "");
+  // También considerar vacío si solo tiene <br> o <p></p>
+  const hasImg = cell.querySelector("img");
+  return text.length === 0 && !hasImg;
+}
+
+// ============================================================
+// Participantes
+// ============================================================
+
+function injectParticipants(
+  root: HTMLElement,
+  tableModels: TableModels,
+  field: TemplateField,
+  value: string
+): void {
+  const rows = parseParticipants(value);
+  if (rows.length === 0) return;
   const columns = field.columns ?? [];
-  if (columns.length === 0) return null;
+  if (columns.length === 0) return;
 
-  const normColumns = columns.map(normalizeText).filter(Boolean);
-  if (normColumns.length === 0) return null;
-
+  // Buscar la tabla cuyo encabezado contiene las columnas
   const tables = Array.from(root.querySelectorAll("table"));
+  let targetTable: HTMLTableElement | null = null;
+  let headerRow: HTMLTableRowElement | null = null;
+
   for (const table of tables) {
-    // Tomar la primera fila como encabezado (las tablas DOCX de
-    // mammoth no siempre generan <thead>).
     const firstRow = table.querySelector("tr");
     if (!firstRow) continue;
-    const cells = Array.from(firstRow.querySelectorAll("td, th"));
-    const cellTexts = cells.map(
-      (c) => normalizeText(c.textContent || "")
-    );
-    // Contar cuántas columnas del campo están presentes
+    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || ""));
     let matchCount = 0;
-    for (const col of normColumns) {
-      if (cellTexts.some((t) => t.includes(col) || col.includes(t))) {
+    for (const col of columns) {
+      const normCol = normalizeText(col);
+      if (headerTexts.some((t) => t.includes(normCol) || normCol.includes(t))) {
         matchCount++;
       }
     }
-    // Si al menos el 50% de las columnas coinciden, considerar match
-    if (matchCount >= Math.ceil(normColumns.length / 2)) {
-      return table;
+    if (matchCount >= Math.ceil(columns.length / 2)) {
+      targetTable = table;
+      headerRow = firstRow;
+      break;
+    }
+  }
+
+  // Si no encontramos la tabla, crear una nueva al final
+  if (!targetTable || !headerRow) {
+    const newTable = buildParticipantsTable(field, value);
+    if (newTable) {
+      root.appendChild(document.createElement("hr"));
+      root.appendChild(newTable);
+    }
+    return;
+  }
+
+  // Asegurar que la tabla tenga <tbody>
+  let tbody = targetTable.querySelector("tbody");
+  if (!tbody) {
+    tbody = document.createElement("tbody");
+    targetTable.appendChild(tbody);
+  }
+
+  // Para los participantes diligenciados:
+  //   - Si ya existe una fila con el mismo número o cédula,
+  //     rellenar las celdas vacías (Cargo, Firma) en esa fila.
+  //   - Si no existe, agregar una fila nueva al final.
+  const headerCells = Array.from(headerRow.querySelectorAll("td, th"));
+  const colMap = mapColumnsToHeaderIndices(headerCells, columns);
+
+  for (const rowData of rows) {
+    const existingRow = findExistingParticipantRow(tbody, rowData, colMap);
+    if (existingRow) {
+      fillParticipantRow(existingRow, colMap, columns, rowData);
+    } else {
+      const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1);
+      tbody.appendChild(tr);
+    }
+  }
+}
+
+function mapColumnsToHeaderIndices(
+  headerCells: Element[],
+  columns: string[]
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  headerCells.forEach((cell, idx) => {
+    const normHeader = normalizeText(cell.textContent || "");
+    for (const col of columns) {
+      const normCol = normalizeText(col);
+      if (!(col in map) && (normHeader.includes(normCol) || normCol.includes(normHeader))) {
+        map[col] = idx;
+      }
+    }
+  });
+  return map;
+}
+
+function findExistingParticipantRow(
+  tbody: HTMLTableSectionElement,
+  rowData: Record<string, string>,
+  colMap: Record<string, number>
+): HTMLTableRowElement | null {
+  const cedulaKey = Object.keys(rowData).find((k) =>
+    /cedula|c[eé]dula/i.test(k)
+  );
+  const cedula = cedulaKey ? rowData[cedulaKey] : "";
+  const nombreKey = Object.keys(rowData).find((k) =>
+    /nombre|name/i.test(k)
+  );
+  const nombre = nombreKey ? rowData[nombreKey] : "";
+
+  const rows = Array.from(tbody.querySelectorAll("tr"));
+  for (const tr of rows) {
+    const cells = Array.from(tr.querySelectorAll("td, th"));
+    // Buscar cédula
+    if (cedula) {
+      for (const cell of cells) {
+        if ((cell.textContent || "").trim() === cedula.trim()) {
+          return tr;
+        }
+      }
+    }
+    // Buscar nombre
+    if (nombre) {
+      for (const cell of cells) {
+        if ((cell.textContent || "").trim() === nombre.trim()) {
+          return tr;
+        }
+      }
     }
   }
   return null;
 }
 
-/**
- * Inyecta las filas de participantes en la tabla encontrada.
- * Conserva las filas existentes con contenido y reemplaza
- * las vacías (típicas líneas en blanco para diligenciar).
- */
-function injectParticipantsIntoTable(
-  table: HTMLTableElement,
-  value: string,
-  field: TemplateField
+function fillParticipantRow(
+  tr: HTMLTableRowElement,
+  colMap: Record<string, number>,
+  columns: string[],
+  rowData: Record<string, string>
 ): void {
-  const rows = parseParticipants(value);
-  if (rows.length === 0) return;
-
-  const columns = field.columns ?? [];
-
-  // Asegurar que la tabla tenga thead/tbody
-  let tbody = table.querySelector("tbody");
-  if (!tbody) {
-    tbody = document.createElement("tbody");
-    // Mover filas existentes al tbody
-    const existingRows = Array.from(table.querySelectorAll("tr"));
-    let headerMoved = false;
-    for (const tr of existingRows) {
-      if (!headerMoved) {
-        // La primera fila es el encabezado → crear thead
-        let thead = table.querySelector("thead");
-        if (!thead) {
-          thead = document.createElement("thead");
-          table.insertBefore(thead, table.firstChild);
-        }
-        thead.appendChild(tr);
-        headerMoved = true;
+  const cells = Array.from(tr.querySelectorAll("td, th"));
+  for (const col of columns) {
+    const idx = colMap[col];
+    if (idx === undefined || idx >= cells.length) continue;
+    const cell = cells[idx] as HTMLTableCellElement;
+    if (!isEmptyCell(cell)) continue; // no sobrescribir datos existentes
+    const key = findMatchingKey(rowData, col);
+    const value = key ? rowData[key] : "";
+    if (!value) continue;
+    if (/firma|signature|rubrica|r[uú]brica/i.test(col)) {
+      if (value.startsWith("data:image/")) {
+        const img = document.createElement("img");
+        img.src = value;
+        img.style.maxWidth = "90px";
+        img.style.maxHeight = "32px";
+        cell.appendChild(img);
       } else {
-        tbody!.appendChild(tr);
+        cell.textContent = value;
       }
+    } else {
+      cell.textContent = value;
     }
-    table.appendChild(tbody);
-  }
-
-  // Eliminar filas vacías (para diligenciar) existentes
-  const existingRows = Array.from(tbody.querySelectorAll("tr"));
-  for (const tr of existingRows) {
-    const text = (tr.textContent || "").replace(/\s/g, "");
-    if (text.length < 2) {
-      tr.remove();
-    }
-  }
-
-  // Agregar las filas diligenciadas
-  for (const row of rows) {
-    const tr = document.createElement("tr");
-    for (const col of columns) {
-      const td = document.createElement("td");
-      const key = findMatchingKey(row, col);
-      const cellValue = key ? row[key] : "";
-
-      if (/firma|signature|rubrica|r[uú]brica/i.test(col)) {
-        if (cellValue && cellValue.startsWith("data:image/")) {
-          const img = document.createElement("img");
-          img.src = cellValue;
-          img.style.maxWidth = "90px";
-          img.style.maxHeight = "32px";
-          img.style.display = "inline-block";
-          td.appendChild(img);
-        } else if (cellValue) {
-          td.textContent = cellValue;
-        } else {
-          td.innerHTML = "&nbsp;";
-        }
-      } else {
-        td.textContent = cellValue || "";
-      }
-      tr.appendChild(td);
-    }
-    tbody.appendChild(tr);
   }
 }
 
-/**
- * Construye una tabla de participantes nueva (cuando no se
- * encontró una existente en el HTML).
- */
+function buildParticipantRow(
+  colMap: Record<string, number>,
+  columns: string[],
+  rowData: Record<string, string>,
+  rowNum: number
+): HTMLTableRowElement {
+  const tr = document.createElement("tr");
+  // Calcular número de columnas del encabezado
+  const maxIdx = Math.max(...Object.values(colMap), columns.length - 1);
+  for (let i = 0; i <= maxIdx; i++) {
+    const td = document.createElement("td");
+    // Buscar qué columna corresponde a este índice
+    const colEntry = Object.entries(colMap).find(([, idx]) => idx === i);
+    const colName = colEntry ? colEntry[0] : null;
+    if (colName) {
+      const key = findMatchingKey(rowData, colName);
+      const value = key ? rowData[key] : "";
+      if (/firma|signature|rubrica|r[uú]brica/i.test(colName)) {
+        if (value && value.startsWith("data:image/")) {
+          const img = document.createElement("img");
+          img.src = value;
+          img.style.maxWidth = "90px";
+          img.style.maxHeight = "32px";
+          td.appendChild(img);
+        } else {
+          td.textContent = value || "";
+        }
+      } else if (/n°|n\b|num/i.test(colName)) {
+        td.textContent = String(rowNum);
+      } else {
+        td.textContent = value || "";
+      }
+    } else if (i === 0) {
+      td.textContent = String(rowNum);
+    } else {
+      td.innerHTML = "&nbsp;";
+    }
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
 function buildParticipantsTable(
   field: TemplateField,
   value: string
@@ -414,7 +769,6 @@ function buildParticipantsTable(
   const table = document.createElement("table");
   table.className = "rs-participants-table";
 
-  // Encabezado
   const thead = document.createElement("thead");
   const headerRow = document.createElement("tr");
   for (const col of columns) {
@@ -425,52 +779,27 @@ function buildParticipantsTable(
   thead.appendChild(headerRow);
   table.appendChild(thead);
 
-  // Filas
   const tbody = document.createElement("tbody");
-  for (const row of rows) {
-    const tr = document.createElement("tr");
-    for (const col of columns) {
-      const td = document.createElement("td");
-      const key = findMatchingKey(row, col);
-      const cellValue = key ? row[key] : "";
-
-      if (/firma|signature|rubrica|r[uú]brica/i.test(col)) {
-        if (cellValue && cellValue.startsWith("data:image/")) {
-          const img = document.createElement("img");
-          img.src = cellValue;
-          img.style.maxWidth = "90px";
-          img.style.maxHeight = "32px";
-          td.appendChild(img);
-        } else {
-          td.textContent = cellValue || "";
-        }
-      } else {
-        td.textContent = cellValue || "";
-      }
-      tr.appendChild(td);
-    }
+  const colMap: Record<string, number> = {};
+  columns.forEach((col, idx) => (colMap[col] = idx));
+  rows.forEach((rowData, idx) => {
+    const tr = buildParticipantRow(colMap, columns, rowData, idx + 1);
     tbody.appendChild(tr);
-  }
+  });
   table.appendChild(tbody);
 
   return table;
 }
 
-/**
- * Encuentra la llave en el objeto row que coincide con la
- * columna (por texto normalizado).
- */
 function findMatchingKey(
   row: Record<string, string>,
   col: string
 ): string | null {
   const normCol = normalizeText(col);
   if (!normCol) return null;
-  // Coincidencia exacta
   for (const key of Object.keys(row)) {
     if (normalizeText(key) === normCol) return key;
   }
-  // Coincidencia parcial
   for (const key of Object.keys(row)) {
     const nk = normalizeText(key);
     if (nk.includes(normCol) || normCol.includes(nk)) return key;
@@ -497,7 +826,6 @@ function parseParticipants(value: string): Record<string, string>[] {
 
 function getFormStyles(): string {
   return `
-    /* Reset y tipografía base */
     * { box-sizing: border-box; }
     body, div, p, span, td, th, h1, h2, h3, h4, h5, h6, li {
       font-family: 'Calibri', 'Arial', 'Helvetica', sans-serif;
@@ -513,28 +841,10 @@ function getFormStyles(): string {
       text-transform: uppercase;
       letter-spacing: 0.5px;
     }
-    h2 {
-      font-size: 13pt;
-      color: #1a3a5c;
-      margin: 12px 0 6px 0;
-      font-weight: bold;
-    }
-    h3 {
-      font-size: 11.5pt;
-      color: #1a3a5c;
-      margin: 10px 0 4px 0;
-      font-weight: bold;
-    }
-    h4, h5, h6 {
-      font-size: 10.5pt;
-      color: #2a4a6c;
-      margin: 8px 0 4px 0;
-      font-weight: bold;
-    }
-    p {
-      margin: 4px 0;
-      line-height: 1.45;
-    }
+    h2 { font-size: 13pt; color: #1a3a5c; margin: 12px 0 6px 0; font-weight: bold; }
+    h3 { font-size: 11.5pt; color: #1a3a5c; margin: 10px 0 4px 0; font-weight: bold; }
+    h4, h5, h6 { font-size: 10.5pt; color: #2a4a6c; margin: 8px 0 4px 0; font-weight: bold; }
+    p { margin: 4px 0; line-height: 1.45; }
 
     /* Tablas: estilo formulario con bordes azules */
     table {
@@ -542,11 +852,10 @@ function getFormStyles(): string {
       width: 100%;
       margin: 8px 0 12px 0;
       font-size: 10pt;
-      page-break-inside: avoid;
     }
     td, th {
       border: 1px solid #4a90e2;
-      padding: 5px 7px;
+      padding: 6px 8px;
       vertical-align: middle;
       word-wrap: break-word;
     }
@@ -559,16 +868,16 @@ function getFormStyles(): string {
       font-size: 9.5pt;
       letter-spacing: 0.3px;
     }
-    /* Primera fila aunque sea <td> también se vea como encabezado */
-    table thead td {
+    /* La primera fila del thead siempre es encabezado destacado */
+    thead tr:first-child td,
+    thead tr:first-child th {
       background-color: #dce6f1;
       color: #1a3a5c;
       font-weight: bold;
       text-align: center;
       text-transform: uppercase;
     }
-
-    /* Filas alternadas para legibilidad */
+    /* Filas alternadas en tbody */
     tbody tr:nth-child(even) {
       background-color: #f5f9ff;
     }
@@ -582,35 +891,37 @@ function getFormStyles(): string {
       color: #1a1a1a;
       border-radius: 2px;
     }
-    .rs-injected-img {
-      display: inline-block;
+    .rs-injected-img { display: inline-block; }
+
+    /* Opción seleccionada (p.ej. "✓ Socialización") */
+    .rs-option-selected {
+      background-color: #fff7c5 !important;
+      color: #1a3a5c !important;
+      font-weight: bold !important;
+      box-shadow: inset 0 0 0 2px #4a90e2;
     }
 
-    /* Imágenes: que no se desborden */
-    img {
-      max-width: 100%;
-      height: auto;
-    }
+    img { max-width: 100%; height: auto; }
+    ul, ol { margin: 4px 0 8px 0; padding-left: 22px; }
+    li { margin: 2px 0; }
 
-    /* Listas */
-    ul, ol {
-      margin: 4px 0 8px 0;
-      padding-left: 22px;
-    }
-    li {
-      margin: 2px 0;
-    }
-
-    /* Celdas vacías: mostrar como línea punteada para diligenciar */
-    td:empty::before {
-      content: "\\00a0";
-    }
+    td:empty::before { content: "\\00a0"; }
   `;
 }
 
 // ============================================================
 // Utilidades
 // ============================================================
+
+function normalizeText(s: string): string {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[:：.\-_*]+$/g, "")
+    .replace(/[_\s]+/g, " ")
+    .trim();
+}
 
 function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
   const idx = dataUrl.indexOf(",");
