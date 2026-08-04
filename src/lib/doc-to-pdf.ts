@@ -18,6 +18,27 @@
 
 import type { DocumentTemplate } from "./types";
 
+/** Tipo de documento detectado a partir del mimeType y la extensión. */
+export type TemplateKind = "pdf" | "docx" | "other";
+
+/**
+ * Determina el tipo de documento de la plantilla a partir del
+ * MIME type y la extensión del nombre del archivo.
+ */
+export function getTemplateKind(template: DocumentTemplate): TemplateKind {
+  const mime = (template.mimeType || "").toLowerCase();
+  const name = (template.fileName || "").toLowerCase();
+  if (mime === "application/pdf" || name.endsWith(".pdf")) return "pdf";
+  if (
+    mime ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    name.endsWith(".docx")
+  ) {
+    return "docx";
+  }
+  return "other";
+}
+
 /**
  * Convierte el archivo de la plantilla a bytes PDF.
  *
@@ -26,23 +47,23 @@ import type { DocumentTemplate } from "./types";
  *   en un iframe oculto y dispara la impresión a PDF.
  *
  * Devuelve null si no se pudo convertir.
+ *
+ * NOTA: Para DOCX se recomienda usar `generateFilledPdfFromDocx`
+ * en `docx-fill-pdf.ts`, que preserva el diseño e inyecta los
+ * valores del formulario directamente en el HTML antes de
+ * renderizarlo a PDF. Esta función se mantiene solo para
+ * compatibilidad con flujos que necesiten el PDF "en blanco".
  */
 export async function templateToPdfBytes(
   template: DocumentTemplate
 ): Promise<Uint8Array | null> {
-  const mime = template.mimeType.toLowerCase();
-  const isPdf =
-    mime === "application/pdf" || template.fileName.toLowerCase().endsWith(".pdf");
-  const isDocx =
-    mime ===
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    template.fileName.toLowerCase().endsWith(".docx");
+  const kind = getTemplateKind(template);
 
-  if (isPdf) {
+  if (kind === "pdf") {
     return dataUrlToBytes(template.fileDataUrl);
   }
 
-  if (isDocx) {
+  if (kind === "docx") {
     return docxToPdfBytes(template.fileDataUrl);
   }
 

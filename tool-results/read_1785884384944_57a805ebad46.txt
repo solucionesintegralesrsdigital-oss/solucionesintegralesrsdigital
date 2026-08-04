@@ -1,0 +1,977 @@
+     1→// ============================================================
+     2→// Generador de archivo de envío (PDF con logo de empresa + datos)
+     3→// ============================================================
+     4→import type { Company, DocumentTemplate, FormSubmission } from "./types";
+     5→
+     6→/** Devuelve el nombre de archivo amigable con timestamp */
+     7→export function buildSubmissionFileName(template: DocumentTemplate): string {
+     8→  const now = new Date();
+     9→  const pad = (n: number) => String(n).padStart(2, "0");
+    10→  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+    11→  const safeName = template.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40);
+    12→  return `${safeName}_${stamp}.pdf`;
+    13→}
+    14→
+    15→export type PdfLogoInfo = {
+    16→  /** data URL del logo: "data:image/png;base64,..." o "data:image/jpeg;base64,..." */
+    17→  dataUrl: string;
+    18→  /** Nombre de la empresa para el encabezado */
+    19→  companyName: string;
+    20→};
+    21→
+    22→/**
+    23→ * Genera un PDF con:
+    24→ *  - Encabezado: logo de la empresa (si existe) + nombre + título del formato
+    25→ *  - Cuerpo: los campos diligenciados
+    26→ *    - Los campos tipo "signature" se embeben como imágenes JPEG en el cuerpo.
+    27→ *    - Los campos tipo "image" (fotos) se embeben como imágenes JPEG en el cuerpo.
+    28→ *    - El resto se imprime como texto "Etiqueta: valor".
+    29→ *  - Pie: R&S DIGITAL + fecha de generación
+    30→ *
+    31→ * ASÍNCRONA porque necesita cargar las firmas/fotos (Image.onload) para
+    32→ * dibujarlas en un canvas con fondo blanco y exportarlas como JPEG.
+    33→ */
+    34→export async function generateSubmissionPdf(
+    35→  template: DocumentTemplate,
+    36→  submission: FormSubmission,
+    37→  options?: { company?: { name: string; logoDataUrl: string | null } | null }
+    38→): Promise<{ content: string; dataUrl: string }> {
+    39→  const now = new Date(submission.createdAt);
+    40→
+    41→  // Construir las líneas del cuerpo y la lista de imágenes embebidas (firmas)
+    42→  const bodyLines: string[] = [];
+    43→  // Cada entrada: { label, pngBase64, width, height (px de la imagen original) }
+    44→  const signatures: Array<{
+    45→    label: string;
+    46→    pngBase64: string;
+    47→    width: number;
+    48→    height: number;
+    49→  }> = [];
+    50→  // Fotos (campos tipo "image"): se embeben como JPEG en página de ANEXOS.
+    51→  // Cada entrada ya está en formato JPEG listo para embeber.
+    52→  const photos: Array<{
+    53→    label: string;
+    54→    jpegBase64: string;
+    55→    width: number;
+    56→    height: number;
+    57→  }> = [];
+    58→
+    59→  bodyLines.push(`Fecha: ${now.toLocaleString("es-CO")}`);
+    60→  if (template.description) {
+    61→    bodyLines.push("");
+    62→    bodyLines.push("Descripción:");
+    63→    bodyLines.push(template.description);
+    64→  }
+    65→  bodyLines.push("");
+    66→  bodyLines.push("INFORMACIÓN DILIGENCIADA");
+    67→  bodyLines.push("-".repeat(50));
+    68→  bodyLines.push("");
+    69→
+    70→  for (const field of template.fields) {
+    71→    const value = submission.data[field.id] ?? "";
+    72→
+    73→    // --- Tabla de participantes ---
+    74→    if (field.type === "participants") {
+    75→      const columns = field.columns ?? [];
+    76→      const rows = parseParticipantsForPdf(value);
+    77→      bodyLines.push(`${field.label}:`);
+    78→      if (rows.length === 0) {
+    79→        bodyLines.push("  (sin participantes)");
+    80→      } else {
+    81→        rows.forEach((row, idx) => {
+    82→          bodyLines.push(`  Participante ${idx + 1}:`);
+    83→          for (const col of columns) {
+    84→            const cellVal = row[col] ?? "";
+    85→            const isSignature = /firma|rubrica|r\u00fabrica|signature/i.test(col);
+    86→            if (isSignature) {
+    87→              const m = cellVal.match(/^data:image\/png;base64,(.+)$/);
+    88→              if (m) {
+    89→                const pngBase64 = m[1];
+    90→                const dims = pngDimensions(pngBase64);
+    91→                if (dims) {
+    92→                  signatures.push({
+    93→                    label: `${field.label} - Participante ${idx + 1} - ${col}`,
+    94→                    pngBase64,
+    95→                    width: dims.width,
+    96→                    height: dims.height,
+    97→                  });
+    98→                  bodyLines.push(`    ${col}: (firma adjunta abajo)`);
+    99→                } else {
+   100→                  bodyLines.push(`    ${col}: (firma inv\u00e1lida)`);
+   101→                }
+   102→              } else {
+   103→                bodyLines.push(
+   104→                  `    ${col}: ${cellVal && cellVal.length > 0 ? cellVal : "(sin firmar)"}`
+   105→                );
+   106→              }
+   107→            } else {
+   108→              bodyLines.push(
+   109→                `    ${col}: ${cellVal && cellVal.length > 0 ? cellVal : "(sin diligenciar)"}`
+   110→              );
+   111→            }
+   112→          }
+   113→        });
+   114→      }
+   115→      bodyLines.push("");
+   116→      continue;
+   117→    }
+   118→
+   119→    // --- Firma simple (campo de tipo signature) ---
+   120→    if (field.type === "signature") {
+   121→      // ¿Es un data URL PNG?
+   122→      const m = value.match(/^data:image\/png;base64,(.+)$/);
+   123→      if (m) {
+   124→        const pngBase64 = m[1];
+   125→        const dims = pngDimensions(pngBase64);
+   126→        if (dims) {
+   127→          signatures.push({
+   128→            label: field.label,
+   129→            pngBase64,
+   130→            width: dims.width,
+   131→            height: dims.height,
+   132→          });
+   133→          bodyLines.push(`${field.label}: (firma adjunta abajo)`);
+   134→        } else {
+   135→          bodyLines.push(`${field.label}: (firma inválida)`);
+   136→        }
+   137→      } else {
+   138→        bodyLines.push(
+   139→          `${field.label}: ${value && value.length > 0 ? value : "(sin firmar)"}`
+   140→        );
+   141→      }
+   142→    } else if (field.type === "image") {
+   143→      // --- Foto / imagen (campo de tipo image) ---
+   144→      // El ImageUploader siempre produce JPEG, pero aceptamos PNG también.
+   145→      const parsed = parseDataUrlImage(value);
+   146→      if (parsed) {
+   147→        // Si es PNG, convertir a JPEG con fondo blanco (las fotos
+   148→        // normalmente ya son JPEG y no necesitan conversión, pero por
+   149→        // robustez lo manejamos).
+   150→        if (parsed.mime === "image/png") {
+   151→          const pngDims = pngDimensions(parsed.base64);
+   152→          if (pngDims) {
+   153→            const jpeg = await pngToJpegOnWhite(
+   154→              parsed.base64,
+   155→              pngDims.width,
+   156→              pngDims.height
+   157→            );
+   158→            if (jpeg) {
+   159→              photos.push({
+   160→                label: field.label,
+   161→                jpegBase64: jpeg.base64,
+   162→                width: jpeg.width,
+   163→                height: jpeg.height,
+   164→              });
+   165→              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+   166→            } else {
+   167→              bodyLines.push(`${field.label}: (foto inválida)`);
+   168→            }
+   169→          } else {
+   170→            bodyLines.push(`${field.label}: (foto inválida)`);
+   171→          }
+   172→        } else {
+   173→          // JPEG: usar directamente, pero re-escalar si es muy grande.
+   174→          const bytes = atobBinary(parsed.base64);
+   175→          const dims = imageDimensions(bytes, "image/jpeg");
+   176→          if (dims) {
+   177→            const scaled = await jpegScaleIfNeeded(
+   178→              parsed.base64,
+   179→              dims.w,
+   180→              dims.h
+   181→            );
+   182→            if (scaled) {
+   183→              photos.push({
+   184→                label: field.label,
+   185→                jpegBase64: scaled.base64,
+   186→                width: scaled.width,
+   187→                height: scaled.height,
+   188→              });
+   189→              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+   190→            } else {
+   191→              // Si no se pudo escalar, usar el original tal cual.
+   192→              photos.push({
+   193→                label: field.label,
+   194→                jpegBase64: parsed.base64,
+   195→                width: dims.w,
+   196→                height: dims.h,
+   197→              });
+   198→              bodyLines.push(`${field.label}: (foto adjunta abajo)`);
+   199→            }
+   200→          } else {
+   201→            bodyLines.push(`${field.label}: (foto inválida)`);
+   202→          }
+   203→        }
+   204→      } else {
+   205→        bodyLines.push(
+   206→          `${field.label}: ${value && value.length > 0 ? value : "(sin foto)"}`
+   207→        );
+   208→      }
+   209→    } else {
+   210→      const display = value && value.length > 0 ? value : "(sin diligenciar)";
+   211→      bodyLines.push(`${field.label}: ${display}`);
+   212→    }
+   213→  }
+   214→
+   215→  bodyLines.push("");
+   216→  bodyLines.push("-".repeat(50));
+   217→  bodyLines.push(`R&S DIGITAL — Generado el ${now.toLocaleString("es-CO")}`);
+   218→
+   219→  // Logo de la empresa
+   220→  let logoInfo: { mime: "image/png" | "image/jpeg"; base64: string } | null = null;
+   221→  const companyLogoDataUrl = options?.company?.logoDataUrl ?? null;
+   222→  if (companyLogoDataUrl) {
+   223→    const parsed = parseDataUrlImage(companyLogoDataUrl);
+   224→    if (parsed) {
+   225→      logoInfo = parsed;
+   226→    }
+   227→  }
+   228→  const companyName = options?.company?.name ?? "";
+   229→
+   230→  // Convertir firmas PNG a JPEG con fondo blanco (para embeber en PDF).
+   231→  // Necesitamos cargar cada PNG en un Image y dibujarlo en un canvas.
+   232→  const signatureImages: Array<{
+   233→    label: string;
+   234→    jpegBase64: string;
+   235→    width: number;
+   236→    height: number;
+   237→  }> = [];
+   238→  for (const sig of signatures) {
+   239→    const jpeg = await pngToJpegOnWhite(
+   240→      sig.pngBase64,
+   241→      sig.width,
+   242→      sig.height
+   243→    );
+   244→    if (jpeg) {
+   245→      signatureImages.push({
+   246→        label: sig.label,
+   247→        jpegBase64: jpeg.base64,
+   248→        width: jpeg.width,
+   249→        height: jpeg.height,
+   250→      });
+   251→    }
+   252→  }
+   253→
+   254→  const pdf = buildPdf({
+   255→    title: template.name,
+   256→    companyName,
+   257→    bodyLines,
+   258→    logo: logoInfo,
+   259→    signatures: signatureImages,
+   260→    photos,
+   261→  });
+   262→
+   263→  return {
+   264→    content: pdf.base64,
+   265→    dataUrl: `data:application/pdf;base64,${pdf.base64}`,
+   266→  };
+   267→}
+   268→
+   269→// ============================================================
+   270→// Utilidades
+   271→// ============================================================
+   272→
+   273→/** Parsea el valor JSON de un campo "participants" a un array de objetos. */
+   274→function parseParticipantsForPdf(value: string): Record<string, string>[] {
+   275→  if (!value) return [];
+   276→  try {
+   277→    const parsed = JSON.parse(value);
+   278→    if (!Array.isArray(parsed)) return [];
+   279→    return parsed.filter(
+   280→      (r) => r && typeof r === "object" && !Array.isArray(r)
+   281→    ) as Record<string, string>[];
+   282→  } catch {
+   283→    return [];
+   284→  }
+   285→}
+   286→
+   287→/** Decodifica un PNG base64 y devuelve { width, height } en píxeles. */
+   288→function pngDimensions(
+   289→  base64: string
+   290→): { width: number; height: number } | null {
+   291→  try {
+   292→    const bytes = atobBinary(base64);
+   293→    if (bytes.length < 24) return null;
+   294→    if (
+   295→      bytes[0] !== 0x89 ||
+   296→      bytes[1] !== 0x50 ||
+   297→      bytes[2] !== 0x4e ||
+   298→      bytes[3] !== 0x47
+   299→    )
+   300→      return null;
+   301→    const width =
+   302→      (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+   303→    const height =
+   304→      (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+   305→    if (width <= 0 || height <= 0) return null;
+   306→    return { width, height };
+   307→  } catch {
+   308→    return null;
+   309→  }
+   310→}
+   311→
+   312→/**
+   313→ * Carga una imagen desde un data URL y espera a que esté lista.
+   314→ */
+   315→function loadImage(src: string): Promise<HTMLImageElement> {
+   316→  return new Promise((resolve, reject) => {
+   317→    const img = new Image();
+   318→    img.onload = () => resolve(img);
+   319→    img.onerror = (e) => reject(e);
+   320→    img.src = src;
+   321→  });
+   322→}
+   323→
+   324→/**
+   325→ * Convierte un PNG base64 (típicamente con transparencia) en un JPEG base64
+   326→ * con fondo blanco. Solo funciona en el navegador (usa <canvas>).
+   327→ * Devuelve null si el entorno no tiene canvas disponible.
+   328→ */
+   329→async function pngToJpegOnWhite(
+   330→  pngBase64: string,
+   331→  width: number,
+   332→  height: number
+   333→): Promise<{ base64: string; width: number; height: number } | null> {
+   334→  // Recortar a un máximo razonable para no hinchar el PDF
+   335→  const maxW = 360;
+   336→  const maxH = 140;
+   337→  let targetW = width;
+   338→  let targetH = height;
+   339→  const ratio = width / height;
+   340→  if (targetW > maxW) {
+   341→    targetW = maxW;
+   342→    targetH = Math.round(maxW / ratio);
+   343→  }
+   344→  if (targetH > maxH) {
+   345→    targetH = maxH;
+   346→    targetW = Math.round(maxH * ratio);
+   347→  }
+   348→  if (typeof document === "undefined") return null;
+   349→  try {
+   350→    const img = await loadImage(`data:image/png;base64,${pngBase64}`);
+   351→    const canvas = document.createElement("canvas");
+   352→    canvas.width = targetW;
+   353→    canvas.height = targetH;
+   354→    const ctx = canvas.getContext("2d");
+   355→    if (!ctx) return null;
+   356→    // Fondo blanco
+   357→    ctx.fillStyle = "#FFFFFF";
+   358→    ctx.fillRect(0, 0, targetW, targetH);
+   359→    ctx.drawImage(img, 0, 0, targetW, targetH);
+   360→    const out = canvas.toDataURL("image/jpeg", 0.92);
+   361→    const m = out.match(/^data:image\/jpeg;base64,(.+)$/);
+   362→    if (!m) return null;
+   363→    return { base64: m[1], width: targetW, height: targetH };
+   364→  } catch {
+   365→    return null;
+   366→  }
+   367→}
+   368→
+   369→/**
+   370→ * Re-escala un JPEG data URL si su ancho o alto superan los máximos
+   371→ * indicados. Devuelve null si el entorno no tiene canvas disponible
+   372→ * (SSR) o si ocurre un error; en ese caso el llamador puede usar la
+   373→ * imagen original sin escalar.
+   374→ *
+   375→ * Las fotos se re-escalan a un máximo de 480 px de ancho (suficiente
+   376→ * para verse nítidas en el PDF sin hinchar el archivo).
+   377→ */
+   378→async function jpegScaleIfNeeded(
+   379→  jpegBase64: string,
+   380→  width: number,
+   381→  height: number
+   382→): Promise<{ base64: string; width: number; height: number } | null> {
+   383→  const maxW = 480;
+   384→  const maxH = 360;
+   385→  // Si ya está dentro de los límites, no hace falta escalar.
+   386→  if (width <= maxW && height <= maxH) {
+   387→    return { base64: jpegBase64, width, height };
+   388→  }
+   389→  if (typeof document === "undefined") return null;
+   390→  try {
+   391→    const img = await loadImage(`data:image/jpeg;base64,${jpegBase64}`);
+   392→    let targetW = width;
+   393→    let targetH = height;
+   394→    const ratio = width / height;
+   395→    if (targetW > maxW) {
+   396→      targetW = maxW;
+   397→      targetH = Math.round(maxW / ratio);
+   398→    }
+   399→    if (targetH > maxH) {
+   400→      targetH = maxH;
+   401→      targetW = Math.round(maxH * ratio);
+   402→    }
+   403→    const canvas = document.createElement("canvas");
+   404→    canvas.width = targetW;
+   405→    canvas.height = targetH;
+   406→    const ctx = canvas.getContext("2d");
+   407→    if (!ctx) return null;
+   408→    ctx.fillStyle = "#FFFFFF";
+   409→    ctx.fillRect(0, 0, targetW, targetH);
+   410→    ctx.drawImage(img, 0, 0, targetW, targetH);
+   411→    const out = canvas.toDataURL("image/jpeg", 0.85);
+   412→    const m = out.match(/^data:image\/jpeg;base64,(.+)$/);
+   413→    if (!m) return null;
+   414→    return { base64: m[1], width: targetW, height: targetH };
+   415→  } catch {
+   416→    return null;
+   417→  }
+   418→}
+   419→
+   420→function parseDataUrlImage(
+   421→  dataUrl: string
+   422→): { mime: "image/png" | "image/jpeg"; base64: string } | null {
+   423→  const m = dataUrl.match(/^data:(image\/(png|jpeg|jpg));base64,(.+)$/i);
+   424→  if (!m) return null;
+   425→  const ext = m[2].toLowerCase();
+   426→  const mime = ext === "png" ? "image/png" : "image/jpeg";
+   427→  return { mime, base64: m[3] };
+   428→}
+   429→
+   430→function atobBinary(base64: string): Uint8Array {
+   431→  const bin = atob(base64);
+   432→  const len = bin.length;
+   433→  const bytes = new Uint8Array(len);
+   434→  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+   435→  return bytes;
+   436→}
+   437→
+   438→// ============================================================
+   439→// Constructor de PDF con logo en el encabezado + firmas embebidas
+   440→// ============================================================
+   441→
+   442→type SignatureImage = {
+   443→  label: string;
+   444→  jpegBase64: string;
+   445→  width: number;
+   446→  height: number;
+   447→};
+   448→
+   449→type BuildPdfArgs = {
+   450→  title: string;
+   451→  companyName: string;
+   452→  bodyLines: string[];
+   453→  logo: { mime: "image/png" | "image/jpeg"; base64: string } | null;
+   454→  signatures: SignatureImage[];
+   455→  photos: SignatureImage[];
+   456→};
+   457→
+   458→/**
+   459→ * Codifica un string Latin-1 a Uint8Array (1 byte por char).
+   460→ * Acepta chars en 0x00-0xFF; cualquier char fuera de ese rango se reemplaza
+   461→ * por 0x3F ('?').
+   462→ */
+   463→function latin1ToBytes(s: string): Uint8Array {
+   464→  const out = new Uint8Array(s.length);
+   465→  for (let i = 0; i < s.length; i++) {
+   466→    const c = s.charCodeAt(i);
+   467→    out[i] = c > 0xff ? 0x3f : c;
+   468→  }
+   469→  return out;
+   470→}
+   471→
+   472→function concatBytes(chunks: Uint8Array[]): Uint8Array {
+   473→  let total = 0;
+   474→  for (const c of chunks) total += c.length;
+   475→  const out = new Uint8Array(total);
+   476→  let off = 0;
+   477→  for (const c of chunks) {
+   478→    out.set(c, off);
+   479→    off += c.length;
+   480→  }
+   481→  return out;
+   482→}
+   483→
+   484→function bytesToBase64(bytes: Uint8Array): string {
+   485→  // Implementación manual compatible con navegador y Node
+   486→  if (typeof btoa === "function") {
+   487→    let s = "";
+   488→    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+   489→    return btoa(s);
+   490→  }
+   491→  // Node fallback
+   492→  return Buffer.from(bytes).toString("base64");
+   493→}
+   494→
+   495→function buildPdf(args: BuildPdfArgs): { base64: string } {
+   496→  // Layout: A4 = 595 x 842 pt
+   497→  const pageWidth = 595;
+   498→  const pageHeight = 842;
+   499→  const marginLeft = 50;
+   500→  const marginRight = 50;
+   501→  const marginBottom = 50;
+   502→  const fontSize = 10;
+   503→  const lineHeight = 14;
+   504→
+   505→  // ----- Sanitizar texto (Latin-1 + reemplazo) -----
+   506→  const sanitize = (s: string) =>
+   507→    s
+   508→      .normalize("NFD")
+   509→      .replace(/[\u0300-\u036f]/g, "")
+   510→      .replace(/[^\x00-\xFF]/g, "?")
+   511→      .replace(/\u00A0/g, " "); // NBSP → espacio normal (más seguro)
+   512→
+   513→  const safeTitle = sanitize(args.title);
+   514→  const safeCompany = sanitize(args.companyName);
+   515→  const safeBody = args.bodyLines.map(sanitize);
+   516→  const safeSignatures = args.signatures.map((s) => ({
+   517→    ...s,
+   518→    label: sanitize(s.label),
+   519→  }));
+   520→  const safePhotos = args.photos.map((s) => ({
+   521→    ...s,
+   522→    label: sanitize(s.label),
+   523→  }));
+   524→
+   525→  // ----- Dimensiones del logo -----
+   526→  const logoMaxSize = 80;
+   527→  let logoW = 0;
+   528→  let logoH = 0;
+   529→  let logoBytes: Uint8Array | null = null;
+   530→  let logoMime: "image/png" | "image/jpeg" | null = null;
+   531→  let logoDims: { w: number; h: number } | null = null;
+   532→
+   533→  if (args.logo) {
+   534→    logoBytes = atobBinary(args.logo.base64);
+   535→    logoMime = args.logo.mime;
+   536→    logoDims = imageDimensions(logoBytes, args.logo.mime);
+   537→    if (logoDims) {
+   538→      const ratio = logoDims.w / logoDims.h;
+   539→      if (ratio >= 1) {
+   540→        logoW = logoMaxSize;
+   541→        logoH = logoMaxSize / ratio;
+   542→      } else {
+   543→        logoH = logoMaxSize;
+   544→        logoW = logoMaxSize * ratio;
+   545→      }
+   546→    } else {
+   547→      logoW = logoMaxSize;
+   548→      logoH = logoMaxSize;
+   549→    }
+   550→  }
+   551→
+   552→  // Solo soportamos JPEG en este generador.
+   553→  // (PNG requeriría descomprimir el IDAT, fuera de scope.)
+   554→  const useLogo = !!(logoBytes && logoMime === "image/jpeg" && logoDims);
+   555→
+   556→  // ----- Encabezado -----
+   557→  const headerTop = pageHeight - 40;
+   558→  const headerBottom = headerTop - Math.max(logoH, 36);
+   559→  const separatorY = headerBottom - 6;
+   560→
+   561→  const headerLines: Array<{
+   562→    text: string;
+   563→    size: number;
+   564→    bold: boolean;
+   565→    x: number;
+   566→    y: number;
+   567→  }> = [];
+   568→
+   569→  const textX = marginLeft + logoW + (logoW > 0 ? 15 : 0);
+   570→
+   571→  if (safeCompany) {
+   572→    headerLines.push({ text: safeCompany, size: 14, bold: true, x: textX, y: headerTop });
+   573→    headerLines.push({ text: safeTitle, size: 11, bold: false, x: textX, y: headerTop - 18 });
+   574→  } else {
+   575→    headerLines.push({ text: safeTitle, size: 14, bold: true, x: textX, y: headerTop });
+   576→  }
+   577→
+   578→  // ----- Paginación del cuerpo -----
+   579→  const linesPerPage = Math.floor(
+   580→    (separatorY - 20 - marginBottom) / lineHeight
+   581→  );
+   582→
+   583→  // ----- Gestión de objetos PDF -----
+   584→  // Usamos un Map<objectNum, Uint8Array> para no depender del orden de inserción.
+   585→  let nextObj = 1;
+   586→  const catalogNum = nextObj++;
+   587→  const pagesNum = nextObj++;
+   588→  const fontRegularNum = nextObj++;
+   589→  const fontBoldNum = nextObj++;
+   590→  let logoObjNum = 0;
+   591→  if (useLogo) {
+   592→    logoObjNum = nextObj++; // 5
+   593→  }
+   594→  // Signature image objects
+   595→  const signatureObjNums: number[] = [];
+   596→  for (let i = 0; i < safeSignatures.length; i++) {
+   597→    signatureObjNums.push(nextObj++);
+   598→  }
+   599→  // Photo image objects
+   600→  const photoObjNums: number[] = [];
+   601→  for (let i = 0; i < safePhotos.length; i++) {
+   602→    photoObjNums.push(nextObj++);
+   603→  }
+   604→
+   605→  // Partir cuerpo en páginas
+   606→  const pageBodies: string[][] = [];
+   607→  for (let i = 0; i < safeBody.length; i += linesPerPage) {
+   608→    pageBodies.push(safeBody.slice(i, i + linesPerPage));
+   609→  }
+   610→  if (pageBodies.length === 0) pageBodies.push([""]);
+   611→
+   612→  // Si hay firmas, agregar una página final para mostrarlas.
+   613→  // Si hay fotos, agregar otra página para mostrarlas.
+   614→  // Mantenemos los índices para identificarlas en el loop de páginas.
+   615→  const hasSignaturePage = safeSignatures.length > 0;
+   616→  const hasPhotosPage = safePhotos.length > 0;
+   617→  let signaturePageIndex = -1;
+   618→  let photosPageIndex = -1;
+   619→  if (hasSignaturePage) {
+   620→    signaturePageIndex = pageBodies.length;
+   621→    pageBodies.push([]); // página vacía que se rellenará con firmas
+   622→  }
+   623→  if (hasPhotosPage) {
+   624→    photosPageIndex = pageBodies.length;
+   625→    pageBodies.push([]); // página vacía que se rellenará con fotos
+   626→  }
+   627→
+   628→  // Asignar números de objeto a cada página y su contenido
+   629→  const pageObjNumbers: number[] = [];
+   630→  const contentObjNumbers: number[] = [];
+   631→  for (let i = 0; i < pageBodies.length; i++) {
+   632→    pageObjNumbers.push(nextObj++);
+   633→    contentObjNumbers.push(nextObj++);
+   634→  }
+   635→
+   636→  // ----- Contenido de cada página (streams) -----
+   637→  const objectBytes = new Map<number, Uint8Array>();
+   638→
+   639→  function addObject(num: number, bytes: Uint8Array) {
+   640→    objectBytes.set(num, bytes);
+   641→  }
+   642→
+   643→  function escapePdfString(s: string): string {
+   644→    return s
+   645→      .replace(/\\/g, "\\\\")
+   646→      .replace(/\(/g, "\\(")
+   647→      .replace(/\)/g, "\\)");
+   648→  }
+   649→
+   650→  for (let p = 0; p < pageBodies.length; p++) {
+   651→    const isFirst = p === 0;
+   652→    const isSignaturePage = p === signaturePageIndex;
+   653→    const isPhotosPage = p === photosPageIndex;
+   654→    const pageBody = pageBodies[p];
+   655→    let stream = "";
+   656→
+   657→    if (isFirst) {
+   658→      // Dibujar logo
+   659→      if (useLogo) {
+   660→        const x = marginLeft;
+   661→        const y = headerTop - logoH;
+   662→        stream += `q\n${logoW} 0 0 ${logoH} ${x} ${y} cm\n/Im1 Do\nQ\n`;
+   663→      }
+   664→      // Dibujar texto del encabezado
+   665→      stream += "BT\n";
+   666→      for (const hl of headerLines) {
+   667→        const font = hl.bold ? "/F2" : "/F1";
+   668→        const escaped = escapePdfString(hl.text);
+   669→        stream += `${font} ${hl.size} Tf\n${hl.x} ${hl.y} Td\n(${escaped}) Tj\n`;
+   670→      }
+   671→      stream += "ET\n";
+   672→      // Línea separadora
+   673→      stream += `0.5 w\n${marginLeft} ${separatorY} m ${pageWidth - marginRight} ${separatorY} l S\n`;
+   674→    }
+   675→
+   676→    if (isSignaturePage) {
+   677→      // Página de firmas: dibujar título + cada firma con su etiqueta
+   678→      const sigTitleY = pageHeight - 60;
+   679→      stream += "BT\n";
+   680→      stream += `/F2 13 Tf\n${marginLeft} ${sigTitleY} Td\n(${escapePdfString("FIRMAS")}) Tj\n`;
+   681→      stream += "ET\n";
+   682→      stream += `0.5 w\n${marginLeft} ${sigTitleY - 8} m ${pageWidth - marginRight} ${sigTitleY - 8} l S\n`;
+   683→
+   684→      // Cada firma ocupa ~110pt de alto
+   685→      const sigBlockHeight = 110;
+   686→      const sigLabelGap = 14;
+   687→      let cursorY = sigTitleY - 30;
+   688→      for (let si = 0; si < safeSignatures.length; si++) {
+   689→        const sig = safeSignatures[si];
+   690→        const objNum = signatureObjNums[si];
+   691→        const availableWidth = pageWidth - marginLeft - marginRight;
+   692→        // Escalar la imagen al ancho disponible o a su ancho natural
+   693→        let drawW = Math.min(sig.width, availableWidth);
+   694→        let drawH = (sig.height / sig.width) * drawW;
+   695→        // Limitar alto a sigBlockHeight - sigLabelGap
+   696→        const maxImgH = sigBlockHeight - sigLabelGap - 10;
+   697→        if (drawH > maxImgH) {
+   698→          drawH = maxImgH;
+   699→          drawW = (sig.width / sig.height) * drawH;
+   700→        }
+   701→        // Etiqueta
+   702→        stream += "BT\n";
+   703→        stream += `/F2 10 Tf\n${marginLeft} ${cursorY} Td\n(${escapePdfString(sig.label)}) Tj\n`;
+   704→        stream += "ET\n";
+   705→        // Imagen
+   706→        const imgY = cursorY - sigLabelGap - drawH;
+   707→        stream += `q\n${drawW} 0 0 ${drawH} ${marginLeft} ${imgY} cm\n/Sig${si + 1} Do\nQ\n`;
+   708→        // Línea bajo la firma
+   709→        const lineY = imgY - 4;
+   710→        stream += `0.3 w\n${marginLeft} ${lineY} m ${marginLeft + Math.max(drawW, 200)} ${lineY} l S\n`;
+   711→        cursorY = lineY - 24;
+   712→      }
+   713→    } else if (isPhotosPage) {
+   714→      // Página de fotos: dibujar título + cada foto con su etiqueta.
+   715→      // Las fotos se muestran más grandes que las firmas.
+   716→      const photoTitleY = pageHeight - 60;
+   717→      stream += "BT\n";
+   718→      stream += `/F2 13 Tf\n${marginLeft} ${photoTitleY} Td\n(${escapePdfString("FOTOS")}) Tj\n`;
+   719→      stream += "ET\n";
+   720→      stream += `0.5 w\n${marginLeft} ${photoTitleY - 8} m ${pageWidth - marginRight} ${photoTitleY - 8} l S\n`;
+   721→
+   722→      // Cada foto ocupa hasta ~280pt de alto (la foto es grande).
+   723→      const photoBlockHeight = 280;
+   724→      const photoLabelGap = 14;
+   725→      let cursorY = photoTitleY - 30;
+   726→      for (let pi = 0; pi < safePhotos.length; pi++) {
+   727→        const photo = safePhotos[pi];
+   728→        const objNum = photoObjNums[pi];
+   729→        const availableWidth = pageWidth - marginLeft - marginRight;
+   730→        // Si no queda espacio suficiente para esta foto, pasar a otra
+   731→        // página (no implementado aquí por simplicidad: asumimos que
+   732→        // caben 2 fotos por página).
+   733→        // Escalar la imagen al ancho disponible o a su ancho natural
+   734→        let drawW = Math.min(photo.width, availableWidth);
+   735→        let drawH = (photo.height / photo.width) * drawW;
+   736→        // Limitar alto a photoBlockHeight - photoLabelGap
+   737→        const maxImgH = photoBlockHeight - photoLabelGap - 10;
+   738→        if (drawH > maxImgH) {
+   739→          drawH = maxImgH;
+   740→          drawW = (photo.width / photo.height) * drawH;
+   741→        }
+   742→        // Si no hay suficiente espacio en Y, romper (no paginamos fotos)
+   743→        if (cursorY - photoLabelGap - drawH < marginBottom) {
+   744→          break;
+   745→        }
+   746→        // Etiqueta
+   747→        stream += "BT\n";
+   748→        stream += `/F2 10 Tf\n${marginLeft} ${cursorY} Td\n(${escapePdfString(photo.label)}) Tj\n`;
+   749→        stream += "ET\n";
+   750→        // Imagen
+   751→        const imgY = cursorY - photoLabelGap - drawH;
+   752→        stream += `q\n${drawW} 0 0 ${drawH} ${marginLeft} ${imgY} cm\n/Photo${pi + 1} Do\nQ\n`;
+   753→        // Marco ligero alrededor de la foto
+   754→        stream += `0.5 w\n${marginLeft} ${imgY} ${drawW} 0 re S\n`;
+   755→        cursorY = imgY - 24;
+   756→      }
+   757→    } else {
+   758→      // Cuerpo normal
+   759→      const bodyStartY = isFirst ? separatorY - 20 : pageHeight - 50;
+   760→      stream += `BT\n/F1 ${fontSize} Tf\n${marginLeft} ${bodyStartY} Td\n${lineHeight} TL\n`;
+   761→      pageBody.forEach((line, li) => {
+   762→        const escaped = escapePdfString(line);
+   763→        if (li === 0) {
+   764→          stream += `(${escaped}) Tj\n`;
+   765→        } else {
+   766→          stream += `T*\n(${escaped}) Tj\n`;
+   767→        }
+   768→      });
+   769→      stream += "ET\n";
+   770→    }
+   771→
+   772→    addObject(contentObjNumbers[p], latin1ToBytes(stream));
+   773→  }
+   774→
+   775→  // ----- Cabecera PDF -----
+   776→  const pdfHeader = latin1ToBytes("%PDF-1.4\n");
+   777→
+   778→  // ----- Catalog -----
+   779→  addObject(
+   780→    catalogNum,
+   781→    latin1ToBytes(
+   782→      `${catalogNum} 0 obj\n<< /Type /Catalog /Pages ${pagesNum} 0 R >>\nendobj\n`
+   783→    )
+   784→  );
+   785→
+   786→  // ----- Pages (referencias a todas las páginas) -----
+   787→  const pageRefs = pageObjNumbers.map((n) => `${n} 0 R`).join(" ");
+   788→  addObject(
+   789→    pagesNum,
+   790→    latin1ToBytes(
+   791→      `${pagesNum} 0 obj\n<< /Type /Pages /Kids [${pageRefs}] /Count ${pageObjNumbers.length} >>\nendobj\n`
+   792→    )
+   793→  );
+   794→
+   795→  // ----- Fonts -----
+   796→  addObject(
+   797→    fontRegularNum,
+   798→    latin1ToBytes(
+   799→      `${fontRegularNum} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`
+   800→    )
+   801→  );
+   802→  addObject(
+   803→    fontBoldNum,
+   804→    latin1ToBytes(
+   805→      `${fontBoldNum} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n`
+   806→    )
+   807→  );
+   808→
+   809→  // ----- Logo XObject -----
+   810→  if (useLogo && logoBytes && logoDims) {
+   811→    const header = `<< /Type /XObject /Subtype /Image /Width ${logoDims.w} /Height ${logoDims.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logoBytes.length} >>\nstream\n`;
+   812→    const footer = "\nendstream\nendobj\n";
+   813→    addObject(
+   814→      logoObjNum,
+   815→      concatBytes([
+   816→        latin1ToBytes(`${logoObjNum} 0 obj\n`),
+   817→        latin1ToBytes(header),
+   818→        logoBytes,
+   819→        latin1ToBytes(footer),
+   820→      ])
+   821→    );
+   822→  }
+   823→
+   824→  // ----- Signature XObjects -----
+   825→  for (let si = 0; si < safeSignatures.length; si++) {
+   826→    const sig = safeSignatures[si];
+   827→    const num = signatureObjNums[si];
+   828→    const sigBytes = atobBinary(sig.jpegBase64);
+   829→    const header = `<< /Type /XObject /Subtype /Image /Width ${sig.width} /Height ${sig.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${sigBytes.length} >>\nstream\n`;
+   830→    const footer = "\nendstream\nendobj\n";
+   831→    addObject(
+   832→      num,
+   833→      concatBytes([
+   834→        latin1ToBytes(`${num} 0 obj\n`),
+   835→        latin1ToBytes(header),
+   836→        sigBytes,
+   837→        latin1ToBytes(footer),
+   838→      ])
+   839→    );
+   840→  }
+   841→
+   842→  // ----- Photo XObjects -----
+   843→  for (let pi = 0; pi < safePhotos.length; pi++) {
+   844→    const photo = safePhotos[pi];
+   845→    const num = photoObjNums[pi];
+   846→    const photoBytes = atobBinary(photo.jpegBase64);
+   847→    const header = `<< /Type /XObject /Subtype /Image /Width ${photo.width} /Height ${photo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${photoBytes.length} >>\nstream\n`;
+   848→    const footer = "\nendstream\nendobj\n";
+   849→    addObject(
+   850→      num,
+   851→      concatBytes([
+   852→        latin1ToBytes(`${num} 0 obj\n`),
+   853→        latin1ToBytes(header),
+   854→        photoBytes,
+   855→        latin1ToBytes(footer),
+   856→      ])
+   857→    );
+   858→  }
+   859→
+   860→  // ----- Page objects -----
+   861→  for (let p = 0; p < pageBodies.length; p++) {
+   862→    const pn = pageObjNumbers[p];
+   863→    const cn = contentObjNumbers[p];
+   864→    const isSignaturePage = p === signaturePageIndex;
+   865→    const isPhotosPage = p === photosPageIndex;
+   866→
+   867→    let xObjectRef = "";
+   868→    if (p === 0 && useLogo) {
+   869→      xObjectRef += `/Im1 ${logoObjNum} 0 R `;
+   870→    }
+   871→    if (isSignaturePage) {
+   872→      for (let si = 0; si < safeSignatures.length; si++) {
+   873→        xObjectRef += `/Sig${si + 1} ${signatureObjNums[si]} 0 R `;
+   874→      }
+   875→    }
+   876→    if (isPhotosPage) {
+   877→      for (let pi = 0; pi < safePhotos.length; pi++) {
+   878→        xObjectRef += `/Photo${pi + 1} ${photoObjNums[pi]} 0 R `;
+   879→      }
+   880→    }
+   881→    const resources = `<< /Font << /F1 ${fontRegularNum} 0 R /F2 ${fontBoldNum} 0 R >> ${xObjectRef ? `/XObject << ${xObjectRef.trim()} >>` : ""} >>`;
+   882→
+   883→    addObject(
+   884→      pn,
+   885→      latin1ToBytes(
+   886→        `${pn} 0 obj\n<< /Type /Page /Parent ${pagesNum} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources ${resources} /Contents ${cn} 0 R >>\nendobj\n`
+   887→      )
+   888→    );
+   889→    const content = objectBytes.get(cn)!;
+   890→    addObject(
+   891→      cn,
+   892→      concatBytes([
+   893→        latin1ToBytes(`${cn} 0 obj\n<< /Length ${content.length} >>\nstream\n`),
+   894→        content,
+   895→        latin1ToBytes("\nendstream\nendobj\n"),
+   896→      ])
+   897→    );
+   898→  }
+   899→
+   900→  // ----- Construir secuencia final de bytes -----
+   901→  // Iteramos los objetos en orden numérico.
+   902→  const objectNumbers = Array.from(objectBytes.keys()).sort((a, b) => a - b);
+   903→  const offsetsByObjNum = new Map<number, number>();
+   904→  let cursor = pdfHeader.length;
+   905→  for (const n of objectNumbers) {
+   906→    offsetsByObjNum.set(n, cursor);
+   907→    cursor += objectBytes.get(n)!.length;
+   908→  }
+   909→
+   910→  // ----- Construir xref -----
+   911→  const maxObj = nextObj; // último número de objeto + 1
+   912→  let xrefStr = `xref\n0 ${maxObj}\n0000000000 65535 f \n`;
+   913→  for (let n = 1; n < maxObj; n++) {
+   914→    const off = offsetsByObjNum.get(n) ?? 0;
+   915→    xrefStr += String(off).padStart(10, "0") + " 00000 n \n";
+   916→  }
+   917→  const xrefOffset = cursor;
+   918→  xrefStr += `trailer\n<< /Size ${maxObj} /Root ${catalogNum} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+   919→
+   920→  // ----- Concatenar todo -----
+   921→  const orderedChunks: Uint8Array[] = [pdfHeader];
+   922→  for (const n of objectNumbers) {
+   923→    orderedChunks.push(objectBytes.get(n)!);
+   924→  }
+   925→  orderedChunks.push(latin1ToBytes(xrefStr));
+   926→
+   927→  const finalBytes = concatBytes(orderedChunks);
+   928→
+   929→  const base64 = bytesToBase64(finalBytes);
+   930→  return { base64 };
+   931→}
+   932→
+   933→// ============================================================
+   934→// Decodificación de dimensiones de imagen
+   935→// ============================================================
+   936→
+   937→function imageDimensions(
+   938→  bytes: Uint8Array,
+   939→  mime: "image/png" | "image/jpeg"
+   940→): { w: number; h: number } | null {
+   941→  if (mime === "image/png") {
+   942→    // PNG signature: 8 bytes, luego IHDR chunk: 4 bytes length, 4 bytes "IHDR", 4 bytes width, 4 bytes height
+   943→    if (bytes.length < 24) return null;
+   944→    if (
+   945→      bytes[0] !== 0x89 ||
+   946→      bytes[1] !== 0x50 ||
+   947→      bytes[2] !== 0x4e ||
+   948→      bytes[3] !== 0x47
+   949→    )
+   950→      return null;
+   951→    const w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+   952→    const h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+   953→    return { w, h };
+   954→  }
+   955→  if (mime === "image/jpeg") {
+   956→    // JPEG: buscar marcadores SOFx (0xFF 0xC0..0xCF, excepto C4, C8, CC)
+   957→    let i = 2; // después del SOI (0xFF 0xD8)
+   958→    while (i < bytes.length) {
+   959→      if (bytes[i] !== 0xff) return null;
+   960→      const marker = bytes[i + 1];
+   961→      i += 2;
+   962→      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+   963→        // SOF: 2 bytes length, 1 byte precision, 2 bytes height, 2 bytes width
+   964→        if (i + 7 > bytes.length) return null;
+   965→        const h = (bytes[i + 3] << 8) | bytes[i + 4];
+   966→        const w = (bytes[i + 5] << 8) | bytes[i + 6];
+   967→        return { w, h };
+   968→      }
+   969→      // Otro marcador: leer length y saltar
+   970→      if (i + 2 > bytes.length) return null;
+   971→      const len = (bytes[i] << 8) | bytes[i + 1];
+   972→      i += len;
+   973→    }
+   974→  }
+   975→  return null;
+   976→}
+   977→

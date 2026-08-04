@@ -489,3 +489,44 @@ Stage Summary:
 - Ya NO se guarda copia del documento original en Drive — solo se sube el PDF final con los datos diligenciados.
 - El fallback al generador genérico anterior (`generateSubmissionPdf`) se mantiene para casos donde no se pueda procesar el documento original (p.ej. imagen escaneada sin OCR).
 - Dependencias nuevas: pdf-lib, jspdf, html2canvas.
+
+---
+Task ID: pdf-template-design-preservation
+Agent: main (Super Z)
+Task: Hacer que el PDF generado después de diligenciar un formulario preserve el diseño y la estructura del documento/plantilla subida (especialmente DOCX), y no guardar copia del documento original.
+
+Work Log:
+- Investigación completa del pipeline actual de generación de PDF (vía subagente Explore):
+  - PDF generation 100% client-side en `src/components/views/forms-view.tsx` `handleSave()`.
+  - `generateFilledPdf` en `src/lib/pdf-overlay.ts` era el punto de entrada.
+  - Para DOCX, el flujo previo era: `templateToPdfBytes` → `docxToPdfBytes` (mammoth → html2canvas → jsPDF) → overlay con pdf-lib.
+  - El problema: `docxToPdfBytes` estaba fallando silenciosamente (retornaba null) → caía al fallback `generateSubmissionPdf` en `pdf-generator.ts` que produce el formato lineal "INFORMACION DILIGENCIADA".
+- Análisis visual de las dos capturas (VLM):
+  - Imagen 1 (actual): texto lineal genérico con "R&S DIGITAL" footer.
+  - Imagen 2 (deseado): formulario estructurado con logo, encabezado de metadata (Código/Versión/Fecha), rejilla tabular con bordes azules, tabla de participantes con encabezado destacado.
+- Implementación:
+  - **NUEVO** `src/lib/docx-fill-pdf.ts`: generador dedicado para plantillas DOCX que:
+    1. Convierte DOCX → HTML con `mammoth.convertToHtml` (preserva tablas, encabezados, párrafos, imágenes).
+    2. Parsea el HTML con `DOMParser` y walk text nodes.
+    3. Inyecta cada valor del formulario junto a la etiqueta correspondiente (búsqueda normalizada: sin acentos, sin mayúsculas, sin puntuación final).
+    4. Para participantes: busca la tabla cuyas columnas coincidan y agrega las filas diligenciadas (con imágenes de firma embebidas si aplica).
+    5. Para firmas/fotos: inserta `<img>` inline con tamaño controlado.
+    6. Aplica CSS tipo formulario profesional: bordes azules `#4a90e2`, encabezado `#dce6f1`, texto `#1a3a5c`, filas alternadas.
+    7. Renderiza a canvas con `html2canvas` (scale=2) y produce PDF multi-página A4 con `jsPDF`.
+  - **MODIFICADO** `src/lib/doc-to-pdf.ts`:
+    - Exporta nueva función helper `getTemplateKind(template)` → "pdf" | "docx" | "other".
+    - `templateToPdfBytes` ahora usa este helper para detectar tipo.
+    - Documentación actualizada indicando que para DOCX se prefiere `generateFilledPdfFromDocx`.
+  - **MODIFICADO** `src/lib/pdf-overlay.ts` `generateFilledPdf`:
+    - Si template es DOCX → delega a `generateFilledPdfFromDocx` (nuevo).
+    - Si template es PDF → mantiene enfoque de overlay con pdf-lib (sin cambios).
+    - Si todo falla → cae al generador genérico `generateSubmissionPdf`.
+- Sin cambios a la base de datos, al schema Prisma, ni al flujo de upload a Drive: **sigue subiendo solo el PDF generado, no el documento original** (este ya estaba correcto).
+- Build verificado: `npm run build` → "✓ Compiled successfully in 19.3s", todas las rutas generadas OK.
+
+Stage Summary:
+- Nuevo archivo: `src/lib/docx-fill-pdf.ts` (~480 líneas) — generador DOCX→HTML→PDF con preservación de diseño e inyección de valores.
+- Archivos modificados: `src/lib/doc-to-pdf.ts`, `src/lib/pdf-overlay.ts`.
+- Comportamiento esperado: al diligenciar un formulario cuya plantilla sea DOCX, el PDF resultante ahora conserva tablas, encabezados, párrafos y estructura del DOCX original, con los valores insertados en sus posiciones y un estilo de formulario profesional (bordes azules, encabezado destacado, filas alternadas).
+- Para plantillas PDF: comportamiento sin cambios (overlay con pdf-lib).
+- El documento original sigue SIN guardarse en Drive — solo se sube el PDF generado.

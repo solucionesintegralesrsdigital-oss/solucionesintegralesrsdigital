@@ -22,18 +22,22 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import type { DocumentTemplate, FormSubmission, TemplateField } from "./types";
-import { templateToPdfBytes, dataUrlToBytes } from "./doc-to-pdf";
+import {
+  templateToPdfBytes,
+  dataUrlToBytes,
+  getTemplateKind,
+} from "./doc-to-pdf";
 
 /**
  * Genera un PDF que preserva el diseño del documento original.
  *
- * 1. Convierte el documento de la plantilla a bytes PDF
- *    (si ya es PDF, lo usa directamente; si es DOCX, lo convierte).
- * 2. Carga el PDF con pdf-lib.
- * 3. Para cada campo del formulario que tenga `position`, dibuja
- *    el valor diligenciado en la posición correspondiente.
- * 4. Para los campos sin `position` (o que no caben en la página),
- *    los agrega al final en una sección "Información adicional".
+ * - Si la plantilla es un PDF: lo clona con pdf-lib y superpone
+ *   los valores en las posiciones detectadas de las etiquetas.
+ * - Si la plantilla es un DOCX: la convierte a HTML con mammoth,
+ *   inyecta los valores en sus posiciones y la renderiza a PDF
+ *   con html2canvas + jsPDF (preservando tablas, encabezados,
+ *   bordes y la estructura original).
+ * - Si no se puede procesar, cae en el generador genérico.
  *
  * Devuelve { content: base64, dataUrl: data URL }.
  */
@@ -41,6 +45,26 @@ export async function generateFilledPdf(
   template: DocumentTemplate,
   submission: FormSubmission
 ): Promise<{ content: string; dataUrl: string }> {
+  const kind = getTemplateKind(template);
+
+  // Para DOCX: usar el nuevo generador que preserva diseño e
+  // inyecta valores directamente en el HTML antes de renderizar.
+  if (kind === "docx") {
+    const { generateFilledPdfFromDocx } = await import("./docx-fill-pdf");
+    const docxResult = await generateFilledPdfFromDocx(template, submission);
+    if (docxResult) {
+      return docxResult;
+    }
+    // Si falla, caer al generador genérico
+    console.warn(
+      "[generateFilledPdf] generateFilledPdfFromDocx devolvió null; usando fallback genérico"
+    );
+    const { generateSubmissionPdf } = await import("./pdf-generator");
+    return generateSubmissionPdf(template, submission);
+  }
+
+  // Para PDF: usar el enfoque de superposición (overlay) sobre
+  // el PDF original clonado.
   // 1. Obtener bytes del PDF base
   const basePdfBytes = await templateToPdfBytes(template);
 
