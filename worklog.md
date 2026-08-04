@@ -444,3 +444,48 @@ Stage Summary:
 - Al hacer clic en "Select" la carpeta se guarda correctamente y el diálogo se cierra automáticamente.
 - También se soportan unidades compartidas (Team Drives / Shared Drives).
 - No requiere cambios en Google Cloud Console — es un fix 100% de código.
+
+---
+Task ID: pdf-preserve-template-design
+Agent: main
+Task: El PDF que se genera después de diligenciar el formulario debe quedar con el mismo diseño y estructura de la plantilla o documento que se suba, y no se debe guardar copia del documento original.
+
+Work Log:
+- Diagnóstico: el `generateSubmissionPdf` actual creaba un PDF genérico desde cero (encabezado + body "Etiqueta: valor" + página de firmas). No preservaba el diseño del documento subido. Además, después de subir el PDF generado, el código subía también el archivo original de la plantilla (líneas 391-409 de forms-view.tsx).
+- Estrategia: clonar el PDF original y superponer los valores diligenciados en las posiciones exactas donde aparecían las etiquetas en el documento. Para DOCX, convertir a PDF primero con jsPDF + html2canvas.
+- Cambios:
+  1. **`src/lib/types.ts`**: extendí `TemplateField` con un campo opcional `position?: { page, x, y, width?, height? }` para guardar la ubicación de cada etiqueta dentro del PDF original.
+  2. **`src/lib/template-parser.ts`**:
+     - Agregué tipos `TextLinePosition` y `PositionMap` para el mapa de posiciones.
+     - `extractTextFromFile` ahora devuelve también `positions: PositionMap`.
+     - `extractPdfText` reescrita para capturar las coordenadas (x, y, width, height, page) de cada línea de texto extraída por pdfjs, convertirlas a coords PDF (origen abajo-izquierda) y guardarlas en el mapa usando la línea de texto como clave.
+     - `parseTemplateFields` ahora pasa el mapa de posiciones a `addField`, que busca la etiqueta (con varias claves candidatas: labelRaw, labelRaw sin ":", "label:", "label") y asigna `position` al field si encuentra una coincidencia.
+  3. **`src/lib/doc-to-pdf.ts`** (nuevo): módulo para convertir cualquier documento a bytes PDF.
+     - `templateToPdfBytes(template)`: si ya es PDF, devuelve los bytes del data URL; si es DOCX, lo convierte a HTML con mammoth, lo renderiza en un div oculto, y usa html2canvas + jsPDF para generar el PDF.
+     - `dataUrlToBytes(dataUrl)`: utilidad para convertir data URL a Uint8Array.
+  4. **`src/lib/pdf-overlay.ts`** (nuevo): generador que preserva el diseño.
+     - `generateFilledPdf(template, submission)`:
+       a. Obtiene los bytes del PDF base con `templateToPdfBytes` (PDF directo o DOCX→PDF).
+       b. Carga el PDF con `pdf-lib`.
+       c. Para cada campo del formulario con `position`, dibuja el valor diligenciado en la posición calculada (justo después de la etiqueta). Soporta texto (con wrapping), firmas (PNG/JPEG embebidas), fotos (JPEG embebidas), y tablas de participantes (mini-tabla dibujada en la página).
+       d. Los campos sin `position` (o agregados manualmente) se agregan al final en una página "Información adicional" con su etiqueta + valor (texto, imagen o tabla).
+       e. Devuelve `{ content: base64, dataUrl }`.
+     - Helpers: `drawFieldValueOnPage`, `drawTextWrapped`, `wrapText`, `embedImage` (con cache de imágenes embebidas), `drawParticipantsTable`, `appendAdditionalInfoPage`, `truncateText`, `formatValueForPdf`, `bytesToBase64`.
+     - Si la conversión a PDF falla (p.ej. DOCX corrupto), hace fallback al `generateSubmissionPdf` genérico anterior.
+  5. **`src/components/views/forms-view.tsx`**:
+     - Import cambiado: `generateFilledPdf` desde `pdf-overlay` (en lugar de `generateSubmissionPdf` desde `pdf-generator`).
+     - Removidos imports no usados: `dataUrlToBase64`, `mimeTypeFromDataUrl`, `convertToJpegDataUrl`.
+     - En `handleSubmit`: ya no se pasa `company`/`logoDataUrl` al generador (la empresa queda diligenciada dentro del PDF como cualquier otro campo, en su posición original).
+     - **Eliminada por completo la subida del documento original** a Drive. Antes subía un segundo archivo (el DOCX/PDF original) además del PDF generado; ahora solo se sube el PDF generado con los datos superpuestos.
+     - Texto del progress: "Subiendo documento original…" eliminado; ahora solo "Generando documento…" → "Conectando con Google…" → "Autenticando…" → "Subiendo formulario…" → "¡Guardado!".
+  6. **Dependencias instaladas**: `pdf-lib` (para clonar y modificar el PDF), `jspdf` + `html2canvas` (para conversión DOCX→PDF).
+- Build OK. 15 páginas, 19 rutas dinámicas. Sin errores TypeScript en archivos modificados.
+
+Stage Summary:
+- El PDF generado ahora PRESERVA el diseño y la estructura del documento subido (PDF o DOCX):
+  - Para PDFs: se clona el PDF original con pdf-lib y se superponen los valores diligenciados en las posiciones exactas donde estaban las etiquetas.
+  - Para DOCX: se convierte a PDF con mammoth + html2canvas + jsPDF, y luego se aplica el mismo enfoque de superposición.
+  - Los campos agregados manualmente (sin posición en el original) van a una página final "Información adicional".
+- Ya NO se guarda copia del documento original en Drive — solo se sube el PDF final con los datos diligenciados.
+- El fallback al generador genérico anterior (`generateSubmissionPdf`) se mantiene para casos donde no se pueda procesar el documento original (p.ej. imagen escaneada sin OCR).
+- Dependencias nuevas: pdf-lib, jspdf, html2canvas.

@@ -52,13 +52,11 @@ import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField } from "@/lib/types";
 import { getIcon } from "@/lib/icons";
 import {
-  dataUrlToBase64,
-  mimeTypeFromDataUrl,
   requestAccessToken,
   uploadFileToDrive,
 } from "@/lib/drive";
-import { buildSubmissionFileName, generateSubmissionPdf } from "@/lib/pdf-generator";
-import { convertToJpegDataUrl } from "@/lib/image-convert";
+import { buildSubmissionFileName } from "@/lib/pdf-generator";
+import { generateFilledPdf } from "@/lib/pdf-overlay";
 import { SignaturePad } from "@/components/signature-pad";
 import { ImageUploader } from "@/components/image-uploader";
 
@@ -324,30 +322,14 @@ function FormFillSheet({
       const selectedCompany = selectedCompanyName
         ? companies.find((c) => c.name === selectedCompanyName) ?? null
         : null;
+      void selectedCompany; // la empresa ya queda diligenciada dentro del PDF
 
-      // Convertir el logo a JPEG (para embeber en el PDF)
-      let logoDataUrlForPdf: string | null =
-        selectedCompany?.logoDataUrl ?? null;
-      if (logoDataUrlForPdf) {
-        const converted = await convertToJpegDataUrl(logoDataUrlForPdf, 400);
-        if (converted) logoDataUrlForPdf = converted;
-      }
+      // Generar PDF que PRESERVA el diseño del documento original:
+      // se clona el PDF original y se superponen los valores en sus posiciones.
+      // No se guarda copia del documento original.
+      const { content: pdfBase64 } = await generateFilledPdf(template, submission);
 
-      // Generar PDF con los datos y el logo de la empresa
-      const { content: pdfBase64 } = await generateSubmissionPdf(
-        template,
-        submission,
-        {
-          company: selectedCompany
-            ? {
-                name: selectedCompany.name,
-                logoDataUrl: logoDataUrlForPdf,
-              }
-            : null,
-        }
-      );
-
-      setProgress(30);
+      setProgress(40);
       setProgressLabel("Conectando con Google…");
 
       // Verificar configuración de Drive
@@ -363,15 +345,15 @@ function FormFillSheet({
       }
 
       // Solicitar token OAuth (interactivo, primera vez pide consentimiento)
-      setProgress(50);
+      setProgress(60);
       setProgressLabel("Autenticando…");
       const accessToken = await requestAccessToken(
         driveConfig.clientId,
         true
       );
 
-      // Subir PDF generado
-      setProgress(70);
+      // Subir únicamente el PDF generado (sin el documento original)
+      setProgress(80);
       setProgressLabel("Subiendo formulario…");
       const fileName = buildSubmissionFileName(template);
       const uploaded = await uploadFileToDrive(
@@ -384,29 +366,6 @@ function FormFillSheet({
         },
         driveConfig.folderId
       );
-
-      setProgress(90);
-      setProgressLabel("Subiendo documento original…");
-
-      // Opcionalmente subir el documento original de la plantilla
-      try {
-        const originalBase64 = dataUrlToBase64(template.fileDataUrl);
-        const originalMime = mimeTypeFromDataUrl(template.fileDataUrl);
-        const originalName = `${template.name}_${new Date().toISOString().slice(0, 10)}_${template.fileName}`;
-        await uploadFileToDrive(
-          accessToken,
-          {
-            name: originalName,
-            mimeType: originalMime,
-            content: originalBase64,
-            isBase64: true,
-          },
-          driveConfig.folderId
-        );
-      } catch {
-        // Si falla la subida del original, no rompemos el flujo principal
-        console.warn("No se pudo subir el archivo original");
-      }
 
       setProgress(100);
       setProgressLabel("¡Guardado!");

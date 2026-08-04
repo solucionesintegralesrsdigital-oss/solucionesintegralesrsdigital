@@ -54,6 +54,23 @@ export type TemplateField = {
    * campo de firma al diligenciar.
    */
   columns?: string[];
+  /**
+   * Posición del campo dentro del documento original (PDF).
+   * Sirve para que el PDF generado preserve el diseño del documento
+   * subido: en lugar de generar un PDF genérico, clonamos el original
+   * y superponemos el valor diligenciado en la posición donde estaba
+   * la etiqueta.
+   *
+   * Coordenadas en puntos PDF (origen abajo-izquierda).
+   * `page` es 1-indexado.
+   */
+  position?: {
+    page: number;
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+  };
 };
 
 /** Plantilla de documento subida por el usuario (vista 3) */

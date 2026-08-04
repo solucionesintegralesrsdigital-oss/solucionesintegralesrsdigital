@@ -1,0 +1,546 @@
+// ============================================================
+// Generador de PDF que preserva el diseño del documento original
+// ------------------------------------------------------------
+// En lugar de crear un PDF genérico con "Etiqueta: valor", este
+// generador TOMA el PDF original de la plantilla, lo clona, y
+// superpone los valores diligenciados en las posiciones donde
+// estaban las etiquetas. Así el resultado conserva exactamente
+// el diseño y la estructura del documento subido.
+//
+// Para DOCX: primero se convierte a PDF (ver doc-to-pdf.ts), y
+// luego se usa el mismo enfoque de superposición.
+//
+// Para campos sin posición (p.ej. agregados manualmente), se
+// agregan al final en una sección "Información adicional".
+// ============================================================
+
+import {
+  PDFDocument,
+  StandardFonts,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
+import type { DocumentTemplate, FormSubmission, TemplateField } from "./types";
+import { templateToPdfBytes, dataUrlToBytes } from "./doc-to-pdf";
+
+/**
+ * Genera un PDF que preserva el diseño del documento original.
+ *
+ * 1. Convierte el documento de la plantilla a bytes PDF
+ *    (si ya es PDF, lo usa directamente; si es DOCX, lo convierte).
+ * 2. Carga el PDF con pdf-lib.
+ * 3. Para cada campo del formulario que tenga `position`, dibuja
+ *    el valor diligenciado en la posición correspondiente.
+ * 4. Para los campos sin `position` (o que no caben en la página),
+ *    los agrega al final en una sección "Información adicional".
+ *
+ * Devuelve { content: base64, dataUrl: data URL }.
+ */
+export async function generateFilledPdf(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): Promise<{ content: string; dataUrl: string }> {
+  // 1. Obtener bytes del PDF base
+  const basePdfBytes = await templateToPdfBytes(template);
+
+  if (!basePdfBytes) {
+    // No se pudo convertir el documento a PDF → usar el generador
+    // genérico como fallback.
+    const { generateSubmissionPdf } = await import("./pdf-generator");
+    const result = await generateSubmissionPdf(template, submission);
+    return result;
+  }
+
+  // 2. Cargar el PDF con pdf-lib
+  const pdfDoc = await PDFDocument.load(basePdfBytes);
+  const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const pages = pdfDoc.getPages();
+
+  // 3. Imágenes embebidas (firmas y fotos)
+  // Las cargamos una vez y las reutilizamos.
+  const imageCache = new Map<string, { ref: any; width: number; height: number }>();
+
+  // 4. Para cada campo, dibujar el valor en su posición
+  const fieldsWithoutPosition: Array<{
+    field: TemplateField;
+    value: string;
+  }> = [];
+
+  for (const field of template.fields) {
+    const value = submission.data[field.id] ?? "";
+    if (!value) continue;
+
+    if (field.position && field.position.page >= 1 && field.position.page <= pages.length) {
+      const page = pages[field.position.page - 1];
+      const pos = field.position;
+      try {
+        await drawFieldValueOnPage(
+          page,
+          field,
+          value,
+          pos,
+          helvetica,
+          helveticaBold,
+          pdfDoc,
+          imageCache
+        );
+      } catch (err) {
+        console.warn("[generateFilledPdf] error dibujando campo:", field.label, err);
+        fieldsWithoutPosition.push({ field, value });
+      }
+    } else {
+      // Campo sin posición → lo agregamos al final
+      fieldsWithoutPosition.push({ field, value });
+    }
+  }
+
+  // 5. Agregar página de "Información adicional" para los campos sin posición
+  // (incluye firmas y fotos que no se pudieron posicionar)
+  if (fieldsWithoutPosition.length > 0) {
+    await appendAdditionalInfoPage(
+      pdfDoc,
+      fieldsWithoutPosition,
+      helvetica,
+      helveticaBold,
+      imageCache
+    );
+  }
+
+  // 6. Guardar el PDF modificado
+  const pdfBytes = await pdfDoc.save();
+  const base64 = bytesToBase64(pdfBytes);
+  return {
+    content: base64,
+    dataUrl: `data:application/pdf;base64,${base64}`,
+  };
+}
+
+// ============================================================
+// Dibujar un valor en una página del PDF
+// ============================================================
+
+async function drawFieldValueOnPage(
+  page: PDFPage,
+  field: TemplateField,
+  value: string,
+  pos: { x: number; y: number; width?: number; height?: number },
+  font: PDFFont,
+  boldFont: PDFFont,
+  pdfDoc: PDFDocument,
+  imageCache: Map<string, { ref: any; width: number; height: number }>
+) {
+  const pageWidth = page.getWidth();
+  const pageHeight = page.getHeight();
+
+  // El PDF original ya tiene la etiqueta dibujada (p.ej. "Nombre:").
+  // Solo necesitamos dibujar el VALOR justo después de la etiqueta.
+  // Calculamos un offset a la derecha de la posición de la etiqueta.
+  const labelOffset = (pos.width ?? 60) + 8;
+  const valueX = pos.x + labelOffset;
+  const valueY = pos.y - 2; // ligero ajuste vertical para alinear con el texto
+
+  // Ancho máximo disponible hasta el margen derecho
+  const maxWidth = pageWidth - valueX - 30;
+
+  switch (field.type) {
+    case "signature": {
+      // Dibujar la firma como imagen
+      await embedImage(
+        pdfDoc,
+        page,
+        value,
+        valueX,
+        valueY - 5,
+        maxWidth,
+        60,
+        imageCache
+      );
+      break;
+    }
+    case "image": {
+      // Dibujar la foto como imagen
+      await embedImage(
+        pdfDoc,
+        page,
+        value,
+        valueX,
+        valueY - 5,
+        maxWidth,
+        100,
+        imageCache
+      );
+      break;
+    }
+    case "participants": {
+      // Para participantes, dibujar una mini-tabla debajo de la posición
+      drawParticipantsTable(
+        page,
+        field,
+        value,
+        pos.x,
+        valueY - 20,
+        maxWidth,
+        font,
+        boldFont
+      );
+      break;
+    }
+    default: {
+      // Texto: dibujar el valor con wrapping
+      const displayValue = formatValueForPdf(value);
+      drawTextWrapped(
+        page,
+        displayValue,
+        valueX,
+        valueY + 8,
+        maxWidth,
+        11,
+        font,
+        rgb(0, 0, 0)
+      );
+      break;
+    }
+  }
+}
+
+// ============================================================
+// Dibujar texto con wrapping
+// ============================================================
+
+function drawTextWrapped(
+  page: PDFPage,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  fontSize: number,
+  font: PDFFont,
+  color: any
+) {
+  const lines = wrapText(text, maxWidth, fontSize, font);
+  page.drawText(lines[0] || "", { x, y, size: fontSize, font, color });
+  for (let i = 1; i < lines.length; i++) {
+    page.drawText(lines[i], { x, y: y - i * (fontSize + 2), size: fontSize, font, color });
+  }
+}
+
+function wrapText(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  font: PDFFont
+): string[] {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const test = current ? current + " " + word : word;
+    const width = font.widthOfTextAtSize(test, fontSize);
+    if (width > maxWidth && current) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [""];
+}
+
+// ============================================================
+// Embeber imágenes (firmas, fotos)
+// ============================================================
+
+async function embedImage(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  dataUrl: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  maxHeight: number,
+  cache: Map<string, { ref: any; width: number; height: number }>
+) {
+  // Sanitizar el data URL: algunos ImageUploader devuelven PNG, otros JPEG
+  if (!dataUrl.startsWith("data:image/")) return;
+
+  let cached = cache.get(dataUrl);
+  if (!cached) {
+    const isPng = dataUrl.startsWith("data:image/png");
+    const isJpeg = dataUrl.startsWith("data:image/jpeg") || dataUrl.startsWith("data:image/jpg");
+    if (!isPng && !isJpeg) return;
+
+    const bytes = dataUrlToBytes(dataUrl);
+    try {
+      let img: any;
+      if (isPng) {
+        img = await pdfDoc.embedPng(bytes);
+      } else {
+        img = await pdfDoc.embedJpg(bytes);
+      }
+      cached = { ref: img, width: img.width, height: img.height };
+      cache.set(dataUrl, cached);
+    } catch (err) {
+      console.warn("[embedImage] error:", err);
+      return;
+    }
+  }
+
+  // Calcular tamaño para que quepa en maxWidth × maxHeight manteniendo aspect ratio
+  const ratio = cached.width / cached.height;
+  let w = cached.width;
+  let h = cached.height;
+  if (w > maxWidth) {
+    w = maxWidth;
+    h = w / ratio;
+  }
+  if (h > maxHeight) {
+    h = maxHeight;
+    w = h * ratio;
+  }
+
+  page.drawImage(cached.ref, {
+    x,
+    y: y - h + 10,
+    width: w,
+    height: h,
+  });
+}
+
+// ============================================================
+// Tabla de participantes
+// ============================================================
+
+function drawParticipantsTable(
+  page: PDFPage,
+  field: TemplateField,
+  value: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  font: PDFFont,
+  boldFont: PDFFont
+) {
+  const rows = parseParticipants(value);
+  const columns = field.columns ?? [];
+  if (rows.length === 0 || columns.length === 0) return;
+
+  const colWidth = Math.min(maxWidth / columns.length, 120);
+  const rowHeight = 20;
+  const headerHeight = 16;
+
+  // Cabecera
+  let cx = x;
+  for (const col of columns) {
+    page.drawRectangle({
+      x: cx,
+      y: y - headerHeight,
+      width: colWidth,
+      height: headerHeight,
+      borderColor: rgb(0.5, 0.5, 0.5),
+      borderWidth: 0.5,
+    });
+    page.drawText(truncateText(col, colWidth - 4, 8, boldFont), {
+      x: cx + 2,
+      y: y - headerHeight + 4,
+      size: 8,
+      font: boldFont,
+      color: rgb(0, 0, 0),
+    });
+    cx += colWidth;
+  }
+
+  // Filas
+  rows.forEach((row, idx) => {
+    const ry = y - headerHeight - (idx + 1) * rowHeight;
+    cx = x;
+    for (const col of columns) {
+      const cellVal = row[col] ?? "";
+      const isSignature = /firma|rúbrica|rubrica|signature/i.test(col);
+
+      page.drawRectangle({
+        x: cx,
+        y: ry,
+        width: colWidth,
+        height: rowHeight,
+        borderColor: rgb(0.7, 0.7, 0.7),
+        borderWidth: 0.3,
+      });
+
+      if (isSignature) {
+        // Para firmas, solo dibujamos una línea como marcador
+        // (la firma real se embebe en la página de anexos)
+        page.drawText("(firma)", {
+          x: cx + 2,
+          y: ry + 6,
+          size: 7,
+          font,
+          color: rgb(0.5, 0.5, 0.5),
+        });
+      } else {
+        page.drawText(truncateText(cellVal, colWidth - 4, 8, font), {
+          x: cx + 2,
+          y: ry + 6,
+          size: 8,
+          font,
+          color: rgb(0, 0, 0),
+        });
+      }
+      cx += colWidth;
+    }
+  });
+}
+
+function parseParticipants(value: string): Record<string, string>[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r) => r && typeof r === "object" && !Array.isArray(r)
+    ) as Record<string, string>[];
+  } catch {
+    return [];
+  }
+}
+
+// ============================================================
+// Página de "Información adicional"
+// ============================================================
+
+async function appendAdditionalInfoPage(
+  pdfDoc: PDFDocument,
+  fields: Array<{ field: TemplateField; value: string }>,
+  font: PDFFont,
+  boldFont: PDFFont,
+  imageCache: Map<string, { ref: any; width: number; height: number }>
+) {
+  const page = pdfDoc.addPage([595, 842]);
+  const pageWidth = page.getWidth();
+  const pageHeight = page.getHeight();
+  const margin = 40;
+  let y = pageHeight - margin;
+
+  // Título
+  page.drawText("Información adicional", {
+    x: margin,
+    y,
+    size: 14,
+    font: boldFont,
+    color: rgb(0, 0, 0),
+  });
+  y -= 24;
+
+  for (const { field, value } of fields) {
+    if (y < margin + 60) {
+      // Nueva página si no cabe
+      const newPage = pdfDoc.addPage([595, 842]);
+      y = newPage.getHeight() - margin;
+    }
+
+    // Etiqueta
+    page.drawText(`${field.label}:`, {
+      x: margin,
+      y,
+      size: 10,
+      font: boldFont,
+      color: rgb(0, 0, 0),
+    });
+    y -= 14;
+
+    // Valor
+    if (field.type === "signature" || field.type === "image") {
+      const imgHeight = field.type === "signature" ? 60 : 100;
+      await embedImage(
+        pdfDoc,
+        page,
+        value,
+        margin,
+        y - imgHeight + 10,
+        pageWidth - 2 * margin,
+        imgHeight,
+        imageCache
+      );
+      y -= imgHeight + 10;
+    } else if (field.type === "participants") {
+      const columns = field.columns ?? [];
+      const rows = parseParticipants(value);
+      for (const row of rows) {
+        const line = columns
+          .map((c) => `${c}: ${row[c] ?? ""}`)
+          .join("  |  ");
+        const lines = wrapText(line, pageWidth - 2 * margin, 9, font);
+        for (const ln of lines) {
+          if (y < margin) break;
+          page.drawText(ln, {
+            x: margin,
+            y,
+            size: 9,
+            font,
+            color: rgb(0, 0, 0),
+          });
+          y -= 12;
+        }
+        y -= 4;
+      }
+    } else {
+      const lines = wrapText(
+        formatValueForPdf(value),
+        pageWidth - 2 * margin,
+        10,
+        font
+      );
+      for (const ln of lines) {
+        if (y < margin) break;
+        page.drawText(ln, {
+          x: margin,
+          y,
+          size: 10,
+          font,
+          color: rgb(0, 0, 0),
+        });
+        y -= 14;
+      }
+    }
+    y -= 8;
+  }
+}
+
+// ============================================================
+// Utilidades
+// ============================================================
+
+function truncateText(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  font: PDFFont
+): string {
+  if (font.widthOfTextAtSize(text, fontSize) <= maxWidth) return text;
+  let truncated = text;
+  while (
+    truncated.length > 1 &&
+    font.widthOfTextAtSize(truncated + "…", fontSize) > maxWidth
+  ) {
+    truncated = truncated.slice(0, -1);
+  }
+  return truncated + "…";
+}
+
+function formatValueForPdf(value: string): string {
+  if (!value) return "";
+  // Reemplazar saltos de línea por espacios para texto simple
+  return value.replace(/\r?\n/g, " · ");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa === "function") {
+    let s = "";
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  }
+  return Buffer.from(bytes).toString("base64");
+}

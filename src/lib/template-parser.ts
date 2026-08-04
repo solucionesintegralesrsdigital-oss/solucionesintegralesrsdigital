@@ -32,6 +32,26 @@ export type ParseResult = {
   warnings: string[];
 };
 
+/**
+ * Información de posición de una línea de texto extraída del PDF.
+ * Coordenadas en puntos PDF (origen abajo-izquierda, eje Y hacia arriba).
+ * `page` es 1-indexado.
+ */
+export type TextLinePosition = {
+  page: number;
+  x: number; // coordenada X del primer char de la línea
+  y: number; // coordenada Y de la línea
+  width: number; // ancho aproximado de la línea
+  height: number; // alto aproximado de la línea
+};
+
+/**
+ * Mapa de etiqueta normalizada → posición en el PDF.
+ * Lo usamos para superponer los valores diligenciados sobre el PDF original.
+ * La clave es la línea de texto (post-normalización) tal como aparecía en el PDF.
+ */
+export type PositionMap = Record<string, TextLinePosition>;
+
 // ------------------------------------------------------------
 // Extracción de texto según el tipo de archivo
 // ------------------------------------------------------------
@@ -40,6 +60,7 @@ async function extractTextFromFile(file: File): Promise<{
   text: string;
   source: ParseResult["source"];
   warnings: string[];
+  positions: PositionMap;
 }> {
   const name = file.name.toLowerCase();
   const type = file.type.toLowerCase();
@@ -48,19 +69,19 @@ async function extractTextFromFile(file: File): Promise<{
   // --- PDF ---
   if (type === "application/pdf" || name.endsWith(".pdf")) {
     try {
-      const text = await extractPdfText(file);
+      const { text, positions } = await extractPdfText(file);
       if (!text.trim()) {
         warnings.push(
           "No se pudo extraer texto del PDF. Puede ser un documento escaneado (imagen). En ese caso los campos deben agregarse manualmente."
         );
       }
-      return { text, source: "pdf", warnings };
+      return { text, source: "pdf", warnings, positions };
     } catch (err) {
       console.error("[parser] PDF error:", err);
       warnings.push(
         "No se pudo procesar el PDF. Puedes agregar los campos manualmente."
       );
-      return { text: "", source: "pdf", warnings };
+      return { text: "", source: "pdf", warnings, positions: {} };
     }
   }
 
@@ -72,13 +93,13 @@ async function extractTextFromFile(file: File): Promise<{
   ) {
     try {
       const text = await extractDocxText(file);
-      return { text, source: "docx", warnings };
+      return { text, source: "docx", warnings, positions: {} };
     } catch (err) {
       console.error("[parser] DOCX error:", err);
       warnings.push(
         "No se pudo procesar el DOCX. Puedes agregar los campos manualmente."
       );
-      return { text: "", source: "docx", warnings };
+      return { text: "", source: "docx", warnings, positions: {} };
     }
   }
 
@@ -90,7 +111,7 @@ async function extractTextFromFile(file: File): Promise<{
     name.endsWith(".csv")
   ) {
     const text = await file.text();
-    return { text, source: "text", warnings };
+    return { text, source: "text", warnings, positions: {} };
   }
 
   // --- Imagen (sin OCR) ---
@@ -98,20 +119,23 @@ async function extractTextFromFile(file: File): Promise<{
     warnings.push(
       "Las imágenes no se pueden analizar automáticamente. Agrega los campos manualmente."
     );
-    return { text: "", source: "unknown", warnings };
+    return { text: "", source: "unknown", warnings, positions: {} };
   }
 
   // --- Otros ---
   warnings.push(
     "Tipo de archivo no soportado para detección automática. Agrega los campos manualmente."
   );
-  return { text: "", source: "unknown", warnings };
+  return { text: "", source: "unknown", warnings, positions: {} };
 }
 
 // ------------------------------------------------------------
 // PDF: usa pdfjs-dist cargado dinámicamente
 // ------------------------------------------------------------
-async function extractPdfText(file: File): Promise<string> {
+async function extractPdfText(file: File): Promise<{
+  text: string;
+  positions: PositionMap;
+}> {
   // En Node/SSR usar el build "legacy" (sin DOMMatrix).
   // En el navegador usar el build principal.
   const isBrowser = typeof window !== "undefined" && typeof window.DOMMatrix !== "undefined";
@@ -148,34 +172,74 @@ async function extractPdfText(file: File): Promise<string> {
   const pdf = await loadingTask.promise;
 
   let fullText = "";
+  const positions: PositionMap = {};
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);
+    const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     let lastY: number | null = null;
     let line = "";
+    let lineX: number | null = null;
+    let lineY: number | null = null;
+    let lineWidth = 0;
+    let lineHeightVal = 0;
     const lines: string[] = [];
+    const flushLine = () => {
+      if (line.trim()) {
+        lines.push(line.trim());
+        // Guardar la posición de la línea (en coords PDF: origen abajo-izquierda)
+        // pdfjs devuelve coords en sistema del viewport (origen arriba-izquierda).
+        // Convertimos a coords PDF restando Y de la altura del viewport.
+        if (lineX !== null && lineY !== null) {
+          const pdfY = viewport.height - lineY;
+          // Clave: la línea normalizada tal cual aparece en el texto
+          const key = line.trim();
+          // Solo guardar la primera ocurrencia (si la etiqueta se repite,
+          // el campo ya se deduplica por label, así que está bien).
+          if (!positions[key]) {
+            positions[key] = {
+              page: i,
+              x: lineX,
+              y: pdfY,
+              width: lineWidth,
+              height: lineHeightVal || 12,
+            };
+          }
+        }
+      }
+      line = "";
+      lineX = null;
+      lineY = null;
+      lineWidth = 0;
+      lineHeightVal = 0;
+    };
     for (const item of content.items as any[]) {
       if (!item.str) continue;
       const y = item.transform?.[5];
+      const x = item.transform?.[4];
+      const h = item.height ?? 12;
+      const w = item.width ?? 0;
       if (lastY === null) {
         lastY = y;
       }
       if (y !== lastY && line.trim()) {
-        lines.push(line.trim());
-        line = "";
+        flushLine();
         lastY = y;
       }
+      if (lineX === null && x !== undefined) lineX = x;
+      if (lineY === null && y !== undefined) lineY = y;
       line += item.str;
+      lineWidth += w;
+      lineHeightVal = Math.max(lineHeightVal, h);
       if (item.hasEOL) {
-        if (line.trim()) lines.push(line.trim());
-        line = "";
+        flushLine();
         lastY = null;
       }
     }
-    if (line.trim()) lines.push(line.trim());
+    flushLine();
     fullText += lines.join("\n") + "\n";
   }
-  return fullText;
+  return { text: fullText, positions };
 }
 
 // ------------------------------------------------------------
@@ -940,7 +1004,7 @@ function tryParseLabelGrid(
 // ------------------------------------------------------------
 
 export async function parseTemplateFields(file: File): Promise<ParseResult> {
-  const { text, source, warnings } = await extractTextFromFile(file);
+  const { text, source, warnings, positions } = await extractTextFromFile(file);
   const normalized = normalizeText(text);
 
   if (!normalized.trim()) {
@@ -971,6 +1035,26 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     if (/^\d+$/.test(label)) return false;
     const key = dedupeKey(label);
     if (seenLabels.has(key)) return false;
+
+    // Buscar la posición de la etiqueta en el PDF original.
+    // Probamos varias claves porque el "labelRaw" puede no coincidir
+    // exactamente con la línea del PDF (p.ej. "Nombre:" vs "Nombre").
+    let position: TemplateField["position"] | undefined;
+    if (positions && Object.keys(positions).length > 0) {
+      const candidates = [
+        labelRaw.trim(),
+        labelRaw.trim().replace(/[:]+$/, "").trim(),
+        label + ":",
+        label,
+      ];
+      for (const c of candidates) {
+        if (c && positions[c]) {
+          position = positions[c];
+          break;
+        }
+      }
+    }
+
     fields.push({
       id: crypto.randomUUID(),
       label,
@@ -978,6 +1062,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: inferRequired(labelRaw),
       options,
       columns,
+      position,
     });
     seenLabels.add(key);
     return true;
