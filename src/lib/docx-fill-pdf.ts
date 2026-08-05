@@ -37,45 +37,127 @@ export async function generateFilledPdfFromDocx(
   template: DocumentTemplate,
   submission: FormSubmission
 ): Promise<{ content: string; dataUrl: string } | null> {
+  const LOG_PREFIX = "[docx-fill-pdf]";
+  console.log(LOG_PREFIX, "=== INICIO generateFilledPdfFromDocx ===");
+  console.log(LOG_PREFIX, "Template:", {
+    id: template.id,
+    name: template.name,
+    fileName: template.fileName,
+    mimeType: template.mimeType,
+    fileSize: template.fileSize,
+    fileDataUrlLength: template.fileDataUrl?.length ?? 0,
+    fieldsCount: template.fields?.length ?? 0,
+  });
+  console.log(LOG_PREFIX, "Submission:", {
+    id: submission.id,
+    dataKeys: Object.keys(submission.data ?? {}),
+    dataValues: Object.entries(submission.data ?? {}).map(([k, v]) => ({
+      key: k,
+      valuePreview: typeof v === "string" ? v.slice(0, 80) : typeof v,
+      valueLength: typeof v === "string" ? v.length : 0,
+    })),
+  });
+
   try {
     // 1. DOCX → HTML con mammoth
+    console.log(LOG_PREFIX, "Paso 1: importando mammoth...");
     const mammoth: any = await import("mammoth");
+    console.log(LOG_PREFIX, "  mammoth importado, tipo:", typeof mammoth);
+    console.log(LOG_PREFIX, "  mammoth.convertToHtml existe?", typeof mammoth.convertToHtml);
+
+    console.log(LOG_PREFIX, "Paso 1b: convirtiendo dataUrl → arrayBuffer...");
     const arrayBuffer = dataUrlToArrayBuffer(template.fileDataUrl);
+    console.log(LOG_PREFIX, "  arrayBuffer listo, bytes:", arrayBuffer.byteLength);
+
+    console.log(LOG_PREFIX, "Paso 1c: mammoth.convertToHtml...");
     let result;
     try {
       result = await mammoth.convertToHtml({ arrayBuffer });
-    } catch {
+      console.log(LOG_PREFIX, "  mammoth OK (arrayBuffer)");
+    } catch (e1) {
+      console.warn(LOG_PREFIX, "  mammoth con arrayBuffer falló:", e1);
+      console.log(LOG_PREFIX, "  reintentando con buffer...");
       result = await mammoth.convertToHtml({ buffer: arrayBuffer });
+      console.log(LOG_PREFIX, "  mammoth OK (buffer)");
     }
+
     const html = result?.value || "";
-    if (!html.trim()) return null;
+    console.log(
+      LOG_PREFIX,
+      "  HTML extraído, longitud:",
+      html.length,
+      "primeros 300 chars:",
+      html.slice(0, 300)
+    );
+    console.log(LOG_PREFIX, "  mammoth messages:", result?.messages);
+
+    if (!html.trim()) {
+      console.warn(LOG_PREFIX, "  HTML vacío, return null");
+      return null;
+    }
 
     // 2. Parsear el HTML a un documento DOM para manipularlo
+    console.log(LOG_PREFIX, "Paso 2: parseando HTML con DOMParser...");
     const parser = new DOMParser();
     const doc = parser.parseFromString(
       `<div id="rs-root">${html}</div>`,
       "text/html"
     );
     const root = doc.getElementById("rs-root");
-    if (!root) return null;
+    if (!root) {
+      console.warn(LOG_PREFIX, "  root no encontrado, return null");
+      return null;
+    }
+    console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
 
     // 3. Reestructurar tablas: mover todas las filas excepto la
     // primera a <tbody> (mammoth pone todo en <thead> cuando la
     // primera fila del DOCX tiene estilo "fila de encabezado").
+    console.log(LOG_PREFIX, "Paso 3: normalizando tablas...");
     normalizeTables(root);
+    const tablesAfter = root.querySelectorAll("table");
+    console.log(
+      LOG_PREFIX,
+      "  tablas:",
+      tablesAfter.length,
+      "filas en tabla[0]:",
+      tablesAfter[0]?.querySelectorAll("tr").length
+    );
 
     // 4. Construir un mapa de celdas por fila con posiciones
     // acumuladas de colspan, para poder ubicar celdas destino.
+    console.log(LOG_PREFIX, "Paso 4: construyendo table model...");
     const tableModel = buildTableModel(root);
+    console.log(LOG_PREFIX, "  table model construido");
 
     // 5. Inyectar los valores de cada campo
+    console.log(LOG_PREFIX, "Paso 5: inyectando valores en campos...");
+    let injectedCount = 0;
     for (const field of template.fields) {
       const value = submission.data[field.id] ?? "";
-      if (!value) continue;
-      injectFieldValue(root, tableModel, field, value);
+      if (!value) {
+        console.log(
+          LOG_PREFIX,
+          `  campo "${field.label}" (id=${field.id}, type=${field.type}): sin valor, saltar`
+        );
+        continue;
+      }
+      console.log(
+        LOG_PREFIX,
+        `  campo "${field.label}" (id=${field.id}, type=${field.type}): valor=`,
+        typeof value === "string" ? value.slice(0, 80) : value
+      );
+      try {
+        injectFieldValue(root, tableModel, field, value);
+        injectedCount++;
+      } catch (err) {
+        console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
+      }
     }
+    console.log(LOG_PREFIX, `  valores inyectados: ${injectedCount}/${template.fields.length}`);
 
     // 6. Crear contenedor temporal oculto con CSS tipo formulario
+    console.log(LOG_PREFIX, "Paso 6: creando contenedor temporal...");
     const container = document.createElement("div");
     container.id = "rs-pdf-container";
     container.style.position = "fixed";
@@ -94,15 +176,18 @@ export async function generateFilledPdfFromDocx(
       ${root.innerHTML}
     `;
     document.body.appendChild(container);
+    console.log(LOG_PREFIX, "  contenedor agregado al DOM");
 
     try {
       // 7. Renderizar el contenedor a canvas con html2canvas
+      console.log(LOG_PREFIX, "Paso 7: importando html2canvas...");
       await import("html2canvas");
       const html2canvasFn = (window as any).html2canvas;
       if (typeof html2canvasFn !== "function") {
-        console.error("[docx-fill-pdf] html2canvas no disponible");
+        console.error(LOG_PREFIX, "  html2canvas no es función después del import");
         return null;
       }
+      console.log(LOG_PREFIX, "  html2canvas OK, renderizando container...");
 
       const canvas = await html2canvasFn(container, {
         scale: 2,
@@ -111,9 +196,18 @@ export async function generateFilledPdfFromDocx(
         logging: false,
         windowWidth: 794,
       });
+      console.log(
+        LOG_PREFIX,
+        "  canvas listo, dimensiones:",
+        canvas.width,
+        "x",
+        canvas.height
+      );
 
       // 8. Convertir canvas → PDF multi-página con jsPDF
+      console.log(LOG_PREFIX, "Paso 8: importando jsPDF...");
       const { jsPDF } = await import("jspdf");
+      console.log(LOG_PREFIX, "  jsPDF OK, creando PDF...");
       const pdf = new jsPDF({
         unit: "pt",
         format: "a4",
@@ -121,26 +215,35 @@ export async function generateFilledPdfFromDocx(
       });
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
+      console.log(LOG_PREFIX, "  page size:", pageWidth, "x", pageHeight);
 
       const imgWidth = pageWidth;
       const imgHeight = (canvas.height * imgWidth) / canvas.width;
+      console.log(LOG_PREFIX, "  img dimensions:", imgWidth, "x", imgHeight);
 
       let heightLeft = imgHeight;
       let position = 0;
       const imgData = canvas.toDataURL("image/jpeg", 0.92);
+      console.log(LOG_PREFIX, "  imgData length:", imgData.length);
 
       pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
       heightLeft -= pageHeight;
+      console.log(LOG_PREFIX, "  página 1 agregada");
 
+      let pageNum = 1;
       while (heightLeft > 0) {
         position = heightLeft - imgHeight;
         pdf.addPage();
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
         heightLeft -= pageHeight;
+        pageNum++;
       }
+      console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
 
       const pdfBytes = pdf.output("arraybuffer");
       const base64 = arrayBufferToBase64(pdfBytes);
+      console.log(LOG_PREFIX, "  PDF generado, base64 length:", base64.length);
+      console.log(LOG_PREFIX, "=== FIN generateFilledPdfFromDocx (OK) ===");
       return {
         content: base64,
         dataUrl: `data:application/pdf;base64,${base64}`,
@@ -151,7 +254,14 @@ export async function generateFilledPdfFromDocx(
       }
     }
   } catch (err) {
-    console.error("[generateFilledPdfFromDocx] error:", err);
+    console.error(LOG_PREFIX, "=== ERROR en generateFilledPdfFromDocx ===");
+    console.error(LOG_PREFIX, "Error:", err);
+    if (err instanceof Error) {
+      console.error(LOG_PREFIX, "  message:", err.message);
+      console.error(LOG_PREFIX, "  stack:", err.stack);
+    } else {
+      console.error(LOG_PREFIX, "  (no es instancia de Error):", JSON.stringify(err, null, 2));
+    }
     return null;
   }
 }

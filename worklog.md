@@ -611,3 +611,30 @@ Stage Summary:
 - Causa raíz identificada: faltaban los scopes `userinfo.email`, `userinfo.profile` y `openid` en `SCOPES`, lo que hacía que `getUserEmail` devolviera `null` silenciosamente y el código guardaba `userEmail: null` en el backend mostrando un toast de éxito falso.
 - Archivos modificados: `src/lib/drive.ts` (SCOPES + getUserEmail), `src/components/views/settings-view.tsx` (handleConnect).
 - Para que el fix tenga efecto en sesiones existentes, el usuario debe hacer clic en "Conectar cuenta" (o "Reconectar") nuevamente: al pedir el token con `prompt: "consent"`, Google mostrará el diálogo de consentimiento con los nuevos scopes y esta vez sí se podrá obtener el email.
+
+---
+Task ID: pdf-template-design-preservation-v3-logging
+Agent: main (Super Z)
+Task: El usuario sigue viendo el PDF generado como texto lineal "INFORMACION DILIGENCIADA" en lugar del formato tabular esperado. Necesito diagnosticar dónde falla la generación DOCX→PDF en el navegador.
+
+Work Log:
+- Hipótesis: `generateFilledPdfFromDocx` está fallando silenciosamente en runtime (en el navegador) y cayendo al fallback `generateSubmissionPdf` que produce el texto lineal. El test con jsdom confirmó que la lógica funciona, pero el render real con html2canvas + jsPDF no se probó en browser.
+- Posibles causas del fallo en runtime:
+  1. Browser cache con bundle antiguo (sin el fix v2).
+  2. Servidor de producción no reiniciado después del build.
+  3. `mammoth` falla al parsear el DOCX en browser (vs Node).
+  4. `html2canvas` o `jsPDF` no se cargan correctamente.
+  5. Algún error DOM/CSS que solo se manifiesta en browser real.
+- Acción tomada: añadí logging extensivo en `src/lib/docx-fill-pdf.ts` y `src/lib/pdf-overlay.ts`:
+  - Log al inicio de `generateFilledPdfFromDocx` con todos los metadatos del template y submission.
+  - Log en cada paso del pipeline (mammoth, DOMParser, normalizeTables, buildTableModel, injectFieldValue, html2canvas, jsPDF).
+  - Log del recuento de celdas inyectadas vs totales.
+  - Log de las dimensiones del canvas y del PDF resultante.
+  - Catch block con logging del error completo (message + stack).
+  - Log en `generateFilledPdf` indicando qué rama se toma (DOCX vs PDF) y por qué.
+- Build verificado: ✓ Compiled successfully.
+
+Stage Summary:
+- Archivos modificados: `src/lib/docx-fill-pdf.ts` (logging en cada paso), `src/lib/pdf-overlay.ts` (log en dispatch).
+- Próximo paso: el usuario debe hard-refresh + abrir DevTools + diligenciar formulario + reportar el output de la consola.
+- Con los logs podremos ver exactamente en qué paso falla y arreglarlo.

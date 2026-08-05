@@ -46,22 +46,27 @@ export async function generateFilledPdf(
   submission: FormSubmission
 ): Promise<{ content: string; dataUrl: string }> {
   const kind = getTemplateKind(template);
+  console.log("[generateFilledPdf] template kind:", kind, "fileName:", template.fileName, "mimeType:", template.mimeType);
 
   // Para DOCX: usar el nuevo generador que preserva diseño e
   // inyecta valores directamente en el HTML antes de renderizar.
   if (kind === "docx") {
+    console.log("[generateFilledPdf] usando rama DOCX → generateFilledPdfFromDocx");
     const { generateFilledPdfFromDocx } = await import("./docx-fill-pdf");
     const docxResult = await generateFilledPdfFromDocx(template, submission);
     if (docxResult) {
+      console.log("[generateFilledPdf] generateFilledPdfFromDocx OK, base64 length:", docxResult.content.length);
       return docxResult;
     }
     // Si falla, caer al generador genérico
     console.warn(
-      "[generateFilledPdf] generateFilledPdfFromDocx devolvió null; usando fallback genérico"
+      "[generateFilledPdf] generateFilledPdfFromDocx devolvió null; usando fallback genérico (texto lineal)"
     );
     const { generateSubmissionPdf } = await import("./pdf-generator");
     return generateSubmissionPdf(template, submission);
   }
+
+  console.log("[generateFilledPdf] usando rama PDF → overlay con pdf-lib");
 
   // Para PDF: usar el enfoque de superposición (overlay) sobre
   // el PDF original clonado.
