@@ -82,6 +82,9 @@ export function SettingsView() {
     setAuthenticating(true);
     try {
       const token = await requestAccessToken(clientId.trim(), true);
+      // getUserEmail ahora lanza Error si no puede obtener el email
+      // (antes devolvía null silenciosamente y guardaba userEmail:null,
+      //  lo que hacía que el aviso "Aún no has conectado" persistiera).
       const email = await getUserEmail(token);
       const ok = await setDriveConfig({ userEmail: email });
       if (!ok) {
@@ -89,7 +92,7 @@ export function SettingsView() {
         return;
       }
       toast.success("Cuenta de Google conectada", {
-        description: email ?? undefined,
+        description: email,
       });
     } catch (e: any) {
       console.error(e);

@@ -29,6 +29,9 @@ const GAPI_SRC = "https://apis.google.com/js/api.js";
 const SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/drive.metadata",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "openid",
 ].join(" ");
 
 /** Carga un script una sola vez */
@@ -114,19 +117,54 @@ export async function requestAccessToken(
   });
 }
 
-/** Obtiene info del usuario autenticado */
-export async function getUserEmail(accessToken: string): Promise<string | null> {
+/**
+ * Obtiene el email del usuario autenticado.
+ *
+ * Intenta primero el endpoint userinfo v3 (estándar OIDC).
+ * Si no devuelve email, prueba con el endpoint v2
+ * (oauth2/v2/userinfo) que a veces responde cuando el v3 no.
+ *
+ * Lanza Error si NO se puede obtener el email, en lugar de
+ * devolver null silenciosamente. Así el caller puede informar
+ * al usuario que la conexión falló.
+ */
+export async function getUserEmail(accessToken: string): Promise<string> {
+  // Intento 1: oauth2/v3/userinfo
   try {
     const res = await fetch(
       "https://www.googleapis.com/oauth2/v3/userinfo",
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.email || null;
-  } catch {
-    return null;
+    if (res.ok) {
+      const data = await res.json();
+      if (data.email && typeof data.email === "string") {
+        return data.email as string;
+      }
+    }
+  } catch (err) {
+    console.warn("[getUserEmail] v3 userinfo error:", err);
   }
+
+  // Intento 2: oauth2/v2/userinfo
+  try {
+    const res = await fetch(
+      "https://www.googleapis.com/oauth2/v2/userinfo",
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data.email && typeof data.email === "string") {
+        return data.email as string;
+      }
+    }
+  } catch (err) {
+    console.warn("[getUserEmail] v2 userinfo error:", err);
+  }
+
+  // Si llegamos aquí, no se pudo obtener el email
+  throw new Error(
+    "No se pudo obtener el email de la cuenta de Google. Verifica que el OAuth Client ID tenga los scopes de userinfo habilitados en Google Cloud Console."
+  );
 }
 
 /** Sube un archivo a Drive (multipart) */

@@ -580,3 +580,34 @@ Stage Summary:
 - La lógica está verificada con un test runtime que pasa todos los casos para el DOCX real del usuario.
 - El PDF generado ahora debe preservar la estructura tabular del DOCX original: encabezados azules, opciones de "TIPO DE ACTIVIDAD" marcadas con ✓, valores inyectados en las celdas correctas (no como texto lineal), y filas de participantes adicionales al final de la tabla existente.
 - No se guarda copia del documento original (sin cambios en ese aspecto).
+
+---
+Task ID: settings-drive-account-already-connected-warning
+Agent: main (Super Z)
+Task: El usuario reporta que en la página de Ajustes sigue apareciendo el aviso "⚠️ Aún no has conectado tu cuenta. Necesario para subir archivos a Drive." aunque ya vinculó su cuenta de Google.
+
+Work Log:
+- Análisis visual de la captura: aviso amarillo persistente con ⚠️ aunque el usuario indica que ya conectó la cuenta.
+- Revisión del código en `src/components/views/settings-view.tsx`:
+  - La línea 248 verifica `driveConfig.userEmail ?` para mostrar "Conectado" (verde) vs "Aún no has conectado" (amarillo).
+  - `handleConnect` (líneas 77-102) llamaba a `getUserEmail(token)` que podía devolver `null` silenciosamente, y luego `setDriveConfig({ userEmail: null })` guardaba `null` en el backend.
+  - Como `null !== undefined`, el `update` del backend hacia `userEmail: null` (no se omitía), pero la UI mostraba el toast de éxito ("Cuenta de Google conectada") porque `ok === true`.
+  - Resultado: el usuario veía el toast verde de éxito pero el aviso amarillo persistía → exactamente el síntoma reportado.
+- Revisión de `src/lib/drive.ts`:
+  - `SCOPES` solo incluía `drive.file` y `drive.metadata`. **NO incluía `userinfo.email` ni `openid`**.
+  - Sin el scope `userinfo.email`, el endpoint `oauth2/v3/userinfo` puede no devolver el campo `email` aunque el token sea válido → por eso `getUserEmail` devolvía `null`.
+  - `getUserEmail` devolvía `null` silenciosamente en cualquier fallo (red, scope faltante, JSON sin email).
+- Fixes aplicados:
+  1. **`src/lib/drive.ts`**: agregados a `SCOPES` los scopes `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile` y `openid`. Esto garantiza que el endpoint `userinfo` devuelva el email.
+  2. **`src/lib/drive.ts`**: `getUserEmail` reescrito para:
+     - Intentar primero `oauth2/v3/userinfo` (estándar OIDC).
+     - Si no devuelve email, intentar `oauth2/v2/userinfo` como fallback.
+     - Si ninguno funciona, **lanzar Error** con mensaje descriptivo (en lugar de devolver `null` silenciosamente).
+     - Tipo de retorno cambiado de `Promise<string | null>` a `Promise<string>`.
+  3. **`src/components/views/settings-view.tsx`**: `handleConnect` ya no acepta `null` y propagá el error de `getUserEmail` al catch para mostrar toast de error en lugar de éxito falso.
+- Verificación: `npm run build` → "✓ Compiled successfully" con todas las rutas generadas OK.
+
+Stage Summary:
+- Causa raíz identificada: faltaban los scopes `userinfo.email`, `userinfo.profile` y `openid` en `SCOPES`, lo que hacía que `getUserEmail` devolviera `null` silenciosamente y el código guardaba `userEmail: null` en el backend mostrando un toast de éxito falso.
+- Archivos modificados: `src/lib/drive.ts` (SCOPES + getUserEmail), `src/components/views/settings-view.tsx` (handleConnect).
+- Para que el fix tenga efecto en sesiones existentes, el usuario debe hacer clic en "Conectar cuenta" (o "Reconectar") nuevamente: al pedir el token con `prompt: "consent"`, Google mostrará el diálogo de consentimiento con los nuevos scopes y esta vez sí se podrá obtener el email.
