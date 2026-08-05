@@ -181,10 +181,18 @@ export async function generateFilledPdfFromDocx(
     try {
       // 7. Renderizar el contenedor a canvas con html2canvas
       console.log(LOG_PREFIX, "Paso 7: importando html2canvas...");
-      await import("html2canvas");
-      const html2canvasFn = (window as any).html2canvas;
+      // html2canvas v1.4.1 es un ESM con `export default` — NO se adjunta
+      // a `window` al importarlo dinámicamente. Hay que leer el módulo.
+      const html2canvasModule: any = await import("html2canvas");
+      const html2canvasFn =
+        html2canvasModule?.default ?? html2canvasModule?.html2canvas ?? html2canvasModule;
       if (typeof html2canvasFn !== "function") {
-        console.error(LOG_PREFIX, "  html2canvas no es función después del import");
+        console.error(
+          LOG_PREFIX,
+          "  html2canvas no es función después del import (module keys:",
+          Object.keys(html2canvasModule ?? {}),
+          ")"
+        );
         return null;
       }
       console.log(LOG_PREFIX, "  html2canvas OK, renderizando container...");

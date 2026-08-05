@@ -638,3 +638,24 @@ Stage Summary:
 - Archivos modificados: `src/lib/docx-fill-pdf.ts` (logging en cada paso), `src/lib/pdf-overlay.ts` (log en dispatch).
 - Próximo paso: el usuario debe hard-refresh + abrir DevTools + diligenciar formulario + reportar el output de la consola.
 - Con los logs podremos ver exactamente en qué paso falla y arreglarlo.
+
+---
+Task ID: bugfix-html2canvas
+Agent: main
+Task: Corregir error "html2canvas no es función después del import" reportado por consola del navegador al generar PDF desde DOCX.
+
+Work Log:
+- Analicé el pantallazo /home/z/my-project/upload/pasted_image_1785952658418.png con el skill VLM.
+- Error crítico en consola: `[docx-fill-pdf] html2canvas no es función después del import` (ab5136f538a880d5.js:85:218). Como consecuencia, caía al fallback de texto lineal.
+- Busqué usos de html2canvas en el proyecto: src/lib/docx-fill-pdf.ts, src/lib/doc-to-pdf.ts, src/lib/pdf-overlay.ts (este último solo lo menciona en comentarios).
+- Identifiqué el bug en docx-fill-pdf.ts (línea ~183) y en doc-to-pdf.ts (línea ~107/134): el código hacía `await import("html2canvas"); const fn = (window as any).html2canvas;`. Eso NO funciona: html2canvas v1.4.1 es un ESM con `export default`, no se adjunta a `window` al importarlo dinámicamente.
+- Corregí ambos archivos para leer el módulo: `const mod = await import("html2canvas"); const fn = mod.default ?? mod.html2canvas ?? mod;`.
+- En docx-fill-pdf.ts añadí además logging de `Object.keys(mod)` por si el default no estuviera, para diagnóstico futuro.
+- Verifiqué con `npx tsc --noEmit --skipLibCheck` que no se introdujeron nuevos errores TS en los archivos corregidos (los errores preexistentes en auth.ts y examples/ no están relacionados).
+- Reinicié el dev server (`npm run dev`): levantó limpiamente, "Ready in 1156ms".
+
+Stage Summary:
+- Root cause: import dinámico de `html2canvas` leído de `window` en lugar del `default` export del módulo ESM.
+- Fix aplicado en: src/lib/docx-fill-pdf.ts y src/lib/doc-to-pdf.ts.
+- Dev server reiniciado y listo para probar la generación del PDF en el navegador.
+- Próximo paso sugerido: volver a diligenciar el formulario y descargar el PDF; en consola deberíamos ver `html2canvas OK, renderizando container...` en lugar del error.

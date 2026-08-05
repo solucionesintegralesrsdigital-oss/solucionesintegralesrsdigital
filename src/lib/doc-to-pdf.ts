@@ -104,7 +104,10 @@ async function docxToPdfBytes(fileDataUrl: string): Promise<Uint8Array | null> {
 
     // 2. Convertir el HTML a PDF usando jsPDF + html2canvas
     const { jsPDF } = await import("jspdf");
-    await import("html2canvas");
+    // html2canvas v1.4.1 es un ESM con `export default` — NO se adjunta a `window`.
+    const html2canvasModule: any = await import("html2canvas");
+    const html2canvasFn =
+      html2canvasModule?.default ?? html2canvasModule?.html2canvas ?? html2canvasModule;
 
     // 3. Crear un contenedor temporal oculto
     const container = document.createElement("div");
@@ -130,8 +133,7 @@ async function docxToPdfBytes(fileDataUrl: string): Promise<Uint8Array | null> {
     document.body.appendChild(container);
 
     try {
-      // @ts-ignore - html2canvas se carga dinámicamente
-      const canvas = await (window as any).html2canvas(container, {
+      const canvas = await html2canvasFn(container, {
         scale: 2,
         useCORS: true,
         backgroundColor: "#ffffff",
