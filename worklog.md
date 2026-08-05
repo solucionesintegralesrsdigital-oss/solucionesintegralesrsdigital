@@ -659,3 +659,36 @@ Stage Summary:
 - Fix aplicado en: src/lib/docx-fill-pdf.ts y src/lib/doc-to-pdf.ts.
 - Dev server reiniciado y listo para probar la generación del PDF en el navegador.
 - Próximo paso sugerido: volver a diligenciar el formulario y descargar el PDF; en consola deberíamos ver `html2canvas OK, renderizando container...` en lugar del error.
+
+---
+Task ID: feature-photos-in-soportes
+Agent: main
+Task: El usuario reporta que las fotos subidas en el formulario deben quedar embebidas en la sección "SOPORTES" del PDF generado (filas "FOTO 1", "FOTO 2", "FOTO 3", "FOTO 4").
+
+Work Log:
+- Análisis de la captura /home/z/my-project/upload/pasted_image_1785972049018.png con VLM: muestra sección "SOPORTES" del DOCX con 4 filas etiquetadas "FOTO 1", "FOTO2" (typo sin espacio), "FOTO 3", "FOTO 4" y celdas vacías al lado para insertar las imágenes.
+- Revisión de `src/lib/docx-fill-pdf.ts`: el flujo actual intentaba inyectar imágenes vía `findCellsMatchingLabel` + `findTargetCellForLabel`, pero fallaba por:
+  1. Typo "FOTO2" no matcheaba con label "Foto 2" (estrategias existentes no contemplaban variaciones de espacios en labels tipo "FOTO N").
+  2. Si el campo del formulario tenía un label distinto (ej. "Foto del lugar", "Evidencia 1"), no había matching y la imagen no se insertaba.
+  3. Tamaño de imagen `260x110px` era muy pequeño para fotos de evidencia.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+  1. **Nueva función `normalizePhotoLabel(s)`**: normaliza "FOTO 1", "FOTO1", "foto 2" → "foto1", "foto2" (sin espacio). Maneja el typo "FOTO2".
+  2. **Nueva función `findSoportesTable(root)`**: encuentra la tabla que contiene la celda "SOPORTES"; si no, la tabla con más celdas tipo "FOTO N".
+  3. **Nueva función `findSoportesSlots(...)`**: encuentra todas las celdas "FOTO N" en la tabla SOPORTES, ordenadas por N, con su celda destino (siguiente celda vacía en la misma fila).
+  4. **Nueva función `assignImagesToSoportesSlots(...)`**: asigna imágenes a slots FOTO N con dos estrategias:
+     - Paso 1: matching directo por label (campo "Foto 1" → slot photoNum=1).
+     - Paso 2: campos image restantes se asignan en orden al primer slot libre.
+     - Fallback: si no hay tabla SOPORTES, intenta inyección por label directo.
+  5. **Modificación del Paso 5 del pipeline**: ahora procesa primero todos los campos tipo `image` (llamando a `assignImagesToSoportesSlots`) y luego el resto de campos. Esto garantiza que las fotos SIEMPRE queden en la sección SOPORTES, sin importar el label del campo.
+  6. **Mejora en `findCellsMatchingLabel`**: añadida estrategia "1b" para matching tipo "FOTO N" vía `normalizePhotoLabel`.
+  7. **Tamaño de imagen aumentado**: para campos tipo `image`, ahora `maxWidth: 360px`, `maxHeight: 200px`, `width: 100%`, `objectFit: contain`. La celda destino recibe `minHeight: 210px` para asegurar que la imagen quepa.
+  8. **CSS mejorado para `.rs-injected-img img`**: borde azul `#4a90e2`, border-radius, padding y background blanco para que las fotos se vean como evidencia profesional.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores nuevos. Dev server reiniciado, "Ready in 970ms".
+
+Stage Summary:
+- Las fotos subidas en el formulario ahora se embeben SIEMPRE en la sección SOPORTES del PDF, en las filas FOTO 1..4, sin importar el label del campo.
+- Si el label del campo coincide con "Foto N" (ej. "Foto 1", "Foto 2"), se asigna al slot correspondiente.
+- Si no coincide, se asigna en orden: primera foto subida → FOTO 1, segunda → FOTO 2, etc.
+- Las fotos se muestran con tamaño 360x200px, borde azul, en celdas con altura mínima de 210px.
+- Maneja correctamente el typo "FOTO2" (sin espacio) del DOCX original.
+- Próximo paso: el usuario debe diligenciar el formulario subiendo fotos y descargar el PDF; en la sección SOPORTES deberían aparecer las fotos en las posiciones correctas.

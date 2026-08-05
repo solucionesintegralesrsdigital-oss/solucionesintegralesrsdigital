@@ -133,7 +133,32 @@ export async function generateFilledPdfFromDocx(
     // 5. Inyectar los valores de cada campo
     console.log(LOG_PREFIX, "Paso 5: inyectando valores en campos...");
     let injectedCount = 0;
+
+    // 5a. Primero, colectar TODOS los campos tipo "image" y asignarlos
+    // a las celdas "FOTO N" de la sección SOPORTES en orden. Esto
+    // garantiza que las fotos subidas queden siempre en la sección de
+    // soportes, incluso si el label del campo no coincide exactamente
+    // con "FOTO N".
+    const imageFields = template.fields.filter(
+      (f) => f.type === "image" && (submission.data[f.id] ?? "").startsWith("data:image/")
+    );
+    if (imageFields.length > 0) {
+      console.log(
+        LOG_PREFIX,
+        `  ${imageFields.length} campo(s) tipo image con valor — asignando a sección SOPORTES`
+      );
+      const assigned = assignImagesToSoportesSlots(root, tableModel, imageFields, submission);
+      console.log(
+        LOG_PREFIX,
+        `  asignadas ${assigned} imágenes a slots FOTO N en sección SOPORTES`
+      );
+      injectedCount += assigned;
+    }
+
+    // 5b. Inyectar el resto de campos (text, select, signature, etc.)
     for (const field of template.fields) {
+      // Los campos image ya fueron procesados en 5a
+      if (field.type === "image") continue;
       const value = submission.data[field.id] ?? "";
       if (!value) {
         console.log(
@@ -437,8 +462,21 @@ function injectValueIntoCell(
       wrap.className = "rs-injected-img";
       const img = document.createElement("img");
       img.src = value;
-      img.style.maxWidth = field.type === "signature" ? "180px" : "260px";
-      img.style.maxHeight = field.type === "signature" ? "55px" : "110px";
+      // Fotos de soporte más grandes para que se vean como evidencia
+      if (field.type === "image") {
+        img.style.maxWidth = "360px";
+        img.style.maxHeight = "200px";
+        img.style.width = "100%";
+        img.style.objectFit = "contain";
+        // Asegurar que la celda tenga altura suficiente para la foto
+        if (cell.tagName.toLowerCase() === "td") {
+          (cell as HTMLTableCellElement).style.minHeight = "210px";
+        }
+      } else {
+        // signature: tamaño compacto
+        img.style.maxWidth = "180px";
+        img.style.maxHeight = "55px";
+      }
       img.style.display = "inline-block";
       wrap.appendChild(img);
       cell.appendChild(wrap);
@@ -509,6 +547,192 @@ function markSelectedOption(
 }
 
 // ============================================================
+// Asignación de imágenes a sección SOPORTES
+// ============================================================
+
+/**
+ * Normaliza labels tipo "FOTO 1", "FOTO1", "foto 2", etc. a
+ * "foto1", "foto2" — para matching robusto (sin importar
+ * espacios o mayúsculas). Maneja typos como "FOTO2".
+ */
+function normalizePhotoLabel(s: string): string {
+  const m = (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .match(/foto\s*(\d+)/);
+  return m ? `foto${m[1]}` : "";
+}
+
+/**
+ * Encuentra la sección SOPORTES dentro del documento: la tabla
+ * que contiene una celda con el texto "SOPORTES". Si no la
+ * encuentra por texto exacto, busca la tabla con más celdas
+ * cuyo texto coincida con el patrón "FOTO N".
+ */
+function findSoportesTable(root: HTMLElement): HTMLTableElement | null {
+  const tables = Array.from(root.querySelectorAll("table"));
+  // 1. Buscar tabla con celda que diga "SOPORTES"
+  for (const t of tables) {
+    const cells = Array.from(t.querySelectorAll("td, th"));
+    if (
+      cells.some((c) =>
+        normalizeText(c.textContent || "").replace(/\s+/g, "") === "soportes"
+      )
+    ) {
+      return t;
+    }
+  }
+  // 2. Buscar tabla con más celdas "FOTO N"
+  let best: HTMLTableElement | null = null;
+  let bestCount = 0;
+  for (const t of tables) {
+    const cells = Array.from(t.querySelectorAll("td, th"));
+    const count = cells.filter((c) => normalizePhotoLabel(c.textContent || "")).length;
+    if (count > bestCount) {
+      bestCount = count;
+      best = t;
+    }
+  }
+  return best;
+}
+
+/**
+ * Encuentra todas las celdas "FOTO N" dentro de la tabla
+ * SOPORTES y las devuelve ordenadas por N. Cada entrada
+ * incluye la celda etiqueta y la celda destino (siguiente
+ * celda vacía en la misma fila) donde debe insertarse la imagen.
+ */
+function findSoportesSlots(
+  root: HTMLElement,
+  tableModels: TableModels,
+  soportesTable: HTMLTableElement
+): { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number }[] {
+  const model = tableModels.get(soportesTable);
+  if (!model) return [];
+
+  const slots: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number }[] = [];
+  const cells = Array.from(soportesTable.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  for (const cell of cells) {
+    const photoNum = parseInt(normalizePhotoLabel(cell.textContent || "").replace("foto", ""), 10);
+    if (!photoNum) continue;
+    // Encontrar la celda destino: siguiente celda vacía en la misma fila
+    const cellInfo = model.cells.find((c) => c.el === cell);
+    if (!cellInfo) continue;
+    const sameRowCells = model.cells
+      .filter((c) => c.rowIdx === cellInfo.rowIdx && c.colStart >= cellInfo.colEnd)
+      .sort((a, b) => a.colStart - b.colStart);
+    let targetCell: HTMLTableCellElement | null = null;
+    for (const c of sameRowCells) {
+      if (isEmptyCell(c.el)) {
+        targetCell = c.el;
+        break;
+      }
+    }
+    // Si no hay celda vacía en la misma fila, usar la celda misma
+    // (puede ser que "FOTO 1" y la imagen vayan en la misma celda)
+    if (!targetCell && isEmptyCell(cell)) {
+      targetCell = cell;
+    }
+    slots.push({ labelCell: cell, targetCell, photoNum });
+  }
+  slots.sort((a, b) => a.photoNum - b.photoNum);
+  return slots;
+}
+
+/**
+ * Asigna imágenes de los campos tipo "image" a las celdas "FOTO N"
+ * de la sección SOPORTES. Estrategia:
+ *   1. Si el label del campo coincide (con normalizePhotoLabel)
+ *      con el número de un slot, asignarlo directamente.
+ *   2. Si no hay coincidencia por label, asignar en orden:
+ *      primer campo image sin asignar → primer slot libre.
+ * Devuelve el número de imágenes asignadas.
+ */
+function assignImagesToSoportesSlots(
+  root: HTMLElement,
+  tableModels: TableModels,
+  imageFields: TemplateField[],
+  submission: FormSubmission
+): number {
+  const soportesTable = findSoportesTable(root);
+  if (!soportesTable) {
+    console.warn(
+      "[docx-fill-pdf]",
+      "  no se encontró tabla SOPORTES, las imágenes se insertarán por label directo"
+    );
+    // Fallback: intentar inyección por label directo para cada imagen
+    let count = 0;
+    for (const field of imageFields) {
+      const value = submission.data[field.id] ?? "";
+      const labelMatches = findCellsMatchingLabel(root, field.label);
+      for (const m of labelMatches) {
+        const target = findTargetCellForLabel(root, tableModels, m);
+        if (target) {
+          injectValueIntoCell(target, field, value);
+          count++;
+          break;
+        }
+      }
+    }
+    return count;
+  }
+
+  const slots = findSoportesSlots(root, tableModels, soportesTable);
+  console.log(
+    "[docx-fill-pdf]",
+    `  tabla SOPORTES encontrada, ${slots.length} slots FOTO disponibles`
+  );
+
+  if (slots.length === 0) return 0;
+
+  let assigned = 0;
+  const usedSlots = new Set<number>();
+
+  // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
+  for (const field of imageFields) {
+    const value = submission.data[field.id] ?? "";
+    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
+    if (!fieldPhotoNum) continue;
+    const slot = slots.find((s) => s.photoNum === fieldPhotoNum && !usedSlots.has(s.photoNum));
+    if (slot && slot.targetCell) {
+      injectValueIntoCell(slot.targetCell, field, value);
+      usedSlots.add(slot.photoNum);
+      assigned++;
+      console.log(
+        "[docx-fill-pdf]",
+        `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (match directo por label)`
+      );
+    }
+  }
+
+  // Paso 2: campos image restantes → asignar al primer slot libre
+  for (const field of imageFields) {
+    const value = submission.data[field.id] ?? "";
+    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
+    // Si ya fue asignado por paso 1, saltar
+    if (fieldPhotoNum && usedSlots.has(fieldPhotoNum)) continue;
+    const slot = slots.find((s) => !usedSlots.has(s.photoNum) && s.targetCell);
+    if (!slot) {
+      console.warn(
+        "[docx-fill-pdf]",
+        `  no hay más slots FOTO disponibles para "${field.label}"`
+      );
+      break;
+    }
+    injectValueIntoCell(slot.targetCell!, field, value);
+    usedSlots.add(slot.photoNum);
+    assigned++;
+    console.log(
+      "[docx-fill-pdf]",
+      `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (asignación en orden)`
+    );
+  }
+
+  return assigned;
+}
+
+// ============================================================
 // Búsqueda de celdas por etiqueta
 // ============================================================
 
@@ -557,6 +781,14 @@ function findCellsMatchingLabel(
 
     // 1. Coincidencia exacta (normalizada)
     if (normText === norm) {
+      matches.push({ cell, rowIdx });
+      continue;
+    }
+    // 1b. Coincidencia tipo "FOTO N" (maneja typos como "FOTO2")
+    // Normaliza "FOTO 1", "FOTO1", "foto 1" → "foto1"
+    const fieldPhoto = normalizePhotoLabel(label);
+    const cellPhoto = normalizePhotoLabel(text);
+    if (fieldPhoto && cellPhoto && fieldPhoto === cellPhoto) {
       matches.push({ cell, rowIdx });
       continue;
     }
@@ -1009,7 +1241,13 @@ function getFormStyles(): string {
       color: #1a1a1a;
       border-radius: 2px;
     }
-    .rs-injected-img { display: inline-block; }
+    .rs-injected-img { display: inline-block; text-align: center; width: 100%; }
+    .rs-injected-img img {
+      border: 1px solid #4a90e2;
+      border-radius: 3px;
+      background: #fff;
+      padding: 2px;
+    }
 
     /* Opción seleccionada (p.ej. "✓ Socialización") */
     .rs-option-selected {
