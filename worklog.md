@@ -801,3 +801,36 @@ Stage Summary:
   2. Ya no se muestra el nombre de la empresa; solo el logo.
   3. Los valores de código/versión/fecha se extraen del DOCX original y se muestran en el header de cada página. Si el DOCX no los tiene, no se muestra esa línea.
 - Próximo paso: diligenciar formulario y descargar PDF; verificar que el header esté arriba con el logo, el título y los metadatos del DOCX original.
+
+---
+Task ID: footer-relocation
+Agent: main
+Task: El usuario indica "sigue generando el encabezado que está en la plantilla en el pie de página del pdf". Tras analizar la captura pasted_image_1786051130647.png con VLM se confirma: el PDF no tiene encabezado en la parte SUPERIOR y aparece un bloque (logo + "GENERAL / FORMATO DE ASISTENCIA") en la parte INFERIOR. El usuario quiere que mi encabezado custom (3 columnas: logo + título + código/versión/fecha) se dibuje en el PIE DE PÁGINA, no en la parte superior.
+
+Work Log:
+- Análisis VLM de la captura:
+  - Parte SUPERIOR: NO hay encabezado; el documento empieza directamente con "TIPO DE ACTIVIDAD: Planta Activa" y demás campos del formulario.
+  - Parte INFERIOR: bloque con logo circular rojo + "GENERAL" / "FORMATO DE ASISTENCIA" (este es contenido del cuerpo del DOCX que quedó al final del canvas, NO mi header custom).
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+  1. **Posición del footer**: en `drawHeader`, reemplazadas las coordenadas:
+     - Antes: `headerTop = pageHeight`, `headerBottom = pageHeight - headerHeight` (parte SUPERIOR).
+     - Ahora: `footerTop = headerHeight`, `footerBottom = 0` (parte INFERIOR).
+     - El rect blanco ahora cubre `y = 0..headerHeight` (footer).
+     - La línea horizontal separadora ahora se dibuja en `footerTop` (parte SUPERIOR del footer, separándolo del contenido).
+     - Las líneas verticales se dibujan entre `innerTop = footerTop - 8` e `innerBottom = footerBottom + 8`.
+     - El logo se centra verticalmente con `logoY = footerBottom + (headerHeight - logoSize) / 2`.
+     - El título se centra con `startY = footerBottom + (headerHeight + totalH) / 2 - 4`.
+     - La columna 3 (código/versión/fecha) sigue empezando en `innerTop - 4` y bajando, lo cual queda dentro del footer.
+  2. **Lógica de slicing del canvas**: actualizada para que el footer ocupe la parte INFERIOR:
+     - Antes: `position = N * contentHeight - imgHeight` (header arriba, imagen con top en `y = contentHeight`).
+     - Ahora: `position = pageHeight - imgHeight + (N-1) * contentHeight` (footer abajo, imagen con top en `y = pageHeight`, es decir, parte superior del PDF).
+     - Página 1: muestra los primeros `contentHeight` pixels del canvas (top del cuerpo del DOCX).
+     - Página N: muestra el slice N del canvas (pixel rows `(N-1)*contentHeight` a `N*contentHeight`).
+     - El footer (72pt) se reserva al FINAL de cada página y se dibuja DESPUÉS de la imagen para pisarla.
+  3. **Renombrado semántico** (comentarios y logs): `hasHeader` → `hasFooter` en logs, `headerHeight` (variable) ahora significa `footerHeight` en la semántica, comentarios actualizados a "FOOTER (pie de página)".
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado "Ready in 1135ms".
+
+Stage Summary:
+- El encabezado custom (3 columnas: logo + título + código/versión/fecha) ahora se dibuja en el PIE DE PÁGINA (parte inferior) de CADA página del PDF generado.
+- El contenido del canvas (cuerpo del DOCX) ocupa la parte superior y central de cada página, reservando 72pt al final para el footer.
+- Próximo paso: diligenciar formulario y descargar PDF; cada página debe terminar con el footer de 3 columnas.

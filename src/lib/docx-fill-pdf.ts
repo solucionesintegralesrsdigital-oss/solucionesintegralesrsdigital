@@ -270,16 +270,17 @@ export async function generateFilledPdfFromDocx(
       const imgHeight = (canvas.height * imgWidth) / canvas.width;
       console.log(LOG_PREFIX, "  img dimensions:", imgWidth, "x", imgHeight);
 
-      // Si hay headerConfig, reservar espacio para el encabezado en cada página
+      // Si hay headerConfig, reservar espacio para el FOOTER (pie de página)
+      // en la parte INFERIOR de cada página.
       const hasHeader = !!headerConfig && (
         !!headerConfig.companyName ||
         !!headerConfig.title ||
         !!headerConfig.code ||
         !!headerConfig.logoDataUrl
       );
-      const headerHeight = hasHeader ? 72 : 0; // pt reservados al inicio de cada página
+      const headerHeight = hasHeader ? 72 : 0; // pt reservados al FINAL de cada página (footer)
       const contentHeight = pageHeight - headerHeight;
-      console.log(LOG_PREFIX, "  hasHeader:", hasHeader, "headerHeight:", headerHeight);
+      console.log(LOG_PREFIX, "  hasFooter:", hasHeader, "footerHeight:", headerHeight);
 
       const imgData = canvas.toDataURL("image/jpeg", 0.92);
       console.log(LOG_PREFIX, "  imgData length:", imgData.length);
@@ -308,42 +309,43 @@ export async function generateFilledPdfFromDocx(
       };
 
       // ============================================================
-      // Paginación con header en cada página
+      // Paginación con FOOTER en cada página
       // ============================================================
       // En jsPDF, el origen (0,0) es la esquina INFERIOR izquierda y
       // `y` crece hacia ARRIBA. addImage coloca la imagen con su
       // esquina INFERIOR izquierda en (x, y).
       //
-      // El header se dibuja en y = contentHeight..pageHeight (parte
-      // SUPERIOR de la página). El área de contenido visible es
-      // y = 0..contentHeight.
+      // El FOOTER se dibuja en y = 0..headerHeight (parte INFERIOR).
+      // El área de contenido visible es y = headerHeight..pageHeight.
       //
       // Para que la página N muestre el slice N del canvas (cada
       // slice = contentHeight), la imagen se coloca con:
-      //   y = N * contentHeight - imgHeight
+      //   y = pageHeight - imgHeight + (N-1) * contentHeight
       //
       // Esto hace que:
-      //   - Página 1: y_img = 0 (superior del canvas) en y_page = contentHeight
-      //     (justo debajo del header). ✓
-      //   - Página N: y_img = (N-1)*contentHeight en y_page = contentHeight. ✓
+      //   - Página 1: TOP del canvas (pixel row 0) en y_page = pageHeight
+      //     (parte superior del PDF). Visible: y = headerHeight..pageHeight
+      //     = primer slice del canvas (pixel rows 0..contentHeight). ✓
+      //   - Página N: TOP del slice N en y_page = pageHeight. ✓
       //
-      // IMPORTANTE: la imagen se dibuja PRIMERO, y el header DESPUÉS,
-      // para que el header pise cualquier parte de la imagen que se
-      // asome en el área del header.
+      // IMPORTANTE: la imagen se dibuja PRIMERO, y el footer DESPUÉS,
+      // para que el footer pise cualquier parte de la imagen que se
+      // asome en el área del footer.
 
-      // Página 1: imagen primero, luego header
-      const position1 = 1 * contentHeight - imgHeight;
+      // Página 1: imagen primero, luego footer
+      const position1 = pageHeight - imgHeight;
       pdf.addImage(imgData, "JPEG", 0, position1, imgWidth, imgHeight);
       drawHeaderOnCurrentPage(1);
       let heightLeft = imgHeight - contentHeight;
-      console.log(LOG_PREFIX, "  página 1 agregada (con header)");
+      console.log(LOG_PREFIX, "  página 1 agregada (con footer)");
 
       let pageNum = 1;
       while (heightLeft > 0) {
         pageNum++;
         pdf.addPage();
-        // Posición de la imagen en página N: y = N*contentHeight - imgHeight
-        const position = pageNum * contentHeight - imgHeight;
+        // Posición de la imagen en página N:
+        // y = pageHeight - imgHeight + (N-1) * contentHeight
+        const position = pageHeight - imgHeight + (pageNum - 1) * contentHeight;
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
         drawHeaderOnCurrentPage(pageNum);
         heightLeft -= contentHeight;
@@ -1470,19 +1472,19 @@ function extractDocxMetadata(root: HTMLElement): { code: string; version: string
 }
 
 // ============================================================
-// Encabezado de página (header de 3 columnas)
+// Pie de página (footer de 3 columnas)
 // ============================================================
 
 /**
- * Dibuja el encabezado en la página actual del PDF.
+ * Dibuja el FOOTER (pie de página) en la parte INFERIOR de la página actual.
  *
  * Layout de 3 columnas:
- *   [Logo + nombre + tagline] | [Título centrado] | [Código / Versión / Fecha]
+ *   [Logo] | [Título centrado] | [Código / Versión / Fecha]
  *
- * - Una línea horizontal separa el header del contenido.
+ * - Una línea horizontal SUPERIOR separa el contenido del footer.
  * - Dos líneas verticales separan las 3 columnas.
  * - El logo se dibuja como imagen (PNG o JPEG) en la esquina
- *   superior izquierda con tamaño 38x38pt.
+ *   inferior izquierda con tamaño 44x44pt.
  */
 function drawHeader(
   pdf: any,
@@ -1495,19 +1497,23 @@ function drawHeader(
   _pageNum: number
 ): void {
   const margin = 32;
-  const headerTop = pageHeight; // y superior (jsPDF: y crece hacia arriba)
-  const headerBottom = pageHeight - headerHeight; // y inferior del header
-  const innerTop = headerTop - 8;
-  const innerBottom = headerBottom + 8;
+  // Footer area: y = 0 (bottom of page) to y = headerHeight (top of footer)
+  // En jsPDF: y crece hacia ARRIBA, así que:
+  //   - footerBottom = 0 (bottom edge of page)
+  //   - footerTop = headerHeight (top edge of footer, donde empieza el contenido)
+  const footerTop = headerHeight; // y superior del footer
+  const footerBottom = 0; // y inferior del footer (bottom of page)
+  const innerTop = footerTop - 8;
+  const innerBottom = footerBottom + 8;
 
-  // Fondo blanco del header (por si la imagen de fondo se asoma)
+  // Fondo blanco del footer (por si la imagen de fondo se asoma)
   pdf.setFillColor(255, 255, 255);
-  pdf.rect(0, headerBottom, pageWidth, headerHeight, "F");
+  pdf.rect(0, footerBottom, pageWidth, headerHeight, "F");
 
-  // Línea horizontal inferior (separa header del contenido)
+  // Línea horizontal SUPERIOR (separa el contenido del footer)
   pdf.setDrawColor(150, 150, 150);
   pdf.setLineWidth(0.6);
-  pdf.line(margin, headerBottom, pageWidth - margin, headerBottom);
+  pdf.line(margin, footerTop, pageWidth - margin, footerTop);
 
   // Divisiones verticales entre columnas
   const col1Width = (pageWidth - 2 * margin) * 0.28;
@@ -1525,8 +1531,8 @@ function drawHeader(
   if (logoImg) {
     try {
       const logoSize = 44;
-      // Centrar verticalmente el logo en el header
-      const logoY = headerBottom + (headerHeight - logoSize) / 2;
+      // Centrar verticalmente el logo en el footer
+      const logoY = footerBottom + (headerHeight - logoSize) / 2;
       pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
       logoW = logoSize + 8;
     } catch (e) {
@@ -1534,7 +1540,7 @@ function drawHeader(
     }
   }
   // Nota: NO se dibuja el nombre de la empresa ni el tagline,
-  // per requerimiento del usuario (solo el logo en el header).
+  // per requerimiento del usuario (solo el logo en el footer).
   // Los valores companyName y tagline del HeaderConfig se ignoran.
 
   // ===== Columna 2: Título centrado (grande, negrita, mayúsculas) =====
@@ -1547,7 +1553,8 @@ function drawHeader(
     const col2Center = (col1End + col2End) / 2;
     const lineHeight = 14;
     const totalH = titleLines.length * lineHeight;
-    const startY = headerBottom + (headerHeight + totalH) / 2 - 4;
+    // Centrar verticalmente en el área del footer
+    const startY = footerBottom + (headerHeight + totalH) / 2 - 4;
     titleLines.forEach((line: string, i: number) => {
       const w = pdf.getTextWidth(line);
       pdf.text(line, col2Center - w / 2, startY - i * lineHeight);

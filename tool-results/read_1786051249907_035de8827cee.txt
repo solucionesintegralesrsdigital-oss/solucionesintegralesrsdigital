@@ -1,0 +1,1620 @@
+     1→// ============================================================
+     2→// Generador de PDF a partir de una plantilla DOCX
+     3→// ------------------------------------------------------------
+     4→// PRESERVA EL DISEÑO ORIGINAL del documento subido:
+     5→//   1. Convierte el DOCX a HTML con mammoth (preserva tablas,
+     6→//      párrafos, encabezados, imágenes, listas).
+     7→//   2. Inyecta los valores diligenciados en el HTML, en las
+     8→//      celdas vacías que siguen a cada etiqueta. Para ello
+     9→//      calcula posiciones de columna (acumulando colspan) y
+    10→//      ubica la celda destino correcta.
+    11→//   3. Para campos tipo "select" (p.ej. TIPO DE ACTIVIDAD con
+    12→//      opciones Capacitación/Socialización/Charla/Pausa Activa/
+    13→//      Otro), marca la opción seleccionada con ✓ y resaltado.
+    14→//   4. Para tablas de participantes, encuentra la fila de
+    15→//      encabezado (N° | NOMBRE | CEDULA | CARGO | FIRMA) y
+    16→//      agrega las filas diligenciadas al final.
+    17→//   5. Para firmas, inserta un <img> con la imagen.
+    18→//   6. Aplica CSS tipo formulario (bordes azules, encabezado
+    19→//      de tabla con fondo, padding, etc.) para que el resultado
+    20→//      se vea estructurado y profesional.
+    21→//   7. Renderiza el HTML final a un PDF multi-página A4 usando
+    22→//      html2canvas + jsPDF.
+    23→//
+    24→// NO guarda copia del documento original: solo se produce y
+    25→// sube el PDF resultante con los valores diligenciados.
+    26→// ============================================================
+    27→
+    28→import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "./types";
+    29→
+    30→/**
+    31→ * Genera un PDF que conserva el diseño del DOCX original, con
+    32→ * los valores del formulario inyectados en sus posiciones.
+    33→ *
+    34→ * Si se provee `headerConfig`, se dibuja un encabezado de 3 columnas
+    35→ * (logo + título + metadata) al principio de TODAS las páginas.
+    36→ *
+    37→ * Devuelve { content: base64, dataUrl } o null si no se pudo generar.
+    38→ */
+    39→export async function generateFilledPdfFromDocx(
+    40→  template: DocumentTemplate,
+    41→  submission: FormSubmission,
+    42→  headerConfig?: HeaderConfig
+    43→): Promise<{ content: string; dataUrl: string } | null> {
+    44→  const LOG_PREFIX = "[docx-fill-pdf]";
+    45→  console.log(LOG_PREFIX, "=== INICIO generateFilledPdfFromDocx ===");
+    46→  console.log(LOG_PREFIX, "Template:", {
+    47→    id: template.id,
+    48→    name: template.name,
+    49→    fileName: template.fileName,
+    50→    mimeType: template.mimeType,
+    51→    fileSize: template.fileSize,
+    52→    fileDataUrlLength: template.fileDataUrl?.length ?? 0,
+    53→    fieldsCount: template.fields?.length ?? 0,
+    54→  });
+    55→  console.log(LOG_PREFIX, "Submission:", {
+    56→    id: submission.id,
+    57→    dataKeys: Object.keys(submission.data ?? {}),
+    58→    dataValues: Object.entries(submission.data ?? {}).map(([k, v]) => ({
+    59→      key: k,
+    60→      valuePreview: typeof v === "string" ? v.slice(0, 80) : typeof v,
+    61→      valueLength: typeof v === "string" ? v.length : 0,
+    62→    })),
+    63→  });
+    64→
+    65→  try {
+    66→    // 1. DOCX → HTML con mammoth
+    67→    console.log(LOG_PREFIX, "Paso 1: importando mammoth...");
+    68→    const mammoth: any = await import("mammoth");
+    69→    console.log(LOG_PREFIX, "  mammoth importado, tipo:", typeof mammoth);
+    70→    console.log(LOG_PREFIX, "  mammoth.convertToHtml existe?", typeof mammoth.convertToHtml);
+    71→
+    72→    console.log(LOG_PREFIX, "Paso 1b: convirtiendo dataUrl → arrayBuffer...");
+    73→    const arrayBuffer = dataUrlToArrayBuffer(template.fileDataUrl);
+    74→    console.log(LOG_PREFIX, "  arrayBuffer listo, bytes:", arrayBuffer.byteLength);
+    75→
+    76→    console.log(LOG_PREFIX, "Paso 1c: mammoth.convertToHtml...");
+    77→    let result;
+    78→    try {
+    79→      result = await mammoth.convertToHtml({ arrayBuffer });
+    80→      console.log(LOG_PREFIX, "  mammoth OK (arrayBuffer)");
+    81→    } catch (e1) {
+    82→      console.warn(LOG_PREFIX, "  mammoth con arrayBuffer falló:", e1);
+    83→      console.log(LOG_PREFIX, "  reintentando con buffer...");
+    84→      result = await mammoth.convertToHtml({ buffer: arrayBuffer });
+    85→      console.log(LOG_PREFIX, "  mammoth OK (buffer)");
+    86→    }
+    87→
+    88→    const html = result?.value || "";
+    89→    console.log(
+    90→      LOG_PREFIX,
+    91→      "  HTML extraído, longitud:",
+    92→      html.length,
+    93→      "primeros 300 chars:",
+    94→      html.slice(0, 300)
+    95→    );
+    96→    console.log(LOG_PREFIX, "  mammoth messages:", result?.messages);
+    97→
+    98→    if (!html.trim()) {
+    99→      console.warn(LOG_PREFIX, "  HTML vacío, return null");
+   100→      return null;
+   101→    }
+   102→
+   103→    // 2. Parsear el HTML a un documento DOM para manipularlo
+   104→    console.log(LOG_PREFIX, "Paso 2: parseando HTML con DOMParser...");
+   105→    const parser = new DOMParser();
+   106→    const doc = parser.parseFromString(
+   107→      `<div id="rs-root">${html}</div>`,
+   108→      "text/html"
+   109→    );
+   110→    const root = doc.getElementById("rs-root");
+   111→    if (!root) {
+   112→      console.warn(LOG_PREFIX, "  root no encontrado, return null");
+   113→      return null;
+   114→    }
+   115→    console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
+   116→
+   117→    // 3. Reestructurar tablas: mover todas las filas excepto la
+   118→    // primera a <tbody> (mammoth pone todo en <thead> cuando la
+   119→    // primera fila del DOCX tiene estilo "fila de encabezado").
+   120→    console.log(LOG_PREFIX, "Paso 3: normalizando tablas...");
+   121→    normalizeTables(root);
+   122→    const tablesAfter = root.querySelectorAll("table");
+   123→    console.log(
+   124→      LOG_PREFIX,
+   125→      "  tablas:",
+   126→      tablesAfter.length,
+   127→      "filas en tabla[0]:",
+   128→      tablesAfter[0]?.querySelectorAll("tr").length
+   129→    );
+   130→
+   131→    // 3b. Extraer metadatos (código, versión, fecha) del HTML del DOCX
+   132→    // para usarlos en el encabezado de cada página del PDF.
+   133→    console.log(LOG_PREFIX, "Paso 3b: extrayendo metadatos del DOCX...");
+   134→    const docxMetadata = extractDocxMetadata(root);
+   135→    console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
+   136→    // Sobrescribir headerConfig con los valores del DOCX (si existen)
+   137→    if (headerConfig) {
+   138→      if (docxMetadata.code) headerConfig.code = docxMetadata.code;
+   139→      if (docxMetadata.version) headerConfig.version = docxMetadata.version;
+   140→      if (docxMetadata.date) headerConfig.date = docxMetadata.date;
+   141→    }
+   142→
+   143→    // 4. Construir un mapa de celdas por fila con posiciones
+   144→    // acumuladas de colspan, para poder ubicar celdas destino.
+   145→    console.log(LOG_PREFIX, "Paso 4: construyendo table model...");
+   146→    const tableModel = buildTableModel(root);
+   147→    console.log(LOG_PREFIX, "  table model construido");
+   148→
+   149→    // 5. Inyectar los valores de cada campo
+   150→    console.log(LOG_PREFIX, "Paso 5: inyectando valores en campos...");
+   151→    let injectedCount = 0;
+   152→
+   153→    // 5a. Primero, colectar TODOS los campos tipo "image" y asignarlos
+   154→    // a las celdas "FOTO N" de la sección SOPORTES en orden. Esto
+   155→    // garantiza que las fotos subidas queden siempre en la sección de
+   156→    // soportes, incluso si el label del campo no coincide exactamente
+   157→    // con "FOTO N".
+   158→    const imageFields = template.fields.filter(
+   159→      (f) => f.type === "image" && (submission.data[f.id] ?? "").startsWith("data:image/")
+   160→    );
+   161→    if (imageFields.length > 0) {
+   162→      console.log(
+   163→        LOG_PREFIX,
+   164→        `  ${imageFields.length} campo(s) tipo image con valor — asignando a sección SOPORTES`
+   165→      );
+   166→      const assigned = assignImagesToSoportesSlots(root, tableModel, imageFields, submission);
+   167→      console.log(
+   168→        LOG_PREFIX,
+   169→        `  asignadas ${assigned} imágenes a slots FOTO N en sección SOPORTES`
+   170→      );
+   171→      injectedCount += assigned;
+   172→    }
+   173→
+   174→    // 5b. Inyectar el resto de campos (text, select, signature, etc.)
+   175→    for (const field of template.fields) {
+   176→      // Los campos image ya fueron procesados en 5a
+   177→      if (field.type === "image") continue;
+   178→      const value = submission.data[field.id] ?? "";
+   179→      if (!value) {
+   180→        console.log(
+   181→          LOG_PREFIX,
+   182→          `  campo "${field.label}" (id=${field.id}, type=${field.type}): sin valor, saltar`
+   183→        );
+   184→        continue;
+   185→      }
+   186→      console.log(
+   187→        LOG_PREFIX,
+   188→        `  campo "${field.label}" (id=${field.id}, type=${field.type}): valor=`,
+   189→        typeof value === "string" ? value.slice(0, 80) : value
+   190→      );
+   191→      try {
+   192→        injectFieldValue(root, tableModel, field, value);
+   193→        injectedCount++;
+   194→      } catch (err) {
+   195→        console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
+   196→      }
+   197→    }
+   198→    console.log(LOG_PREFIX, `  valores inyectados: ${injectedCount}/${template.fields.length}`);
+   199→
+   200→    // 6. Crear contenedor temporal oculto con CSS tipo formulario
+   201→    console.log(LOG_PREFIX, "Paso 6: creando contenedor temporal...");
+   202→    const container = document.createElement("div");
+   203→    container.id = "rs-pdf-container";
+   204→    container.style.position = "fixed";
+   205→    container.style.left = "-99999px";
+   206→    container.style.top = "0";
+   207→    container.style.width = "794px"; // A4 @ 96dpi
+   208→    container.style.padding = "28px 36px";
+   209→    container.style.background = "#ffffff";
+   210→    container.style.color = "#000000";
+   211→    container.style.fontFamily = "'Calibri', 'Arial', 'Helvetica', sans-serif";
+   212→    container.style.fontSize = "10.5pt";
+   213→    container.style.lineHeight = "1.4";
+   214→    container.style.boxSizing = "border-box";
+   215→    container.innerHTML = `
+   216→      <style>${getFormStyles()}</style>
+   217→      ${root.innerHTML}
+   218→    `;
+   219→    document.body.appendChild(container);
+   220→    console.log(LOG_PREFIX, "  contenedor agregado al DOM");
+   221→
+   222→    try {
+   223→      // 7. Renderizar el contenedor a canvas con html2canvas
+   224→      console.log(LOG_PREFIX, "Paso 7: importando html2canvas...");
+   225→      // html2canvas v1.4.1 es un ESM con `export default` — NO se adjunta
+   226→      // a `window` al importarlo dinámicamente. Hay que leer el módulo.
+   227→      const html2canvasModule: any = await import("html2canvas");
+   228→      const html2canvasFn =
+   229→        html2canvasModule?.default ?? html2canvasModule?.html2canvas ?? html2canvasModule;
+   230→      if (typeof html2canvasFn !== "function") {
+   231→        console.error(
+   232→          LOG_PREFIX,
+   233→          "  html2canvas no es función después del import (module keys:",
+   234→          Object.keys(html2canvasModule ?? {}),
+   235→          ")"
+   236→        );
+   237→        return null;
+   238→      }
+   239→      console.log(LOG_PREFIX, "  html2canvas OK, renderizando container...");
+   240→
+   241→      const canvas = await html2canvasFn(container, {
+   242→        scale: 2,
+   243→        useCORS: true,
+   244→        backgroundColor: "#ffffff",
+   245→        logging: false,
+   246→        windowWidth: 794,
+   247→      });
+   248→      console.log(
+   249→        LOG_PREFIX,
+   250→        "  canvas listo, dimensiones:",
+   251→        canvas.width,
+   252→        "x",
+   253→        canvas.height
+   254→      );
+   255→
+   256→      // 8. Convertir canvas → PDF multi-página con jsPDF
+   257→      console.log(LOG_PREFIX, "Paso 8: importando jsPDF...");
+   258→      const { jsPDF } = await import("jspdf");
+   259→      console.log(LOG_PREFIX, "  jsPDF OK, creando PDF...");
+   260→      const pdf = new jsPDF({
+   261→        unit: "pt",
+   262→        format: "a4",
+   263→        compress: true,
+   264→      });
+   265→      const pageWidth = pdf.internal.pageSize.getWidth();
+   266→      const pageHeight = pdf.internal.pageSize.getHeight();
+   267→      console.log(LOG_PREFIX, "  page size:", pageWidth, "x", pageHeight);
+   268→
+   269→      const imgWidth = pageWidth;
+   270→      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+   271→      console.log(LOG_PREFIX, "  img dimensions:", imgWidth, "x", imgHeight);
+   272→
+   273→      // Si hay headerConfig, reservar espacio para el encabezado en cada página
+   274→      const hasHeader = !!headerConfig && (
+   275→        !!headerConfig.companyName ||
+   276→        !!headerConfig.title ||
+   277→        !!headerConfig.code ||
+   278→        !!headerConfig.logoDataUrl
+   279→      );
+   280→      const headerHeight = hasHeader ? 72 : 0; // pt reservados al inicio de cada página
+   281→      const contentHeight = pageHeight - headerHeight;
+   282→      console.log(LOG_PREFIX, "  hasHeader:", hasHeader, "headerHeight:", headerHeight);
+   283→
+   284→      const imgData = canvas.toDataURL("image/jpeg", 0.92);
+   285→      console.log(LOG_PREFIX, "  imgData length:", imgData.length);
+   286→
+   287→      // Pre-cargar el logo como imagen si existe
+   288→      let logoImg: any = null;
+   289→      let logoFormat: "PNG" | "JPEG" = "PNG";
+   290→      if (hasHeader && headerConfig?.logoDataUrl) {
+   291→        try {
+   292→          const logoDataUrl = headerConfig.logoDataUrl;
+   293→          if (logoDataUrl.startsWith("data:image/png")) {
+   294→            logoFormat = "PNG";
+   295→          } else if (logoDataUrl.startsWith("data:image/jpeg") || logoDataUrl.startsWith("data:image/jpg")) {
+   296→            logoFormat = "JPEG";
+   297→          }
+   298→          logoImg = logoDataUrl;
+   299→        } catch (e) {
+   300→          console.warn(LOG_PREFIX, "  no se pudo procesar el logo:", e);
+   301→        }
+   302→      }
+   303→
+   304→      // Función para dibujar el encabezado en la página actual
+   305→      const drawHeaderOnCurrentPage = (pageNum: number) => {
+   306→        if (!hasHeader || !headerConfig) return;
+   307→        drawHeader(pdf, headerConfig, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum);
+   308→      };
+   309→
+   310→      // ============================================================
+   311→      // Paginación con header en cada página
+   312→      // ============================================================
+   313→      // En jsPDF, el origen (0,0) es la esquina INFERIOR izquierda y
+   314→      // `y` crece hacia ARRIBA. addImage coloca la imagen con su
+   315→      // esquina INFERIOR izquierda en (x, y).
+   316→      //
+   317→      // El header se dibuja en y = contentHeight..pageHeight (parte
+   318→      // SUPERIOR de la página). El área de contenido visible es
+   319→      // y = 0..contentHeight.
+   320→      //
+   321→      // Para que la página N muestre el slice N del canvas (cada
+   322→      // slice = contentHeight), la imagen se coloca con:
+   323→      //   y = N * contentHeight - imgHeight
+   324→      //
+   325→      // Esto hace que:
+   326→      //   - Página 1: y_img = 0 (superior del canvas) en y_page = contentHeight
+   327→      //     (justo debajo del header). ✓
+   328→      //   - Página N: y_img = (N-1)*contentHeight en y_page = contentHeight. ✓
+   329→      //
+   330→      // IMPORTANTE: la imagen se dibuja PRIMERO, y el header DESPUÉS,
+   331→      // para que el header pise cualquier parte de la imagen que se
+   332→      // asome en el área del header.
+   333→
+   334→      // Página 1: imagen primero, luego header
+   335→      const position1 = 1 * contentHeight - imgHeight;
+   336→      pdf.addImage(imgData, "JPEG", 0, position1, imgWidth, imgHeight);
+   337→      drawHeaderOnCurrentPage(1);
+   338→      let heightLeft = imgHeight - contentHeight;
+   339→      console.log(LOG_PREFIX, "  página 1 agregada (con header)");
+   340→
+   341→      let pageNum = 1;
+   342→      while (heightLeft > 0) {
+   343→        pageNum++;
+   344→        pdf.addPage();
+   345→        // Posición de la imagen en página N: y = N*contentHeight - imgHeight
+   346→        const position = pageNum * contentHeight - imgHeight;
+   347→        pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+   348→        drawHeaderOnCurrentPage(pageNum);
+   349→        heightLeft -= contentHeight;
+   350→      }
+   351→      console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
+   352→
+   353→      const pdfBytes = pdf.output("arraybuffer");
+   354→      const base64 = arrayBufferToBase64(pdfBytes);
+   355→      console.log(LOG_PREFIX, "  PDF generado, base64 length:", base64.length);
+   356→      console.log(LOG_PREFIX, "=== FIN generateFilledPdfFromDocx (OK) ===");
+   357→      return {
+   358→        content: base64,
+   359→        dataUrl: `data:application/pdf;base64,${base64}`,
+   360→      };
+   361→    } finally {
+   362→      if (container.parentNode) {
+   363→        container.parentNode.removeChild(container);
+   364→      }
+   365→    }
+   366→  } catch (err) {
+   367→    console.error(LOG_PREFIX, "=== ERROR en generateFilledPdfFromDocx ===");
+   368→    console.error(LOG_PREFIX, "Error:", err);
+   369→    if (err instanceof Error) {
+   370→      console.error(LOG_PREFIX, "  message:", err.message);
+   371→      console.error(LOG_PREFIX, "  stack:", err.stack);
+   372→    } else {
+   373→      console.error(LOG_PREFIX, "  (no es instancia de Error):", JSON.stringify(err, null, 2));
+   374→    }
+   375→    return null;
+   376→  }
+   377→}
+   378→
+   379→// ============================================================
+   380→// Normalización de tablas
+   381→// ============================================================
+   382→
+   383→/**
+   384→ * Para cada <table>: si todas las filas están dentro de <thead>,
+   385→ * mueve todas excepto la primera a un <tbody> nuevo.
+   386→ */
+   387→function normalizeTables(root: HTMLElement): void {
+   388→  const tables = Array.from(root.querySelectorAll("table"));
+   389→  for (const table of tables) {
+   390→    const thead = table.querySelector("thead");
+   391→    if (!thead) continue;
+   392→    const theadRows = Array.from(thead.querySelectorAll("tr"));
+   393→    if (theadRows.length <= 1) continue;
+   394→
+   395→    // Dejar la primera fila en thead, mover el resto a tbody
+   396→    let tbody = table.querySelector("tbody");
+   397→    if (!tbody) {
+   398→      tbody = document.createElement("tbody");
+   399→      table.appendChild(tbody);
+   400→    }
+   401→    for (let i = 1; i < theadRows.length; i++) {
+   402→      tbody.appendChild(theadRows[i]);
+   403→    }
+   404→  }
+   405→}
+   406→
+   407→// ============================================================
+   408→// Modelo de tabla con posiciones de columna
+   409→// ============================================================
+   410→
+   411→type CellInfo = {
+   412→  el: HTMLTableCellElement;
+   413→  rowIdx: number;
+   414→  colStart: number;
+   415→  colEnd: number; // exclusive
+   416→  rowspan: number;
+   417→};
+   418→
+   419→type TableModel = {
+   420→  cells: CellInfo[]; // aplanadas, en orden
+   421→  rowCount: number;
+   422→};
+   423→
+   424→type TableModels = WeakMap<HTMLTableElement, TableModel>;
+   425→
+   426→function buildTableModel(root: HTMLElement): TableModels {
+   427→  const models: TableModels = new WeakMap();
+   428→  const tables = Array.from(root.querySelectorAll("table"));
+   429→  for (const table of tables) {
+   430→    models.set(table, buildSingleTableModel(table));
+   431→  }
+   432→  return models;
+   433→}
+   434→
+   435→function buildSingleTableModel(table: HTMLTableElement): TableModel {
+   436→  const rows = Array.from(table.querySelectorAll("tr"));
+   437→  const cells: CellInfo[] = [];
+   438→  // Para manejar rowspan: llevar un array de "columnas pendientes"
+   439→  // que indica cuántas filas más está ocupando cada columna.
+   440→  const pending: number[] = []; // pending[colIdx] = filas restantes
+   441→
+   442→  rows.forEach((tr, rowIdx) => {
+   443→    const cellEls = Array.from(
+   444→      tr.querySelectorAll("td, th")
+   445→    ) as HTMLTableCellElement[];
+   446→    let colCursor = 0;
+   447→    for (const cell of cellEls) {
+   448→      // Saltar columnas que todavía están ocupadas por rowspan
+   449→      while (pending[colCursor] > 0) {
+   450→        pending[colCursor] -= 1;
+   451→        colCursor += 1;
+   452→      }
+   453→      const cs = cell.colSpan || 1;
+   454→      const rs = cell.rowSpan || 1;
+   455→      const colStart = colCursor;
+   456→      const colEnd = colCursor + cs;
+   457→      cells.push({
+   458→        el: cell,
+   459→        rowIdx,
+   460→        colStart,
+   461→        colEnd,
+   462→        rowspan: rs,
+   463→      });
+   464→      // Marcar las columnas como ocupadas si hay rowspan
+   465→      if (rs > 1) {
+   466→        for (let c = colStart; c < colEnd; c++) {
+   467→          pending[c] = rs - 1;
+   468→        }
+   469→      }
+   470→      colCursor = colEnd;
+   471→    }
+   472→    // Decrementar pendings al final de la fila
+   473→    for (let c = 0; c < pending.length; c++) {
+   474→      if (pending[c] > 0 && !cellEls.some(() => false)) {
+   475→        // Already decremented above; nothing to do here
+   476→      }
+   477→    }
+   478→  });
+   479→
+   480→  return { cells, rowCount: rows.length };
+   481→}
+   482→
+   483→// ============================================================
+   484→// Inyección de valores
+   485→// ============================================================
+   486→
+   487→function injectFieldValue(
+   488→  root: HTMLElement,
+   489→  tableModels: TableModels,
+   490→  field: TemplateField,
+   491→  value: string
+   492→): void {
+   493→  // Caso especial: participantes → encontrar la tabla con
+   494→  // encabezado que coincida con field.columns y agregar filas
+   495→  if (field.type === "participants") {
+   496→    injectParticipants(root, tableModels, field, value);
+   497→    return;
+   498→  }
+   499→
+   500→  // Para "select": buscar la celda que contiene la opción
+   501→  // seleccionada y marcarla (✓ + resaltado)
+   502→  if (field.type === "select" && field.options && field.options.length > 0) {
+   503→    markSelectedOption(root, field, value);
+   504→    // También intentar inyectar como valor si no se encontró opción
+   505→    return;
+   506→  }
+   507→
+   508→  // Para el resto: buscar la celda con la etiqueta y luego
+   509→  // la celda destino (siguiente celda vacía en la misma fila o
+   510→  // celda correspondiente en la siguiente fila).
+   511→  const labelMatches = findCellsMatchingLabel(root, field.label);
+   512→  if (labelMatches.length === 0) return;
+   513→
+   514→  for (const match of labelMatches) {
+   515→    const targetCell = findTargetCellForLabel(root, tableModels, match);
+   516→    if (!targetCell) continue;
+   517→
+   518→    injectValueIntoCell(targetCell, field, value);
+   519→    // Solo inyectar en la primera coincidencia válida
+   520→    break;
+   521→  }
+   522→}
+   523→
+   524→/**
+   525→ * Inyecta un valor en una celda, reemplazando o agregando
+   526→ * contenido según el tipo de campo.
+   527→ */
+   528→function injectValueIntoCell(
+   529→  cell: HTMLTableCellElement,
+   530→  field: TemplateField,
+   531→  value: string
+   532→): void {
+   533→  // Limpiar la celda (preservar cualquier atributo colspan/rowspan)
+   534→  while (cell.firstChild) cell.removeChild(cell.firstChild);
+   535→
+   536→  if (field.type === "signature" || field.type === "image") {
+   537→    if (value.startsWith("data:image/")) {
+   538→      const wrap = document.createElement("div");
+   539→      wrap.className = "rs-injected-img";
+   540→      const img = document.createElement("img");
+   541→      img.src = value;
+   542→      // Fotos de soporte más grandes para que se vean como evidencia
+   543→      if (field.type === "image") {
+   544→        img.style.maxWidth = "360px";
+   545→        img.style.maxHeight = "200px";
+   546→        img.style.width = "100%";
+   547→        img.style.objectFit = "contain";
+   548→        // Asegurar que la celda tenga altura suficiente para la foto
+   549→        if (cell.tagName.toLowerCase() === "td") {
+   550→          (cell as HTMLTableCellElement).style.minHeight = "210px";
+   551→        }
+   552→      } else {
+   553→        // signature: tamaño compacto
+   554→        img.style.maxWidth = "180px";
+   555→        img.style.maxHeight = "55px";
+   556→      }
+   557→      img.style.display = "inline-block";
+   558→      wrap.appendChild(img);
+   559→      cell.appendChild(wrap);
+   560→    } else {
+   561→      cell.textContent = value;
+   562→    }
+   563→  } else {
+   564→    const span = document.createElement("span");
+   565→    span.className = "rs-filled-value";
+   566→    span.textContent = value;
+   567→    cell.appendChild(span);
+   568→  }
+   569→}
+   570→
+   571→/**
+   572→ * Para un campo tipo "select" con opciones, busca todas las
+   573→ * celdas que contienen alguna de las opciones y marca la que
+   574→ * coincide con el valor seleccionado.
+   575→ */
+   576→function markSelectedOption(
+   577→  root: HTMLElement,
+   578→  field: TemplateField,
+   579→  selectedValue: string
+   580→): void {
+   581→  const normSel = normalizeText(selectedValue);
+   582→  if (!normSel) return;
+   583→
+   584→  const options = field.options ?? [];
+   585→  // Buscar todas las celdas <td>/<th> en el documento
+   586→  const cells = Array.from(
+   587→    root.querySelectorAll("td, th")
+   588→  ) as HTMLTableCellElement[];
+   589→
+   590→  let marked = false;
+   591→  for (const cell of cells) {
+   592→    const text = cell.textContent || "";
+   593→    const normText = normalizeText(text);
+   594→    if (!normText) continue;
+   595→    // Coincidencia con alguna de las opciones
+   596→    const isOption = options.some(
+   597→      (opt) => normalizeText(opt) === normText || normText.includes(normalizeText(opt))
+   598→    );
+   599→    if (!isOption) continue;
+   600→
+   601→    if (normText.includes(normSel) || normSel.includes(normText)) {
+   602→      // Marcar como seleccionada
+   603→      cell.classList.add("rs-option-selected");
+   604→      // Anteponer ✓ al texto
+   605→      const strong = document.createElement("strong");
+   606→      strong.textContent = "✓ ";
+   607→      cell.insertBefore(strong, cell.firstChild);
+   608→      marked = true;
+   609→    }
+   610→  }
+   611→
+   612→  // Si no se marcó ninguna, inyectar el valor como texto en una
+   613→  // celda genérica
+   614→  if (!marked) {
+   615→    const labelMatches = findCellsMatchingLabel(root, field.label);
+   616→    for (const m of labelMatches) {
+   617→      const target = m.cell.nextElementSibling as HTMLTableCellElement | null;
+   618→      if (target && isEmptyCell(target)) {
+   619→        injectValueIntoCell(target, field, selectedValue);
+   620→        break;
+   621→      }
+   622→    }
+   623→  }
+   624→}
+   625→
+   626→// ============================================================
+   627→// Asignación de imágenes a sección SOPORTES
+   628→// ============================================================
+   629→
+   630→/**
+   631→ * Normaliza labels tipo "FOTO 1", "FOTO1", "foto 2", etc. a
+   632→ * "foto1", "foto2" — para matching robusto (sin importar
+   633→ * espacios o mayúsculas). Maneja typos como "FOTO2".
+   634→ */
+   635→function normalizePhotoLabel(s: string): string {
+   636→  const m = (s || "")
+   637→    .toLowerCase()
+   638→    .normalize("NFD")
+   639→    .replace(/[\u0300-\u036f]/g, "")
+   640→    .match(/foto\s*(\d+)/);
+   641→  return m ? `foto${m[1]}` : "";
+   642→}
+   643→
+   644→/**
+   645→ * Encuentra la sección SOPORTES dentro del documento: la tabla
+   646→ * que contiene una celda con el texto "SOPORTES". Si no la
+   647→ * encuentra por texto exacto, busca la tabla con más celdas
+   648→ * cuyo texto coincida con el patrón "FOTO N".
+   649→ */
+   650→function findSoportesTable(root: HTMLElement): HTMLTableElement | null {
+   651→  const tables = Array.from(root.querySelectorAll("table"));
+   652→  // 1. Buscar tabla con celda que diga "SOPORTES"
+   653→  for (const t of tables) {
+   654→    const cells = Array.from(t.querySelectorAll("td, th"));
+   655→    if (
+   656→      cells.some((c) =>
+   657→        normalizeText(c.textContent || "").replace(/\s+/g, "") === "soportes"
+   658→      )
+   659→    ) {
+   660→      return t;
+   661→    }
+   662→  }
+   663→  // 2. Buscar tabla con más celdas "FOTO N"
+   664→  let best: HTMLTableElement | null = null;
+   665→  let bestCount = 0;
+   666→  for (const t of tables) {
+   667→    const cells = Array.from(t.querySelectorAll("td, th"));
+   668→    const count = cells.filter((c) => normalizePhotoLabel(c.textContent || "")).length;
+   669→    if (count > bestCount) {
+   670→      bestCount = count;
+   671→      best = t;
+   672→    }
+   673→  }
+   674→  return best;
+   675→}
+   676→
+   677→/**
+   678→ * Encuentra todas las celdas "FOTO N" dentro de la tabla
+   679→ * SOPORTES y las devuelve ordenadas por N. Cada entrada
+   680→ * incluye la celda etiqueta y la celda destino donde debe
+   681→ * insertarse la imagen.
+   682→ *
+   683→ * Estrategia para encontrar la celda destino:
+   684→ *   1. Siguiente celda vacía en la misma fila.
+   685→ *   2. Si no hay, la propia celda "FOTO N" si está vacía.
+   686→ *   3. Si no, se pasa `targetCell: null` y la asignación
+   687→ *      creará una nueva celda <td> al lado de "FOTO N".
+   688→ */
+   689→function findSoportesSlots(
+   690→  root: HTMLElement,
+   691→  tableModels: TableModels,
+   692→  soportesTable: HTMLTableElement
+   693→): { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] {
+   694→  const model = tableModels.get(soportesTable);
+   695→  if (!model) return [];
+   696→
+   697→  const slots: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] = [];
+   698→  const cells = Array.from(soportesTable.querySelectorAll("td, th")) as HTMLTableCellElement[];
+   699→  for (const cell of cells) {
+   700→    const photoNum = parseInt(normalizePhotoLabel(cell.textContent || "").replace("foto", ""), 10);
+   701→    if (!photoNum) continue;
+   702→    const cellInfo = model.cells.find((c) => c.el === cell);
+   703→    if (!cellInfo) continue;
+   704→    // 1. Siguiente celda vacía en la misma fila
+   705→    const sameRowCells = model.cells
+   706→      .filter((c) => c.rowIdx === cellInfo.rowIdx && c.colStart >= cellInfo.colEnd)
+   707→      .sort((a, b) => a.colStart - b.colStart);
+   708→    let targetCell: HTMLTableCellElement | null = null;
+   709→    for (const c of sameRowCells) {
+   710→      if (isEmptyCell(c.el)) {
+   711→        targetCell = c.el;
+   712→        break;
+   713→      }
+   714→    }
+   715→    // 2. Si no hay celda vacía en la misma fila, usar la celda misma
+   716→    if (!targetCell && isEmptyCell(cell)) {
+   717→      targetCell = cell;
+   718→    }
+   719→    slots.push({ labelCell: cell, targetCell, photoNum, rowIdx: cellInfo.rowIdx });
+   720→  }
+   721→  slots.sort((a, b) => a.photoNum - b.photoNum);
+   722→  return slots;
+   723→}
+   724→
+   725→/**
+   726→ * Asigna imágenes de los campos tipo "image" a las celdas "FOTO N"
+   727→ * de la sección SOPORTES. Estrategia:
+   728→ *   1. Si el label del campo coincide (con normalizePhotoLabel)
+   729→ *      con el número de un slot, asignarlo directamente.
+   730→ *   2. Si no hay coincidencia por label, asignar en orden:
+   731→ *      primer campo image sin asignar → primer slot libre.
+   732→ * Devuelve el número de imágenes asignadas.
+   733→ */
+   734→function assignImagesToSoportesSlots(
+   735→  root: HTMLElement,
+   736→  tableModels: TableModels,
+   737→  imageFields: TemplateField[],
+   738→  submission: FormSubmission
+   739→): number {
+   740→  const soportesTable = findSoportesTable(root);
+   741→  if (!soportesTable) {
+   742→    console.warn(
+   743→      "[docx-fill-pdf]",
+   744→      "  no se encontró tabla SOPORTES, las imágenes se insertarán por label directo"
+   745→    );
+   746→    // Fallback: intentar inyección por label directo para cada imagen
+   747→    let count = 0;
+   748→    for (const field of imageFields) {
+   749→      const value = submission.data[field.id] ?? "";
+   750→      const labelMatches = findCellsMatchingLabel(root, field.label);
+   751→      for (const m of labelMatches) {
+   752→        const target = findTargetCellForLabel(root, tableModels, m);
+   753→        if (target) {
+   754→          injectValueIntoCell(target, field, value);
+   755→          count++;
+   756→          break;
+   757→        }
+   758→      }
+   759→    }
+   760→    return count;
+   761→  }
+   762→
+   763→  const slots = findSoportesSlots(root, tableModels, soportesTable);
+   764→  console.log(
+   765→    "[docx-fill-pdf]",
+   766→    `  tabla SOPORTES encontrada, ${slots.length} slots FOTO disponibles`,
+   767→    slots.map((s) => `FOTO ${s.photoNum}(targetCell=${s.targetCell ? "OK" : "null"})`).join(", ")
+   768→  );
+   769→
+   770→  if (slots.length === 0) return 0;
+   771→
+   772→  let assigned = 0;
+   773→  const usedSlots = new Set<number>();
+   774→
+   775→  // Helper: obtiene o crea la celda destino para un slot.
+   776→  // Si el slot no tiene targetCell, crea una nueva <td> al lado
+   777→  // de la celda "FOTO N" en la misma fila.
+   778→  const getOrCreateTargetCell = (slot: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }): HTMLTableCellElement => {
+   779→    if (slot.targetCell) return slot.targetCell;
+   780→    // Crear nueva celda al lado de la etiqueta FOTO N
+   781→    const tr = slot.labelCell.parentElement as HTMLTableRowElement | null;
+   782→    if (tr) {
+   783→      const td = document.createElement("td");
+   784→      td.className = "rs-soporte-target";
+   785→      // Insertar la nueva celda después de la celda "FOTO N"
+   786→      if (slot.labelCell.nextSibling) {
+   787→        tr.insertBefore(td, slot.labelCell.nextSibling);
+   788→      } else {
+   789→        tr.appendChild(td);
+   790→      }
+   791→      console.log(
+   792→        "[docx-fill-pdf]",
+   793→        `  creada nueva celda <td> para FOTO ${slot.photoNum} (no existía celda destino)`
+   794→      );
+   795→      slot.targetCell = td;
+   796→      return td;
+   797→    }
+   798→    // Último recurso: usar la propia celda "FOTO N" (limpiándola primero)
+   799→    console.warn(
+   800→      "[docx-fill-pdf]",
+   801→      `  no se pudo crear celda destino para FOTO ${slot.photoNum}, usando celda etiqueta`
+   802→    );
+   803→    slot.targetCell = slot.labelCell;
+   804→    return slot.labelCell;
+   805→  };
+   806→
+   807→  // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
+   808→  for (const field of imageFields) {
+   809→    const value = submission.data[field.id] ?? "";
+   810→    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
+   811→    if (!fieldPhotoNum) continue;
+   812→    const slot = slots.find((s) => s.photoNum === fieldPhotoNum && !usedSlots.has(s.photoNum));
+   813→    if (slot) {
+   814→      const target = getOrCreateTargetCell(slot);
+   815→      injectValueIntoCell(target, field, value);
+   816→      usedSlots.add(slot.photoNum);
+   817→      assigned++;
+   818→      console.log(
+   819→        "[docx-fill-pdf]",
+   820→        `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (match directo por label)`
+   821→      );
+   822→    }
+   823→  }
+   824→
+   825→  // Paso 2: campos image restantes → asignar al primer slot libre
+   826→  for (const field of imageFields) {
+   827→    const value = submission.data[field.id] ?? "";
+   828→    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
+   829→    // Si ya fue asignado por paso 1, saltar
+   830→    if (fieldPhotoNum && usedSlots.has(fieldPhotoNum)) continue;
+   831→    const slot = slots.find((s) => !usedSlots.has(s.photoNum));
+   832→    if (!slot) {
+   833→      console.warn(
+   834→        "[docx-fill-pdf]",
+   835→        `  no hay más slots FOTO disponibles para "${field.label}"`
+   836→      );
+   837→      break;
+   838→    }
+   839→    const target = getOrCreateTargetCell(slot);
+   840→    injectValueIntoCell(target, field, value);
+   841→    usedSlots.add(slot.photoNum);
+   842→    assigned++;
+   843→    console.log(
+   844→      "[docx-fill-pdf]",
+   845→      `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (asignación en orden)`
+   846→    );
+   847→  }
+   848→
+   849→  return assigned;
+   850→}
+   851→
+   852→// ============================================================
+   853→// Búsqueda de celdas por etiqueta
+   854→// ============================================================
+   855→
+   856→type LabelMatch = {
+   857→  cell: HTMLTableCellElement;
+   858→  rowIdx: number;
+   859→};
+   860→
+   861→/**
+   862→ * Busca celdas cuyo texto (normalizado) coincide con la
+   863→ * etiqueta del campo. Usa matching tolerante:
+   864→ *  - Comparación normalizada exacta.
+   865→ *  - Subcadena en cualquier dirección.
+   866→ *  - Coincidencia de las primeras N palabras (para typos como
+   867→ *    "ACITIVDAD" vs "ACTIVIDAD").
+   868→ */
+   869→function findCellsMatchingLabel(
+   870→  root: HTMLElement,
+   871→  label: string
+   872→): LabelMatch[] {
+   873→  const norm = normalizeText(label);
+   874→  if (!norm) return [];
+   875→
+   876→  // Palabras significativas de la etiqueta (ignorando
+   877→  // conectores comunes)
+   878→  const stopWords = new Set(["de", "la", "el", "en", "y", "a", "del", "los", "las"]);
+   879→  const labelWords = norm
+   880→    .split(/\s+/)
+   881→    .filter((w) => w.length > 2 && !stopWords.has(w));
+   882→  // Tomar las primeras 2 palabras significativas como núcleo
+   883→  const labelCore = labelWords.slice(0, 2).join(" ");
+   884→  const labelPrefix = norm.split(/\s+/).slice(0, 3).join(" ");
+   885→
+   886→  const matches: LabelMatch[] = [];
+   887→  const cells = Array.from(
+   888→    root.querySelectorAll("td, th")
+   889→  ) as HTMLTableCellElement[];
+   890→
+   891→  // Calcular rowIdx aproximado contando <tr> previos
+   892→  for (const cell of cells) {
+   893→    const text = cell.textContent || "";
+   894→    const normText = normalizeText(text);
+   895→    if (!normText) continue;
+   896→
+   897→    const rowIdx = getCellRowIndex(cell);
+   898→
+   899→    // 1. Coincidencia exacta (normalizada)
+   900→    if (normText === norm) {
+   901→      matches.push({ cell, rowIdx });
+   902→      continue;
+   903→    }
+   904→    // 1b. Coincidencia tipo "FOTO N" (maneja typos como "FOTO2")
+   905→    // Normaliza "FOTO 1", "FOTO1", "foto 1" → "foto1"
+   906→    const fieldPhoto = normalizePhotoLabel(label);
+   907→    const cellPhoto = normalizePhotoLabel(text);
+   908→    if (fieldPhoto && cellPhoto && fieldPhoto === cellPhoto) {
+   909→      matches.push({ cell, rowIdx });
+   910→      continue;
+   911→    }
+   912→    // 2. La etiqueta es subcadena del texto de la celda
+   913→    if (normText.includes(norm)) {
+   914→      matches.push({ cell, rowIdx });
+   915→      continue;
+   916→    }
+   917→    // 3. El texto de la celda es subcadena de la etiqueta
+   918→    if (norm.includes(normText) && normText.length >= 5) {
+   919→      matches.push({ cell, rowIdx });
+   920→      continue;
+   921→    }
+   922→    // 4. Coincidencia de prefijo (primeras 3 palabras)
+   923→    if (labelPrefix && normText.startsWith(labelPrefix)) {
+   924→      matches.push({ cell, rowIdx });
+   925→      continue;
+   926→    }
+   927→    // 5. Coincidencia de núcleo (primeras 2 palabras significativas)
+   928→    if (labelCore && normText.includes(labelCore)) {
+   929→      matches.push({ cell, rowIdx });
+   930→      continue;
+   931→    }
+   932→  }
+   933→
+   934→  return matches;
+   935→}
+   936→
+   937→function getCellRowIndex(cell: HTMLTableCellElement): number {
+   938→  const tr = cell.closest("tr");
+   939→  if (!tr) return 0;
+   940→  const table = tr.closest("table");
+   941→  if (!table) return 0;
+   942→  const allRows = Array.from(table.querySelectorAll("tr"));
+   943→  return allRows.indexOf(tr);
+   944→}
+   945→
+   946→// ============================================================
+   947→// Encontrar la celda destino para inyectar el valor
+   948→// ============================================================
+   949→
+   950→/**
+   951→ * Dada una celda que contiene la etiqueta, encuentra la celda
+   952→ * donde debe ir el valor. Estrategia:
+   953→ *
+   954→ *   1. Si la siguiente celda en la MISMA fila está vacía,
+   955→ *      usarla (ej: "TEMA A TRATAR" | <vacío>).
+   956→ *   2. Si no, buscar en la SIGUIENTE fila una celda cuyas
+   957→ *      columnas se solapen con las de la etiqueta
+   958→ *      (ej: fila 1 tiene "LUGAR" en col 0-7; fila 2 tiene
+   959→ *      <vacío> en col 0-7 → usar esa).
+   960→ *   3. Si no hay siguiente fila o no hay celda que se solape,
+   961→ *      devolver null.
+   962→ */
+   963→function findTargetCellForLabel(
+   964→  root: HTMLElement,
+   965→  tableModels: TableModels,
+   966→  match: LabelMatch
+   967→): HTMLTableCellElement | null {
+   968→  const table = match.cell.closest("table") as HTMLTableElement | null;
+   969→  if (!table) return null;
+   970→  const model = tableModels.get(table);
+   971→  if (!model) return null;
+   972→
+   973→  // Posición de columna de la celda etiqueta
+   974→  const labelCellInfo = model.cells.find((c) => c.el === match.cell);
+   975→  if (!labelCellInfo) return null;
+   976→
+   977→  // Estrategia 1: siguiente celda vacía en la misma fila
+   978→  const sameRowCells = model.cells
+   979→    .filter(
+   980→      (c) =>
+   981→        c.rowIdx === labelCellInfo.rowIdx &&
+   982→        c.colStart >= labelCellInfo.colEnd
+   983→    )
+   984→    .sort((a, b) => a.colStart - b.colStart);
+   985→
+   986→  for (const c of sameRowCells) {
+   987→    if (isEmptyCell(c.el)) {
+   988→      return c.el;
+   989→    }
+   990→  }
+   991→
+   992→  // Estrategia 2: celda en la siguiente fila que se solape
+   993→  const nextRowIdx = labelCellInfo.rowIdx + 1;
+   994→  const nextRowCells = model.cells
+   995→    .filter((c) => c.rowIdx === nextRowIdx)
+   996→    .sort((a, b) => a.colStart - b.colStart);
+   997→
+   998→  // Buscar celda cuyo rango de columnas se solape con el de
+   999→  // la etiqueta (al menos 1 columna en común)
+  1000→  for (const c of nextRowCells) {
+  1001→    const overlap = Math.min(c.colEnd, labelCellInfo.colEnd) -
+  1002→      Math.max(c.colStart, labelCellInfo.colStart);
+  1003→    if (overlap > 0 && isEmptyCell(c.el)) {
+  1004→      return c.el;
+  1005→    }
+  1006→  }
+  1007→
+  1008→  // Estrategia 3: si la etiqueta ocupa toda la fila (colStart=0,
+  1009→  // colEnd=ancho total), usar la primera celda de la siguiente
+  1010→  // fila
+  1011→  if (labelCellInfo.colStart === 0 && nextRowCells.length > 0) {
+  1012→    const firstEmpty = nextRowCells.find((c) => isEmptyCell(c.el));
+  1013→    if (firstEmpty) return firstEmpty.el;
+  1014→  }
+  1015→
+  1016→  return null;
+  1017→}
+  1018→
+  1019→function isEmptyCell(cell: HTMLTableCellElement): boolean {
+  1020→  const text = (cell.textContent || "").replace(/\s/g, "");
+  1021→  // También considerar vacío si solo tiene <br> o <p></p>
+  1022→  const hasImg = cell.querySelector("img");
+  1023→  return text.length === 0 && !hasImg;
+  1024→}
+  1025→
+  1026→// ============================================================
+  1027→// Participantes
+  1028→// ============================================================
+  1029→
+  1030→function injectParticipants(
+  1031→  root: HTMLElement,
+  1032→  tableModels: TableModels,
+  1033→  field: TemplateField,
+  1034→  value: string
+  1035→): void {
+  1036→  const rows = parseParticipants(value);
+  1037→  if (rows.length === 0) return;
+  1038→  const columns = field.columns ?? [];
+  1039→  if (columns.length === 0) return;
+  1040→
+  1041→  // Buscar la tabla cuyo encabezado contiene las columnas
+  1042→  const tables = Array.from(root.querySelectorAll("table"));
+  1043→  let targetTable: HTMLTableElement | null = null;
+  1044→  let headerRow: HTMLTableRowElement | null = null;
+  1045→
+  1046→  for (const table of tables) {
+  1047→    const firstRow = table.querySelector("tr");
+  1048→    if (!firstRow) continue;
+  1049→    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+  1050→    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || ""));
+  1051→    let matchCount = 0;
+  1052→    for (const col of columns) {
+  1053→      const normCol = normalizeText(col);
+  1054→      if (headerTexts.some((t) => t.includes(normCol) || normCol.includes(t))) {
+  1055→        matchCount++;
+  1056→      }
+  1057→    }
+  1058→    if (matchCount >= Math.ceil(columns.length / 2)) {
+  1059→      targetTable = table;
+  1060→      headerRow = firstRow;
+  1061→      break;
+  1062→    }
+  1063→  }
+  1064→
+  1065→  // Si no encontramos la tabla, crear una nueva al final
+  1066→  if (!targetTable || !headerRow) {
+  1067→    const newTable = buildParticipantsTable(field, value);
+  1068→    if (newTable) {
+  1069→      root.appendChild(document.createElement("hr"));
+  1070→      root.appendChild(newTable);
+  1071→    }
+  1072→    return;
+  1073→  }
+  1074→
+  1075→  // Asegurar que la tabla tenga <tbody>
+  1076→  let tbody = targetTable.querySelector("tbody");
+  1077→  if (!tbody) {
+  1078→    tbody = document.createElement("tbody");
+  1079→    targetTable.appendChild(tbody);
+  1080→  }
+  1081→
+  1082→  // Para los participantes diligenciados:
+  1083→  //   - Si ya existe una fila con el mismo número o cédula,
+  1084→  //     rellenar las celdas vacías (Cargo, Firma) en esa fila.
+  1085→  //   - Si no existe, agregar una fila nueva al final.
+  1086→  const headerCells = Array.from(headerRow.querySelectorAll("td, th"));
+  1087→  const colMap = mapColumnsToHeaderIndices(headerCells, columns);
+  1088→
+  1089→  for (const rowData of rows) {
+  1090→    const existingRow = findExistingParticipantRow(tbody, rowData, colMap);
+  1091→    if (existingRow) {
+  1092→      fillParticipantRow(existingRow, colMap, columns, rowData);
+  1093→    } else {
+  1094→      const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1);
+  1095→      tbody.appendChild(tr);
+  1096→    }
+  1097→  }
+  1098→}
+  1099→
+  1100→function mapColumnsToHeaderIndices(
+  1101→  headerCells: Element[],
+  1102→  columns: string[]
+  1103→): Record<string, number> {
+  1104→  const map: Record<string, number> = {};
+  1105→  headerCells.forEach((cell, idx) => {
+  1106→    const normHeader = normalizeText(cell.textContent || "");
+  1107→    for (const col of columns) {
+  1108→      const normCol = normalizeText(col);
+  1109→      if (!(col in map) && (normHeader.includes(normCol) || normCol.includes(normHeader))) {
+  1110→        map[col] = idx;
+  1111→      }
+  1112→    }
+  1113→  });
+  1114→  return map;
+  1115→}
+  1116→
+  1117→function findExistingParticipantRow(
+  1118→  tbody: HTMLTableSectionElement,
+  1119→  rowData: Record<string, string>,
+  1120→  colMap: Record<string, number>
+  1121→): HTMLTableRowElement | null {
+  1122→  const cedulaKey = Object.keys(rowData).find((k) =>
+  1123→    /cedula|c[eé]dula/i.test(k)
+  1124→  );
+  1125→  const cedula = cedulaKey ? rowData[cedulaKey] : "";
+  1126→  const nombreKey = Object.keys(rowData).find((k) =>
+  1127→    /nombre|name/i.test(k)
+  1128→  );
+  1129→  const nombre = nombreKey ? rowData[nombreKey] : "";
+  1130→
+  1131→  const rows = Array.from(tbody.querySelectorAll("tr"));
+  1132→  for (const tr of rows) {
+  1133→    const cells = Array.from(tr.querySelectorAll("td, th"));
+  1134→    // Buscar cédula
+  1135→    if (cedula) {
+  1136→      for (const cell of cells) {
+  1137→        if ((cell.textContent || "").trim() === cedula.trim()) {
+  1138→          return tr;
+  1139→        }
+  1140→      }
+  1141→    }
+  1142→    // Buscar nombre
+  1143→    if (nombre) {
+  1144→      for (const cell of cells) {
+  1145→        if ((cell.textContent || "").trim() === nombre.trim()) {
+  1146→          return tr;
+  1147→        }
+  1148→      }
+  1149→    }
+  1150→  }
+  1151→  return null;
+  1152→}
+  1153→
+  1154→function fillParticipantRow(
+  1155→  tr: HTMLTableRowElement,
+  1156→  colMap: Record<string, number>,
+  1157→  columns: string[],
+  1158→  rowData: Record<string, string>
+  1159→): void {
+  1160→  const cells = Array.from(tr.querySelectorAll("td, th"));
+  1161→  for (const col of columns) {
+  1162→    const idx = colMap[col];
+  1163→    if (idx === undefined || idx >= cells.length) continue;
+  1164→    const cell = cells[idx] as HTMLTableCellElement;
+  1165→    if (!isEmptyCell(cell)) continue; // no sobrescribir datos existentes
+  1166→    const key = findMatchingKey(rowData, col);
+  1167→    const value = key ? rowData[key] : "";
+  1168→    if (!value) continue;
+  1169→    if (/firma|signature|rubrica|r[uú]brica/i.test(col)) {
+  1170→      if (value.startsWith("data:image/")) {
+  1171→        const img = document.createElement("img");
+  1172→        img.src = value;
+  1173→        img.style.maxWidth = "90px";
+  1174→        img.style.maxHeight = "32px";
+  1175→        cell.appendChild(img);
+  1176→      } else {
+  1177→        cell.textContent = value;
+  1178→      }
+  1179→    } else {
+  1180→      cell.textContent = value;
+  1181→    }
+  1182→  }
+  1183→}
+  1184→
+  1185→function buildParticipantRow(
+  1186→  colMap: Record<string, number>,
+  1187→  columns: string[],
+  1188→  rowData: Record<string, string>,
+  1189→  rowNum: number
+  1190→): HTMLTableRowElement {
+  1191→  const tr = document.createElement("tr");
+  1192→  // Calcular número de columnas del encabezado
+  1193→  const maxIdx = Math.max(...Object.values(colMap), columns.length - 1);
+  1194→  for (let i = 0; i <= maxIdx; i++) {
+  1195→    const td = document.createElement("td");
+  1196→    // Buscar qué columna corresponde a este índice
+  1197→    const colEntry = Object.entries(colMap).find(([, idx]) => idx === i);
+  1198→    const colName = colEntry ? colEntry[0] : null;
+  1199→    if (colName) {
+  1200→      const key = findMatchingKey(rowData, colName);
+  1201→      const value = key ? rowData[key] : "";
+  1202→      if (/firma|signature|rubrica|r[uú]brica/i.test(colName)) {
+  1203→        if (value && value.startsWith("data:image/")) {
+  1204→          const img = document.createElement("img");
+  1205→          img.src = value;
+  1206→          img.style.maxWidth = "90px";
+  1207→          img.style.maxHeight = "32px";
+  1208→          td.appendChild(img);
+  1209→        } else {
+  1210→          td.textContent = value || "";
+  1211→        }
+  1212→      } else if (/n°|n\b|num/i.test(colName)) {
+  1213→        td.textContent = String(rowNum);
+  1214→      } else {
+  1215→        td.textContent = value || "";
+  1216→      }
+  1217→    } else if (i === 0) {
+  1218→      td.textContent = String(rowNum);
+  1219→    } else {
+  1220→      td.innerHTML = "&nbsp;";
+  1221→    }
+  1222→    tr.appendChild(td);
+  1223→  }
+  1224→  return tr;
+  1225→}
+  1226→
+  1227→function buildParticipantsTable(
+  1228→  field: TemplateField,
+  1229→  value: string
+  1230→): HTMLTableElement | null {
+  1231→  const rows = parseParticipants(value);
+  1232→  if (rows.length === 0) return null;
+  1233→  const columns = field.columns ?? [];
+  1234→  if (columns.length === 0) return null;
+  1235→
+  1236→  const table = document.createElement("table");
+  1237→  table.className = "rs-participants-table";
+  1238→
+  1239→  const thead = document.createElement("thead");
+  1240→  const headerRow = document.createElement("tr");
+  1241→  for (const col of columns) {
+  1242→    const th = document.createElement("th");
+  1243→    th.textContent = col;
+  1244→    headerRow.appendChild(th);
+  1245→  }
+  1246→  thead.appendChild(headerRow);
+  1247→  table.appendChild(thead);
+  1248→
+  1249→  const tbody = document.createElement("tbody");
+  1250→  const colMap: Record<string, number> = {};
+  1251→  columns.forEach((col, idx) => (colMap[col] = idx));
+  1252→  rows.forEach((rowData, idx) => {
+  1253→    const tr = buildParticipantRow(colMap, columns, rowData, idx + 1);
+  1254→    tbody.appendChild(tr);
+  1255→  });
+  1256→  table.appendChild(tbody);
+  1257→
+  1258→  return table;
+  1259→}
+  1260→
+  1261→function findMatchingKey(
+  1262→  row: Record<string, string>,
+  1263→  col: string
+  1264→): string | null {
+  1265→  const normCol = normalizeText(col);
+  1266→  if (!normCol) return null;
+  1267→  for (const key of Object.keys(row)) {
+  1268→    if (normalizeText(key) === normCol) return key;
+  1269→  }
+  1270→  for (const key of Object.keys(row)) {
+  1271→    const nk = normalizeText(key);
+  1272→    if (nk.includes(normCol) || normCol.includes(nk)) return key;
+  1273→  }
+  1274→  return null;
+  1275→}
+  1276→
+  1277→function parseParticipants(value: string): Record<string, string>[] {
+  1278→  if (!value) return [];
+  1279→  try {
+  1280→    const parsed = JSON.parse(value);
+  1281→    if (!Array.isArray(parsed)) return [];
+  1282→    return parsed.filter(
+  1283→      (r) => r && typeof r === "object" && !Array.isArray(r)
+  1284→    ) as Record<string, string>[];
+  1285→  } catch {
+  1286→    return [];
+  1287→  }
+  1288→}
+  1289→
+  1290→// ============================================================
+  1291→// CSS tipo formulario profesional
+  1292→// ============================================================
+  1293→
+  1294→function getFormStyles(): string {
+  1295→  return `
+  1296→    * { box-sizing: border-box; }
+  1297→    body, div, p, span, td, th, h1, h2, h3, h4, h5, h6, li {
+  1298→      font-family: 'Calibri', 'Arial', 'Helvetica', sans-serif;
+  1299→    }
+  1300→
+  1301→    /* Encabezados */
+  1302→    h1 {
+  1303→      font-size: 15pt;
+  1304→      color: #1a3a5c;
+  1305→      text-align: center;
+  1306→      margin: 6px 0 10px 0;
+  1307→      font-weight: bold;
+  1308→      text-transform: uppercase;
+  1309→      letter-spacing: 0.5px;
+  1310→    }
+  1311→    h2 { font-size: 13pt; color: #1a3a5c; margin: 12px 0 6px 0; font-weight: bold; }
+  1312→    h3 { font-size: 11.5pt; color: #1a3a5c; margin: 10px 0 4px 0; font-weight: bold; }
+  1313→    h4, h5, h6 { font-size: 10.5pt; color: #2a4a6c; margin: 8px 0 4px 0; font-weight: bold; }
+  1314→    p { margin: 4px 0; line-height: 1.45; }
+  1315→
+  1316→    /* Tablas: estilo formulario con bordes azules */
+  1317→    table {
+  1318→      border-collapse: collapse;
+  1319→      width: 100%;
+  1320→      margin: 8px 0 12px 0;
+  1321→      font-size: 10pt;
+  1322→    }
+  1323→    td, th {
+  1324→      border: 1px solid #4a90e2;
+  1325→      padding: 6px 8px;
+  1326→      vertical-align: middle;
+  1327→      word-wrap: break-word;
+  1328→    }
+  1329→    th {
+  1330→      background-color: #dce6f1;
+  1331→      color: #1a3a5c;
+  1332→      font-weight: bold;
+  1333→      text-align: center;
+  1334→      text-transform: uppercase;
+  1335→      font-size: 9.5pt;
+  1336→      letter-spacing: 0.3px;
+  1337→    }
+  1338→    /* La primera fila del thead siempre es encabezado destacado */
+  1339→    thead tr:first-child td,
+  1340→    thead tr:first-child th {
+  1341→      background-color: #dce6f1;
+  1342→      color: #1a3a5c;
+  1343→      font-weight: bold;
+  1344→      text-align: center;
+  1345→      text-transform: uppercase;
+  1346→    }
+  1347→    /* Filas alternadas en tbody */
+  1348→    tbody tr:nth-child(even) {
+  1349→      background-color: #f5f9ff;
+  1350→    }
+  1351→
+  1352→    /* Valores inyectados: resaltado sutil */
+  1353→    .rs-filled-value {
+  1354→      background-color: #fff7c5;
+  1355→      border-bottom: 1px dotted #999;
+  1356→      padding: 0 3px;
+  1357→      font-weight: 500;
+  1358→      color: #1a1a1a;
+  1359→      border-radius: 2px;
+  1360→    }
+  1361→    .rs-injected-img { display: inline-block; text-align: center; width: 100%; }
+  1362→    .rs-injected-img img {
+  1363→      border: 1px solid #4a90e2;
+  1364→      border-radius: 3px;
+  1365→      background: #fff;
+  1366→      padding: 2px;
+  1367→    }
+  1368→
+  1369→    /* Opción seleccionada (p.ej. "✓ Socialización") */
+  1370→    .rs-option-selected {
+  1371→      background-color: #fff7c5 !important;
+  1372→      color: #1a3a5c !important;
+  1373→      font-weight: bold !important;
+  1374→      box-shadow: inset 0 0 0 2px #4a90e2;
+  1375→    }
+  1376→
+  1377→    img { max-width: 100%; height: auto; }
+  1378→    ul, ol { margin: 4px 0 8px 0; padding-left: 22px; }
+  1379→    li { margin: 2px 0; }
+  1380→
+  1381→    td:empty::before { content: "\\00a0"; }
+  1382→  `;
+  1383→}
+  1384→
+  1385→// ============================================================
+  1386→// Extracción de metadatos del DOCX (código, versión, fecha)
+  1387→// ============================================================
+  1388→
+  1389→/**
+  1390→ * Extrae los valores de "Código", "Versión" y "Fecha de Actualización"
+  1391→ * del HTML generado por mammoth al convertir el DOCX.
+  1392→ *
+  1393→ * Busca en todas las celdas <td>/<th> patrones como:
+  1394→ *   - "Código:" seguido de un valor en la misma celda o en la siguiente
+  1395→ *   - "Versión:" seguido de un valor en la misma celda o en la siguiente
+  1396→ *   - "Fecha de Actualización:" seguido de un valor (puede estar en
+  1397→ *     la misma celda o en la siguiente fila)
+  1398→ *
+  1399→ * Devuelve un objeto con los valores encontrados (strings vacíos si no).
+  1400→ */
+  1401→function extractDocxMetadata(root: HTMLElement): { code: string; version: string; date: string } {
+  1402→  const result = { code: "", version: "", date: "" };
+  1403→  const cells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1404→
+  1405→  // Patrones regex para detectar cada campo y extraer el valor
+  1406→  // Estrategia 1: "Código: GS-FR-04" (valor en la misma celda)
+  1407→  // Estrategia 2: "Código:" en una celda, "GS-FR-04" en la siguiente celda
+  1408→  const patterns: Array<{ key: keyof typeof result; label: RegExp; valueInSameCell: RegExp; labelTest: RegExp }> = [
+  1409→    {
+  1410→      key: "code",
+  1411→      label: /c[oó]digo\s*:\s*/i,
+  1412→      labelTest: /c[oó]digo\s*:?\s*/i,
+  1413→      // Valor típico: letras, números, guiones (ej: GS-FR-04)
+  1414→      valueInSameCell: /c[oó]digo\s*:\s*([A-Z]{1,6}[-_]?\d{0,3}[A-Z0-9-_]*)/i,
+  1415→    },
+  1416→    {
+  1417→      key: "version",
+  1418→      label: /versi[oó]n\s*:\s*/i,
+  1419→      labelTest: /versi[oó]n\s*:?\s*/i,
+  1420→      // Valor típico: 1-3 dígitos (ej: 03, 1, 12)
+  1421→      valueInSameCell: /versi[oó]n\s*:\s*(\d{1,3})/i,
+  1422→    },
+  1423→    {
+  1424→      key: "date",
+  1425→      label: /fecha\s*(de\s*actualizaci[oó]n)?\s*:\s*/i,
+  1426→      labelTest: /fecha\s*(de\s*actualizaci[oó]n)?\s*:?\s*/i,
+  1427→      // Valor típico: "02 de febrero de 2026" o "02/02/2026" o "2026-02-02"
+  1428→      valueInSameCell: /fecha\s*(de\s*actualizaci[oó]n)?\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2})/i,
+  1429→    },
+  1430→  ];
+  1431→
+  1432→  for (const { key, label, valueInSameCell, labelTest } of patterns) {
+  1433→    let found = false;
+  1434→    for (let i = 0; i < cells.length && !found; i++) {
+  1435→      const cell = cells[i];
+  1436→      const text = (cell.textContent || "").trim();
+  1437→
+  1438→      // Estrategia 1: valor en la misma celda ("Código: GS-FR-04")
+  1439→      const matchSame = text.match(valueInSameCell);
+  1440→      if (matchSame && matchSame[1]) {
+  1441→        result[key] = matchSame[1].trim();
+  1442→        found = true;
+  1443→        continue;
+  1444→      }
+  1445→
+  1446→      // Estrategia 2: label en esta celda, valor en la siguiente celda
+  1447→      if (label.test(text)) {
+  1448→        // Quitar el label del texto de esta celda; si queda algo, es el valor
+  1449→        const remainder = text.replace(labelTest, "").trim();
+  1450→        if (remainder && remainder.length <= 50) {
+  1451→          result[key] = remainder;
+  1452→          found = true;
+  1453→          continue;
+  1454→        }
+  1455→        // Si no hay valor en esta celda, buscar en la siguiente celda
+  1456→        if (i + 1 < cells.length) {
+  1457→          const nextCell = cells[i + 1];
+  1458→          const nextText = (nextCell.textContent || "").trim();
+  1459→          if (nextText && nextText.length <= 50 && !labelTest.test(nextText)) {
+  1460→            result[key] = nextText;
+  1461→            found = true;
+  1462→            continue;
+  1463→          }
+  1464→        }
+  1465→      }
+  1466→    }
+  1467→  }
+  1468→
+  1469→  return result;
+  1470→}
+  1471→
+  1472→// ============================================================
+  1473→// Encabezado de página (header de 3 columnas)
+  1474→// ============================================================
+  1475→
+  1476→/**
+  1477→ * Dibuja el encabezado en la página actual del PDF.
+  1478→ *
+  1479→ * Layout de 3 columnas:
+  1480→ *   [Logo + nombre + tagline] | [Título centrado] | [Código / Versión / Fecha]
+  1481→ *
+  1482→ * - Una línea horizontal separa el header del contenido.
+  1483→ * - Dos líneas verticales separan las 3 columnas.
+  1484→ * - El logo se dibuja como imagen (PNG o JPEG) en la esquina
+  1485→ *   superior izquierda con tamaño 38x38pt.
+  1486→ */
+  1487→function drawHeader(
+  1488→  pdf: any,
+  1489→  config: HeaderConfig,
+  1490→  pageWidth: number,
+  1491→  pageHeight: number,
+  1492→  headerHeight: number,
+  1493→  logoImg: string | null,
+  1494→  logoFormat: "PNG" | "JPEG",
+  1495→  _pageNum: number
+  1496→): void {
+  1497→  const margin = 32;
+  1498→  const headerTop = pageHeight; // y superior (jsPDF: y crece hacia arriba)
+  1499→  const headerBottom = pageHeight - headerHeight; // y inferior del header
+  1500→  const innerTop = headerTop - 8;
+  1501→  const innerBottom = headerBottom + 8;
+  1502→
+  1503→  // Fondo blanco del header (por si la imagen de fondo se asoma)
+  1504→  pdf.setFillColor(255, 255, 255);
+  1505→  pdf.rect(0, headerBottom, pageWidth, headerHeight, "F");
+  1506→
+  1507→  // Línea horizontal inferior (separa header del contenido)
+  1508→  pdf.setDrawColor(150, 150, 150);
+  1509→  pdf.setLineWidth(0.6);
+  1510→  pdf.line(margin, headerBottom, pageWidth - margin, headerBottom);
+  1511→
+  1512→  // Divisiones verticales entre columnas
+  1513→  const col1Width = (pageWidth - 2 * margin) * 0.28;
+  1514→  const col2Width = (pageWidth - 2 * margin) * 0.46;
+  1515→  const col3Width = (pageWidth - 2 * margin) * 0.26;
+  1516→  const col1End = margin + col1Width;
+  1517→  const col2End = col1End + col2Width;
+  1518→  pdf.setDrawColor(200, 200, 200);
+  1519→  pdf.setLineWidth(0.4);
+  1520→  pdf.line(col1End, innerTop, col1End, innerBottom);
+  1521→  pdf.line(col2End, innerTop, col2End, innerBottom);
+  1522→
+  1523→  // ===== Columna 1: Solo logo (sin nombre de empresa) =====
+  1524→  let logoW = 0;
+  1525→  if (logoImg) {
+  1526→    try {
+  1527→      const logoSize = 44;
+  1528→      // Centrar verticalmente el logo en el header
+  1529→      const logoY = headerBottom + (headerHeight - logoSize) / 2;
+  1530→      pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
+  1531→      logoW = logoSize + 8;
+  1532→    } catch (e) {
+  1533→      console.warn("[docx-fill-pdf] error dibujando logo:", e);
+  1534→    }
+  1535→  }
+  1536→  // Nota: NO se dibuja el nombre de la empresa ni el tagline,
+  1537→  // per requerimiento del usuario (solo el logo en el header).
+  1538→  // Los valores companyName y tagline del HeaderConfig se ignoran.
+  1539→
+  1540→  // ===== Columna 2: Título centrado (grande, negrita, mayúsculas) =====
+  1541→  const title = (config.title || "").trim().toUpperCase();
+  1542→  if (title) {
+  1543→    pdf.setFont("helvetica", "bold");
+  1544→    pdf.setFontSize(13);
+  1545→    pdf.setTextColor(0, 0, 0);
+  1546→    const titleLines = pdf.splitTextToSize(title, col2Width - 20);
+  1547→    const col2Center = (col1End + col2End) / 2;
+  1548→    const lineHeight = 14;
+  1549→    const totalH = titleLines.length * lineHeight;
+  1550→    const startY = headerBottom + (headerHeight + totalH) / 2 - 4;
+  1551→    titleLines.forEach((line: string, i: number) => {
+  1552→      const w = pdf.getTextWidth(line);
+  1553→      pdf.text(line, col2Center - w / 2, startY - i * lineHeight);
+  1554→    });
+  1555→  }
+  1556→
+  1557→  // ===== Columna 3: Código / Versión / Fecha =====
+  1558→  const col3X = col2End + 8;
+  1559→  let textY3 = innerTop - 4;
+  1560→  pdf.setFont("helvetica", "normal");
+  1561→  pdf.setFontSize(8);
+  1562→  pdf.setTextColor(60, 60, 60);
+  1563→
+  1564→  if (config.code) {
+  1565→    pdf.setFont("helvetica", "bold");
+  1566→    pdf.text("Código:", col3X, textY3);
+  1567→    pdf.setFont("helvetica", "normal");
+  1568→    pdf.text(config.code, col3X + 38, textY3);
+  1569→    textY3 -= 11;
+  1570→  }
+  1571→  if (config.version) {
+  1572→    pdf.setFont("helvetica", "bold");
+  1573→    pdf.text("Versión:", col3X, textY3);
+  1574→    pdf.setFont("helvetica", "normal");
+  1575→    pdf.text(config.version, col3X + 38, textY3);
+  1576→    textY3 -= 11;
+  1577→  }
+  1578→  if (config.date) {
+  1579→    pdf.setFont("helvetica", "bold");
+  1580→    pdf.text("Fecha de Actualización:", col3X, textY3);
+  1581→    textY3 -= 10;
+  1582→    pdf.setFont("helvetica", "normal");
+  1583→    pdf.text(config.date, col3X, textY3);
+  1584→  }
+  1585→}
+  1586→
+  1587→// ============================================================
+  1588→// Utilidades
+  1589→// ============================================================
+  1590→
+  1591→function normalizeText(s: string): string {
+  1592→  return (s || "")
+  1593→    .toLowerCase()
+  1594→    .normalize("NFD")
+  1595→    .replace(/[\u0300-\u036f]/g, "")
+  1596→    .replace(/[:：.\-_*]+$/g, "")
+  1597→    .replace(/[_\s]+/g, " ")
+  1598→    .trim();
+  1599→}
+  1600→
+  1601→function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
+  1602→  const idx = dataUrl.indexOf(",");
+  1603→  const base64 = idx >= 0 ? dataUrl.substring(idx + 1) : dataUrl;
+  1604→  const bin = atob(base64);
+  1605→  const bytes = new Uint8Array(bin.length);
+  1606→  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  1607→  return bytes.buffer;
+  1608→}
+  1609→
+  1610→function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  1611→  const bytes = new Uint8Array(buffer);
+  1612→  let s = "";
+  1613→  const chunkSize = 0x8000;
+  1614→  for (let i = 0; i < bytes.length; i += chunkSize) {
+  1615→    const chunk = bytes.subarray(i, i + chunkSize);
+  1616→    s += String.fromCharCode.apply(null, Array.from(chunk));
+  1617→  }
+  1618→  return btoa(s);
+  1619→}
+  1620→
