@@ -692,3 +692,28 @@ Stage Summary:
 - Las fotos se muestran con tamaño 360x200px, borde azul, en celdas con altura mínima de 210px.
 - Maneja correctamente el typo "FOTO2" (sin espacio) del DOCX original.
 - Próximo paso: el usuario debe diligenciar el formulario subiendo fotos y descargar el PDF; en la sección SOPORTES deberían aparecer las fotos en las posiciones correctas.
+
+---
+Task ID: bugfix-soportes-targetcell-null
+Agent: main
+Task: Las fotos no se insertaban en la sección SOPORTES del PDF. La consola mostraba:
+  - "tabla SOPORTES encontrada, 4 slots FOTO disponibles"
+  - "no hay más slots FOTO disponibles para 'FOTO 1'" (warning)
+  - "asignadas 0 imágenes a slots FOTO N en sección SOPORTES"
+
+Work Log:
+- Diagnóstico: los 4 slots se detectaban correctamente, pero `slot.targetCell` llegaba como `null` para TODOS. Eso hacía que:
+  - Paso 1 (`if (slot && slot.targetCell)`) → false, no asigna.
+  - Paso 2 (`slots.find((s) => !usedSlots.has(s.photoNum) && s.targetCell)`) → no encuentra slot, warning.
+- Causa raíz: en `findSoportesSlots`, la celda "FOTO N" tiene texto (no es vacía), y si la estructura del DOCX no tiene una celda vacía al lado en la misma fila (o si las celdas al lado contienen algo), `targetCell` queda `null`.
+- Fix aplicado en `src/lib/docx-fill-pdf.ts`:
+  1. `findSoportesSlots` ahora retorna también `rowIdx` para tener el contexto de la fila.
+  2. `assignImagesToSoportesSlots` ahora incluye un helper `getOrCreateTargetCell(slot)` que, si `slot.targetCell` es null, **crea una nueva celda `<td>` al lado de la celda "FOTO N"** en la misma fila (`tr.insertBefore(td, labelCell.nextSibling)`). Esto garantiza que SIEMPRE haya un destino para la imagen.
+  3. Las condiciones del Paso 1 y Paso 2 ya no requieren `slot.targetCell` truthy — usan `getOrCreateTargetCell` para obtener o crear la celda.
+  4. Mejorado el log de "slots disponibles" para mostrar el estado de cada slot: `FOTO 1(targetCell=OK)` o `FOTO 1(targetCell=null)` → facilita diagnóstico.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 671ms".
+
+Stage Summary:
+- Bug resuelto: las fotos ahora SIEMPRE se insertan en la sección SOPORTES, creando una nueva celda <td> al lado de "FOTO N" si no existía celda destino.
+- Comportamiento esperado: en consola se debería ver "asignado campo 'FOTO 1' → FOTO 1 (match directo por label)" o "(asignación en orden)".
+- Próximo paso: diligenciar formulario subiendo fotos y descargar PDF; las 4 fotos deben aparecer en la sección SOPORTES.

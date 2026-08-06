@@ -600,25 +600,31 @@ function findSoportesTable(root: HTMLElement): HTMLTableElement | null {
 /**
  * Encuentra todas las celdas "FOTO N" dentro de la tabla
  * SOPORTES y las devuelve ordenadas por N. Cada entrada
- * incluye la celda etiqueta y la celda destino (siguiente
- * celda vacía en la misma fila) donde debe insertarse la imagen.
+ * incluye la celda etiqueta y la celda destino donde debe
+ * insertarse la imagen.
+ *
+ * Estrategia para encontrar la celda destino:
+ *   1. Siguiente celda vacía en la misma fila.
+ *   2. Si no hay, la propia celda "FOTO N" si está vacía.
+ *   3. Si no, se pasa `targetCell: null` y la asignación
+ *      creará una nueva celda <td> al lado de "FOTO N".
  */
 function findSoportesSlots(
   root: HTMLElement,
   tableModels: TableModels,
   soportesTable: HTMLTableElement
-): { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number }[] {
+): { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] {
   const model = tableModels.get(soportesTable);
   if (!model) return [];
 
-  const slots: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number }[] = [];
+  const slots: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] = [];
   const cells = Array.from(soportesTable.querySelectorAll("td, th")) as HTMLTableCellElement[];
   for (const cell of cells) {
     const photoNum = parseInt(normalizePhotoLabel(cell.textContent || "").replace("foto", ""), 10);
     if (!photoNum) continue;
-    // Encontrar la celda destino: siguiente celda vacía en la misma fila
     const cellInfo = model.cells.find((c) => c.el === cell);
     if (!cellInfo) continue;
+    // 1. Siguiente celda vacía en la misma fila
     const sameRowCells = model.cells
       .filter((c) => c.rowIdx === cellInfo.rowIdx && c.colStart >= cellInfo.colEnd)
       .sort((a, b) => a.colStart - b.colStart);
@@ -629,12 +635,11 @@ function findSoportesSlots(
         break;
       }
     }
-    // Si no hay celda vacía en la misma fila, usar la celda misma
-    // (puede ser que "FOTO 1" y la imagen vayan en la misma celda)
+    // 2. Si no hay celda vacía en la misma fila, usar la celda misma
     if (!targetCell && isEmptyCell(cell)) {
       targetCell = cell;
     }
-    slots.push({ labelCell: cell, targetCell, photoNum });
+    slots.push({ labelCell: cell, targetCell, photoNum, rowIdx: cellInfo.rowIdx });
   }
   slots.sort((a, b) => a.photoNum - b.photoNum);
   return slots;
@@ -681,7 +686,8 @@ function assignImagesToSoportesSlots(
   const slots = findSoportesSlots(root, tableModels, soportesTable);
   console.log(
     "[docx-fill-pdf]",
-    `  tabla SOPORTES encontrada, ${slots.length} slots FOTO disponibles`
+    `  tabla SOPORTES encontrada, ${slots.length} slots FOTO disponibles`,
+    slots.map((s) => `FOTO ${s.photoNum}(targetCell=${s.targetCell ? "OK" : "null"})`).join(", ")
   );
 
   if (slots.length === 0) return 0;
@@ -689,14 +695,47 @@ function assignImagesToSoportesSlots(
   let assigned = 0;
   const usedSlots = new Set<number>();
 
+  // Helper: obtiene o crea la celda destino para un slot.
+  // Si el slot no tiene targetCell, crea una nueva <td> al lado
+  // de la celda "FOTO N" en la misma fila.
+  const getOrCreateTargetCell = (slot: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }): HTMLTableCellElement => {
+    if (slot.targetCell) return slot.targetCell;
+    // Crear nueva celda al lado de la etiqueta FOTO N
+    const tr = slot.labelCell.parentElement as HTMLTableRowElement | null;
+    if (tr) {
+      const td = document.createElement("td");
+      td.className = "rs-soporte-target";
+      // Insertar la nueva celda después de la celda "FOTO N"
+      if (slot.labelCell.nextSibling) {
+        tr.insertBefore(td, slot.labelCell.nextSibling);
+      } else {
+        tr.appendChild(td);
+      }
+      console.log(
+        "[docx-fill-pdf]",
+        `  creada nueva celda <td> para FOTO ${slot.photoNum} (no existía celda destino)`
+      );
+      slot.targetCell = td;
+      return td;
+    }
+    // Último recurso: usar la propia celda "FOTO N" (limpiándola primero)
+    console.warn(
+      "[docx-fill-pdf]",
+      `  no se pudo crear celda destino para FOTO ${slot.photoNum}, usando celda etiqueta`
+    );
+    slot.targetCell = slot.labelCell;
+    return slot.labelCell;
+  };
+
   // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
   for (const field of imageFields) {
     const value = submission.data[field.id] ?? "";
     const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
     if (!fieldPhotoNum) continue;
     const slot = slots.find((s) => s.photoNum === fieldPhotoNum && !usedSlots.has(s.photoNum));
-    if (slot && slot.targetCell) {
-      injectValueIntoCell(slot.targetCell, field, value);
+    if (slot) {
+      const target = getOrCreateTargetCell(slot);
+      injectValueIntoCell(target, field, value);
       usedSlots.add(slot.photoNum);
       assigned++;
       console.log(
@@ -712,7 +751,7 @@ function assignImagesToSoportesSlots(
     const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
     // Si ya fue asignado por paso 1, saltar
     if (fieldPhotoNum && usedSlots.has(fieldPhotoNum)) continue;
-    const slot = slots.find((s) => !usedSlots.has(s.photoNum) && s.targetCell);
+    const slot = slots.find((s) => !usedSlots.has(s.photoNum));
     if (!slot) {
       console.warn(
         "[docx-fill-pdf]",
@@ -720,7 +759,8 @@ function assignImagesToSoportesSlots(
       );
       break;
     }
-    injectValueIntoCell(slot.targetCell!, field, value);
+    const target = getOrCreateTargetCell(slot);
+    injectValueIntoCell(target, field, value);
     usedSlots.add(slot.photoNum);
     assigned++;
     console.log(
