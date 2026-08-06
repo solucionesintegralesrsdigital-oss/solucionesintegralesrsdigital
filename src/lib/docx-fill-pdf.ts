@@ -1040,10 +1040,16 @@ function injectParticipants(
   const columns = field.columns ?? [];
   if (columns.length === 0) return;
 
-  // Buscar la tabla cuyo encabezado contiene las columnas
+  // Buscar TODAS las tablas cuyo encabezado coincide con las columnas de
+  // participantes. El DOCX original puede tener varias tablas idénticas
+  // (una vacía como plantilla y otra con datos de ejemplo). Debemos:
+  //   - Quedarnos con UNA sola tabla (la primera que tenga filas vacías
+  //     rellenables, o la primera si todas están vacías).
+  //   - Rellenar/agregar las filas en esa tabla.
+  //   - ELIMINAR las demás tablas duplicadas para que no aparezcan
+  //     vacías en el PDF.
   const tables = Array.from(root.querySelectorAll("table"));
-  let targetTable: HTMLTableElement | null = null;
-  let headerRow: HTMLTableRowElement | null = null;
+  const matchingTables: { table: HTMLTableElement; headerRow: HTMLTableRowElement }[] = [];
 
   for (const table of tables) {
     const firstRow = table.querySelector("tr");
@@ -1058,9 +1064,60 @@ function injectParticipants(
       }
     }
     if (matchCount >= Math.ceil(columns.length / 2)) {
-      targetTable = table;
-      headerRow = firstRow;
-      break;
+      matchingTables.push({ table, headerRow: firstRow });
+    }
+  }
+
+  let targetTable: HTMLTableElement | null = null;
+  let headerRow: HTMLTableRowElement | null = null;
+
+  if (matchingTables.length > 0) {
+    // Elegir la tabla objetivo: preferir una que tenga al menos una fila
+    // vacía (donde podamos inyectar los datos del participante). Si no,
+    // usar la primera.
+    for (const { table, headerRow: hr } of matchingTables) {
+      const tbody = table.querySelector("tbody");
+      if (tbody) {
+        const rowsInTbody = Array.from(tbody.querySelectorAll("tr"));
+        // Una fila "vacía" es una fila con celdas vacías o solo con el número
+        const hasEmptyRow = rowsInTbody.some((tr) => {
+          const cells = Array.from(tr.querySelectorAll("td"));
+          if (cells.length === 0) return false;
+          // Si todas las celdas están vacías o solo la primera tiene un número
+          return cells.every((c, i) => {
+            const txt = (c.textContent || "").trim();
+            return i === 0 ? /^\d*$/.test(txt) : txt === "";
+          });
+        });
+        if (hasEmptyRow || rowsInTbody.length === 0) {
+          targetTable = table;
+          headerRow = hr;
+          break;
+        }
+      } else {
+        // Sin tbody: tabla vacía con solo encabezado
+        targetTable = table;
+        headerRow = hr;
+        break;
+      }
+    }
+    // Fallback: si ninguna tabla tuvo filas vacías, usar la primera
+    if (!targetTable) {
+      targetTable = matchingTables[0].table;
+      headerRow = matchingTables[0].headerRow;
+    }
+
+    // Eliminar las demás tablas duplicadas (todas menos la elegida)
+    for (const { table } of matchingTables) {
+      if (table !== targetTable) {
+        const parent = table.parentElement;
+        if (parent) {
+          parent.removeChild(table);
+          console.log(
+            "[docx-fill-pdf] injectParticipants: tabla duplicada eliminada."
+          );
+        }
+      }
     }
   }
 
@@ -1086,6 +1143,44 @@ function injectParticipants(
   if (!tbody) {
     tbody = document.createElement("tbody");
     targetTable.appendChild(tbody);
+  }
+
+  // ============================================================
+  // Limpiar filas vacías preexistentes en la tabla objetivo.
+  // ============================================================
+  // El DOCX original suele venir con filas "plantilla" vacías (solo con
+  // el número, o completamente vacías) que el usuario no diligenció.
+  // Esas filas no deben aparecer en el PDF final, así que las removemos
+  // antes de insertar las filas diligenciadas.
+  const preExistingRows = Array.from(tbody.querySelectorAll("tr"));
+  let removedCount = 0;
+  for (const tr of preExistingRows) {
+    const cells = Array.from(tr.querySelectorAll("td"));
+    if (cells.length === 0) {
+      // Fila sin celdas: eliminar
+      tbody.removeChild(tr);
+      removedCount++;
+      continue;
+    }
+    // Verificar si la fila está vacía: todas las celdas vacías, o solo la
+    // primera con un número (caso típico de plantilla).
+    const isEmpty = cells.every((c, i) => {
+      const txt = (c.textContent || "").trim();
+      // La primera celda puede tener un número (N°) que igual cuenta como vacía
+      if (i === 0 && /^\d+$/.test(txt)) return true;
+      return txt === "" || txt === "&nbsp;";
+    });
+    // También verificar que no tenga imágenes (firmas ya cargadas)
+    const hasImages = cells.some((c) => c.querySelector("img"));
+    if (isEmpty && !hasImages) {
+      tbody.removeChild(tr);
+      removedCount++;
+    }
+  }
+  if (removedCount > 0) {
+    console.log(
+      `[docx-fill-pdf] injectParticipants: ${removedCount} filas vacías preexistentes eliminadas.`
+    );
   }
 
   // Para los participantes diligenciados:

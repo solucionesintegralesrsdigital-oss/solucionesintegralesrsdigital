@@ -859,3 +859,30 @@ Stage Summary:
 - La tabla de asistentes ahora se reposiciona automáticamente debajo de la sección "OBJETIVO DE LA ACTIVIDAD" en el PDF generado, sin importar su ubicación original en el DOCX.
 - Si el documento no contiene la palabra "objetivo", la tabla se queda en su posición original (o se agrega al final si no existía).
 - Próximo paso: diligenciar formulario con participantes y descargar PDF; la tabla debe aparecer justo después de la sección OBJETIVO DE LA ACTIVIDAD.
+
+---
+Task ID: remove-empty-participants-table
+Agent: main
+Task: El usuario reporta "en el pdf generado muestra la tabla vacía y la tabla diligenciada, solo debe mostrar la tabla diligenciada". El DOCX original contiene múltiples tablas con el mismo encabezado (N° | NOMBRE | CÉDULA | CARGO | FIRMA): una vacía como plantilla y otra con datos. El código anterior solo rellenaba la primera tabla encontrada y dejaba las demás visibles en el PDF.
+
+Work Log:
+- Análisis del código existente: `injectParticipants` solo buscaba la PRIMERA tabla con encabezado coincidente y la rellenaba. Las demás tablas duplicadas (vacías) se quedaban en el documento y aparecían en el PDF.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+  1. **Buscar TODAS las tablas coincidentes**: en lugar de parar en la primera, se recopilan todas las tablas cuyo encabezado coincide con las columnas de participantes en `matchingTables[]`.
+  2. **Elegir la mejor tabla objetivo**: se prefiere una tabla que tenga al menos una fila vacía rellenable (donde la primera celda es un número y las demás están vacías), o una tabla sin tbody (solo encabezado). Si ninguna cumple, se usa la primera.
+  3. **Eliminar las tablas duplicadas**: todas las demás tablas en `matchingTables` (excepto la elegida) se remueven del DOM con `parent.removeChild(table)`.
+  4. **Limpiar filas vacías preexistentes**: antes de insertar las filas diligenciadas, se eliminan las filas "plantilla" vacías que ya estaban en la tabla elegida (filas con todas las celdas vacías, o donde solo la primera celda tiene un número). Esto previene que aparezcan filas vacías al inicio de la tabla diligenciada.
+     - Una fila se considera vacía si: todas las celdas están vacías, o solo la primera tiene un número (N°), y no contiene imágenes (firmas ya cargadas).
+  5. **Logging**: mensajes informativos sobre tablas duplicadas eliminadas y filas vacías removidas.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 705ms".
+
+Stage Summary:
+- El PDF generado ahora muestra UNA SOLA tabla de asistentes (la diligenciada), sin duplicados vacíos.
+- Lógica:
+  - Encuentra todas las tablas con encabezado de participantes.
+  - Elige la mejor (con filas vacías rellenables o la primera).
+  - Elimina las demás del DOM.
+  - Limpia las filas vacías preexistentes en la tabla elegida.
+  - Inserta las filas diligenciadas.
+  - Reposiciona la tabla debajo de la sección OBJETIVO DE LA ACTIVIDAD.
+- Próximo paso: diligenciar formulario con participantes y descargar PDF; debe aparecer una sola tabla con los participantes diligenciados, sin tablas vacías adicionales.
