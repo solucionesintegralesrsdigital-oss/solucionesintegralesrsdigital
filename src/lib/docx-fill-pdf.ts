@@ -128,6 +128,18 @@ export async function generateFilledPdfFromDocx(
       tablesAfter[0]?.querySelectorAll("tr").length
     );
 
+    // 3b. Extraer metadatos (código, versión, fecha) del HTML del DOCX
+    // para usarlos en el encabezado de cada página del PDF.
+    console.log(LOG_PREFIX, "Paso 3b: extrayendo metadatos del DOCX...");
+    const docxMetadata = extractDocxMetadata(root);
+    console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
+    // Sobrescribir headerConfig con los valores del DOCX (si existen)
+    if (headerConfig) {
+      if (docxMetadata.code) headerConfig.code = docxMetadata.code;
+      if (docxMetadata.version) headerConfig.version = docxMetadata.version;
+      if (docxMetadata.date) headerConfig.date = docxMetadata.date;
+    }
+
     // 4. Construir un mapa de celdas por fila con posiciones
     // acumuladas de colspan, para poder ubicar celdas destino.
     console.log(LOG_PREFIX, "Paso 4: construyendo table model...");
@@ -295,26 +307,34 @@ export async function generateFilledPdfFromDocx(
         drawHeader(pdf, headerConfig, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum);
       };
 
-      // Página 1
+      // ============================================================
+      // Paginación con header en cada página
+      // ============================================================
+      // En jsPDF, el origen (0,0) es la esquina INFERIOR izquierda y
+      // `y` crece hacia ARRIBA. addImage coloca la imagen con su
+      // esquina INFERIOR izquierda en (x, y).
+      //
+      // El header se dibuja en y = contentHeight..pageHeight (parte
+      // SUPERIOR de la página). El área de contenido visible es
+      // y = 0..contentHeight.
+      //
+      // Para que la página N muestre el slice N del canvas (cada
+      // slice = contentHeight), la imagen se coloca con:
+      //   y = N * contentHeight - imgHeight
+      //
+      // Esto hace que:
+      //   - Página 1: y_img = 0 (superior del canvas) en y_page = contentHeight
+      //     (justo debajo del header). ✓
+      //   - Página N: y_img = (N-1)*contentHeight en y_page = contentHeight. ✓
+      //
+      // IMPORTANTE: la imagen se dibuja PRIMERO, y el header DESPUÉS,
+      // para que el header pise cualquier parte de la imagen que se
+      // asome en el área del header.
+
+      // Página 1: imagen primero, luego header
+      const position1 = 1 * contentHeight - imgHeight;
+      pdf.addImage(imgData, "JPEG", 0, position1, imgWidth, imgHeight);
       drawHeaderOnCurrentPage(1);
-      // El contenido se coloca empezando en y=0 (bottom). La imagen
-      // tiene altura imgHeight, su parte superior está en y=imgHeight.
-      // Queremos que la parte visible del contenido empiece justo
-      // debajo del header. Para ello, colocamos la imagen con un
-      // offset tal que el contenido empiece en y=contentHeight-? :
-      //   - Imagen en y=0, su parte superior en y=imgHeight.
-      //   - Page visible: y=0 a y=pageHeight.
-      //   - Header se dibuja en y=contentHeight a y=pageHeight (no pisa imagen visible porque la imagen solo llega hasta y=0..imgHeight abajo).
-      // Sin embargo, el área visible bajo el header es y=0 a y=contentHeight
-      // que muestra la parte inferior de la imagen. Queremos que
-      // muestre la parte SUPERIOR del contenido (donde está el inicio
-      // del DOCX). Por eso usamos la lógica de "scroll" colocando
-      // la imagen con offset positivo en page 1:
-      //   position = imgHeight - contentHeight (top of image at y=imgHeight, bottom at y=imgHeight-contentHeight)
-      //   pero solo se ve y=0 a y=pageHeight... eso mostraría y=imgHeight-contentHeight a y=imgHeight (top contentHeight).
-      // No, mejor seguir el patrón original: position = 0 y dejar
-      // que el header pise la parte superior de la imagen.
-      pdf.addImage(imgData, "JPEG", 0, 0 - 0, imgWidth, imgHeight);
       let heightLeft = imgHeight - contentHeight;
       console.log(LOG_PREFIX, "  página 1 agregada (con header)");
 
@@ -322,12 +342,10 @@ export async function generateFilledPdfFromDocx(
       while (heightLeft > 0) {
         pageNum++;
         pdf.addPage();
-        drawHeaderOnCurrentPage(pageNum);
-        // Posición de la imagen: en página N (1-indexed), queremos
-        // mostrar el slice N del contenido (cada slice = contentHeight).
-        // position = -(N-1) * contentHeight
-        const position = -(pageNum - 1) * contentHeight;
+        // Posición de la imagen en página N: y = N*contentHeight - imgHeight
+        const position = pageNum * contentHeight - imgHeight;
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+        drawHeaderOnCurrentPage(pageNum);
         heightLeft -= contentHeight;
       }
       console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
@@ -1365,6 +1383,93 @@ function getFormStyles(): string {
 }
 
 // ============================================================
+// Extracción de metadatos del DOCX (código, versión, fecha)
+// ============================================================
+
+/**
+ * Extrae los valores de "Código", "Versión" y "Fecha de Actualización"
+ * del HTML generado por mammoth al convertir el DOCX.
+ *
+ * Busca en todas las celdas <td>/<th> patrones como:
+ *   - "Código:" seguido de un valor en la misma celda o en la siguiente
+ *   - "Versión:" seguido de un valor en la misma celda o en la siguiente
+ *   - "Fecha de Actualización:" seguido de un valor (puede estar en
+ *     la misma celda o en la siguiente fila)
+ *
+ * Devuelve un objeto con los valores encontrados (strings vacíos si no).
+ */
+function extractDocxMetadata(root: HTMLElement): { code: string; version: string; date: string } {
+  const result = { code: "", version: "", date: "" };
+  const cells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+
+  // Patrones regex para detectar cada campo y extraer el valor
+  // Estrategia 1: "Código: GS-FR-04" (valor en la misma celda)
+  // Estrategia 2: "Código:" en una celda, "GS-FR-04" en la siguiente celda
+  const patterns: Array<{ key: keyof typeof result; label: RegExp; valueInSameCell: RegExp; labelTest: RegExp }> = [
+    {
+      key: "code",
+      label: /c[oó]digo\s*:\s*/i,
+      labelTest: /c[oó]digo\s*:?\s*/i,
+      // Valor típico: letras, números, guiones (ej: GS-FR-04)
+      valueInSameCell: /c[oó]digo\s*:\s*([A-Z]{1,6}[-_]?\d{0,3}[A-Z0-9-_]*)/i,
+    },
+    {
+      key: "version",
+      label: /versi[oó]n\s*:\s*/i,
+      labelTest: /versi[oó]n\s*:?\s*/i,
+      // Valor típico: 1-3 dígitos (ej: 03, 1, 12)
+      valueInSameCell: /versi[oó]n\s*:\s*(\d{1,3})/i,
+    },
+    {
+      key: "date",
+      label: /fecha\s*(de\s*actualizaci[oó]n)?\s*:\s*/i,
+      labelTest: /fecha\s*(de\s*actualizaci[oó]n)?\s*:?\s*/i,
+      // Valor típico: "02 de febrero de 2026" o "02/02/2026" o "2026-02-02"
+      valueInSameCell: /fecha\s*(de\s*actualizaci[oó]n)?\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}-\d{2}-\d{2})/i,
+    },
+  ];
+
+  for (const { key, label, valueInSameCell, labelTest } of patterns) {
+    let found = false;
+    for (let i = 0; i < cells.length && !found; i++) {
+      const cell = cells[i];
+      const text = (cell.textContent || "").trim();
+
+      // Estrategia 1: valor en la misma celda ("Código: GS-FR-04")
+      const matchSame = text.match(valueInSameCell);
+      if (matchSame && matchSame[1]) {
+        result[key] = matchSame[1].trim();
+        found = true;
+        continue;
+      }
+
+      // Estrategia 2: label en esta celda, valor en la siguiente celda
+      if (label.test(text)) {
+        // Quitar el label del texto de esta celda; si queda algo, es el valor
+        const remainder = text.replace(labelTest, "").trim();
+        if (remainder && remainder.length <= 50) {
+          result[key] = remainder;
+          found = true;
+          continue;
+        }
+        // Si no hay valor en esta celda, buscar en la siguiente celda
+        if (i + 1 < cells.length) {
+          const nextCell = cells[i + 1];
+          const nextText = (nextCell.textContent || "").trim();
+          if (nextText && nextText.length <= 50 && !labelTest.test(nextText)) {
+            result[key] = nextText;
+            found = true;
+            continue;
+          }
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+// ============================================================
 // Encabezado de página (header de 3 columnas)
 // ============================================================
 
@@ -1415,11 +1520,11 @@ function drawHeader(
   pdf.line(col1End, innerTop, col1End, innerBottom);
   pdf.line(col2End, innerTop, col2End, innerBottom);
 
-  // ===== Columna 1: Logo + nombre + tagline =====
+  // ===== Columna 1: Solo logo (sin nombre de empresa) =====
   let logoW = 0;
   if (logoImg) {
     try {
-      const logoSize = 38;
+      const logoSize = 44;
       // Centrar verticalmente el logo en el header
       const logoY = headerBottom + (headerHeight - logoSize) / 2;
       pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
@@ -1428,24 +1533,9 @@ function drawHeader(
       console.warn("[docx-fill-pdf] error dibujando logo:", e);
     }
   }
-
-  const companyName = (config.companyName || "").trim();
-  const tagline = (config.tagline || "").trim();
-  const textX = margin + logoW;
-
-  if (companyName) {
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(13);
-    pdf.setTextColor(31, 78, 121); // azul corporativo
-    const textY = headerBottom + headerHeight / 2 + (tagline ? 3 : -1);
-    pdf.text(companyName, textX, textY);
-  }
-  if (tagline) {
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(8);
-    pdf.setTextColor(110, 110, 110);
-    pdf.text(tagline, textX, headerBottom + headerHeight / 2 - 10);
-  }
+  // Nota: NO se dibuja el nombre de la empresa ni el tagline,
+  // per requerimiento del usuario (solo el logo en el header).
+  // Los valores companyName y tagline del HeaderConfig se ignoran.
 
   // ===== Columna 2: Título centrado (grande, negrita, mayúsculas) =====
   const title = (config.title || "").trim().toUpperCase();

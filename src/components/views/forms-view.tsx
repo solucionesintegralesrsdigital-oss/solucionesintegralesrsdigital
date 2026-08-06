@@ -323,21 +323,15 @@ function FormFillSheet({
         ? companies.find((c) => c.name === selectedCompanyName) ?? null
         : null;
 
-      // Construir headerConfig para el PDF: usa logo + nombre de la
-      // empresa seleccionada, el nombre de la plantilla como título,
-      // y metadata por defecto (código/versión/fecha actual).
+      // Construir headerConfig para el PDF: usa el logo de la
+      // empresa seleccionada + el título de la plantilla.
+      // Los valores de código/versión/fecha se extraen del DOCX
+      // original dentro de generateFilledPdfFromDocx (no se
+      // proveen placeholders aquí).
       const headerConfig: HeaderConfig = {
         logoDataUrl: selectedCompany?.logoDataUrl ?? null,
-        companyName: selectedCompany?.name ?? "",
-        tagline: selectedCompany?.nit ? `NIT: ${selectedCompany.nit}` : "",
         title: template.name,
-        code: "N/A",
-        version: "01",
-        date: new Date().toLocaleDateString("es-CO", {
-          day: "2-digit",
-          month: "long",
-          year: "numeric",
-        }),
+        // code, version, date: se extraen del DOCX original
       };
 
       // Generar PDF que PRESERVA el diseño del documento original:

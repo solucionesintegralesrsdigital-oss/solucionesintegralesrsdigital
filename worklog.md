@@ -763,3 +763,41 @@ Stage Summary:
 - El título del documento es el nombre de la plantilla.
 - La metadata (Código/Versión/Fecha) por ahora usa placeholders ("N/A", "01", fecha actual). Si el usuario quiere configurarlos por plantilla, se podría añadir campos `code`, `version`, `date` a `DocumentTemplate` en el futuro.
 - Próximo paso: diligenciar formulario y descargar PDF; cada página debe empezar con el encabezado de 3 columnas.
+
+---
+Task ID: bugfix-header-position-and-metadata
+Agent: main
+Task: El usuario reporta 3 problemas con el header del PDF:
+  1. El header aparece en el PIE de página, no en el encabezado.
+  2. Aparece el nombre de la empresa ("TRIP BURGER S.A.S."), no debe ir.
+  3. Los valores de código/versión/fecha son placeholders ("N/A", "01", fecha actual); deben conservar los del DOCX original.
+
+Work Log:
+- Análisis de la captura pasted_image_1785985535267.png con VLM: confirma que el logo "TRIP BURGER" aparece en el pie de página (parte inferior), junto con "GENERAL", "FORMATO DE ASISTENCIA", "06 de agosto de 2026", "Versión: 01", "Código: NA".
+- Bug 1 (header en pie de página): causas identificadas:
+  a. Orden de dibujo incorrecto: el header se dibujaba PRIMERO y la imagen del canvas DESPUÉS, por lo que la imagen pisaba el header.
+  b. Fórmula de posición incorrecta: `pdf.addImage(imgData, "JPEG", 0, 0, ...)` colocaba la imagen con esquina inferior en y=0, mostrando la parte INFERIOR del canvas en la página 1 (en lugar de la parte superior).
+- Fix Bug 1 en `src/lib/docx-fill-pdf.ts`:
+  - Orden invertido: ahora la imagen se dibuja PRIMERO y el header DESPUÉS (para que el header pise la imagen en el área superior).
+  - Fórmula de posición corregida: `y = N * contentHeight - imgHeight` para página N. Esto coloca la esquina superior de la imagen en `y = N * contentHeight`, de forma que:
+    - Página 1: y_img=0 (superior del canvas) aparece en y_page=contentHeight (justo debajo del header). ✓
+    - Página N: y_img=(N-1)*contentHeight aparece en y_page=contentHeight. ✓
+  - El área del header (y=contentHeight..pageHeight) se pisa con un rect blanco + el contenido del header, por lo que cualquier parte de la imagen que se asome ahí queda cubierta.
+- Fix Bug 2 (quitar nombre de empresa): en `drawHeader`, eliminado el bloque que dibujaba `companyName` y `tagline`. Ahora la columna 1 solo contiene el logo (aumentado a 44x44pt para mejor visibilidad). Comentario añadido explicando que los valores `companyName` y `tagline` del HeaderConfig se ignoran intencionalmente.
+- Fix Bug 3 (extraer metadata del DOCX):
+  - Nueva función `extractDocxMetadata(root)` en `docx-fill-pdf.ts` que busca en todas las celdas <td>/<th> del HTML generado por mammoth:
+    - "Código: GS-FR-04" (estrategia 1: valor en la misma celda, regex captura formato tipo `GS-FR-04`).
+    - "Código:" en una celda, valor en la siguiente celda (estrategia 2).
+    - Igual para "Versión:" (regex captura 1-3 dígitos) y "Fecha (de Actualización):" (regex captura formatos "02 de febrero de 2026", "02/02/2026", "2026-02-02").
+  - La extracción se ejecuta en el paso 3b del pipeline (después de normalizar tablas, antes de inyectar valores).
+  - Los valores extraídos sobrescriben `headerConfig.code`, `headerConfig.version`, `headerConfig.date` (solo si se encontraron; si no, se quedan vacíos y `drawHeader` no los dibuja).
+  - En `forms-view.tsx`: eliminados los placeholders `code: "N/A"`, `version: "01"`, `date: hoy`. Ahora `headerConfig` solo provee `logoDataUrl` y `title`. La metadata se extrae del DOCX.
+- Logging añadido: `Paso 3b: extrayendo metadatos del DOCX...` y `metadatos extraídos: {code, version, date}` para diagnóstico.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 851ms".
+
+Stage Summary:
+- 3 bugs corregidos:
+  1. Header ahora aparece en la parte SUPERIOR de cada página (no en el pie).
+  2. Ya no se muestra el nombre de la empresa; solo el logo.
+  3. Los valores de código/versión/fecha se extraen del DOCX original y se muestran en el header de cada página. Si el DOCX no los tiene, no se muestra esa línea.
+- Próximo paso: diligenciar formulario y descargar PDF; verificar que el header esté arriba con el logo, el título y los metadatos del DOCX original.
