@@ -1040,90 +1040,136 @@ function injectParticipants(
   const columns = field.columns ?? [];
   if (columns.length === 0) return;
 
-  // Buscar TODAS las tablas cuyo encabezado coincide con las columnas de
-  // participantes. El DOCX original puede tener varias tablas idénticas
-  // (una vacía como plantilla y otra con datos de ejemplo). Debemos:
-  //   - Quedarnos con UNA sola tabla (la primera que tenga filas vacías
-  //     rellenables, o la primera si todas están vacías).
-  //   - Rellenar/agregar las filas en esa tabla.
-  //   - ELIMINAR las demás tablas duplicadas para que no aparezcan
-  //     vacías en el PDF.
+  // ============================================================
+  // Buscar la sección de participantes dentro del documento.
+  // ============================================================
+  // El DOCX puede tener:
+  //   (a) Una tabla dedicada cuyo encabezado coincide con las columnas
+  //       de participantes. En ese caso, usamos esa tabla.
+  //   (b) UNA SOLA tabla gigante que contiene todo el formulario
+  //       (TIPO DE ACTIVIDAD, TEMA, OBJETIVO, etc.) y, en alguna fila
+  //       intermedia, el encabezado de participantes (N° | NOMBRE |
+  //       CÉDULA | CARGO | FIRMA) seguido de filas pre-cargadas.
+  //       En este caso, necesitamos:
+  //         - Identificar la fila de encabezado de participantes.
+  //         - Crear una NUEVA tabla independiente con ese encabezado
+  //           y las filas diligenciadas.
+  //         - Eliminar las filas pre-cargadas (encabezado + datos)
+  //           de la tabla original para que no aparezcan duplicadas.
   const tables = Array.from(root.querySelectorAll("table"));
-  const matchingTables: { table: HTMLTableElement; headerRow: HTMLTableRowElement }[] = [];
+
+  // Estrategia: buscar la primera fila <tr> (en cualquier tabla) cuyo
+  // contenido coincida con las columnas de participantes.
+  let foundTable: HTMLTableElement | null = null;
+  let foundHeaderRow: HTMLTableRowElement | null = null;
+  let foundHeaderRowIndex = -1;
 
   for (const table of tables) {
-    const firstRow = table.querySelector("tr");
-    if (!firstRow) continue;
-    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
-    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || ""));
-    let matchCount = 0;
-    for (const col of columns) {
-      const normCol = normalizeText(col);
-      if (headerTexts.some((t) => t.includes(normCol) || normCol.includes(t))) {
-        matchCount++;
+    const allRows = Array.from(table.querySelectorAll("tr"));
+    for (let i = 0; i < allRows.length; i++) {
+      const row = allRows[i];
+      const cells = Array.from(row.querySelectorAll("td, th"));
+      if (cells.length === 0) continue;
+      const cellTexts = cells.map((c) => normalizeText(c.textContent || ""));
+      let matchCount = 0;
+      for (const col of columns) {
+        const normCol = normalizeText(col);
+        if (cellTexts.some((t) => t.includes(normCol) || normCol.includes(t))) {
+          matchCount++;
+        }
+      }
+      // Necesitamos que coincidan al menos la mitad de las columnas Y
+      // que la fila tenga el mismo número de celdas que las columnas
+      // (para evitar falsos positivos con filas que tienen pocas celdas).
+      if (
+        matchCount >= Math.ceil(columns.length / 2) &&
+        cells.length >= columns.length
+      ) {
+        foundTable = table;
+        foundHeaderRow = row;
+        foundHeaderRowIndex = i;
+        break;
       }
     }
-    if (matchCount >= Math.ceil(columns.length / 2)) {
-      matchingTables.push({ table, headerRow: firstRow });
-    }
+    if (foundTable) break;
   }
 
   let targetTable: HTMLTableElement | null = null;
   let headerRow: HTMLTableRowElement | null = null;
 
-  if (matchingTables.length > 0) {
-    // Elegir la tabla objetivo: preferir una que tenga al menos una fila
-    // vacía (donde podamos inyectar los datos del participante). Si no,
-    // usar la primera.
-    for (const { table, headerRow: hr } of matchingTables) {
-      const tbody = table.querySelector("tbody");
-      if (tbody) {
-        const rowsInTbody = Array.from(tbody.querySelectorAll("tr"));
-        // Una fila "vacía" es una fila con celdas vacías o solo con el número
-        const hasEmptyRow = rowsInTbody.some((tr) => {
-          const cells = Array.from(tr.querySelectorAll("td"));
-          if (cells.length === 0) return false;
-          // Si todas las celdas están vacías o solo la primera tiene un número
-          return cells.every((c, i) => {
-            const txt = (c.textContent || "").trim();
-            return i === 0 ? /^\d*$/.test(txt) : txt === "";
-          });
-        });
-        if (hasEmptyRow || rowsInTbody.length === 0) {
-          targetTable = table;
-          headerRow = hr;
+  if (foundTable && foundHeaderRow) {
+    // Caso (a): la fila de encabezado es la primera fila de la tabla →
+    // usamos la tabla entera.
+    if (foundHeaderRowIndex === 0) {
+      targetTable = foundTable;
+      headerRow = foundHeaderRow;
+    } else {
+      // Caso (b): la fila de encabezado está en una posición intermedia
+      // de una tabla más grande. Necesitamos:
+      //   1. Crear una NUEVA tabla independiente con el encabezado.
+      //   2. Eliminar de la tabla original la fila de encabezado y
+      //      todas las filas subsiguientes que pertenezcan a la
+      //      sección de participantes (hasta encontrar una fila
+      //      vacía de separación o el final de la tabla).
+      const allRows = Array.from(foundTable.querySelectorAll("tr"));
+      const newTable = document.createElement("table");
+      newTable.className = "rs-participants-table";
+
+      // Mover la fila de encabezado a la nueva tabla
+      const newTbody = document.createElement("tbody");
+      const newThead = document.createElement("thead");
+      newThead.appendChild(foundHeaderRow);
+      newTable.appendChild(newThead);
+      newTable.appendChild(newTbody);
+
+      // Eliminar de la tabla original todas las filas desde el encabezado
+      // de participantes hasta el final (o hasta una fila que tenga
+      // diferente número de celdas, indicando fin de la sección).
+      const headerCellCount = foundHeaderRow.querySelectorAll("td, th").length;
+      const rowsToRemove: HTMLTableRowElement[] = [];
+      for (let i = foundHeaderRowIndex + 1; i < allRows.length; i++) {
+        const row = allRows[i];
+        const cells = row.querySelectorAll("td, th");
+        // Si la fila tiene el mismo número de celdas que el encabezado,
+        // es parte de la sección de participantes → eliminarla.
+        // Si tiene diferente número, podría ser otra sección → parar.
+        if (cells.length === headerCellCount) {
+          rowsToRemove.push(row);
+        } else {
+          // Si la fila tiene diferente estructura, paramos para no
+          // eliminar contenido que no sea de participantes.
           break;
         }
-      } else {
-        // Sin tbody: tabla vacía con solo encabezado
-        targetTable = table;
-        headerRow = hr;
-        break;
       }
-    }
-    // Fallback: si ninguna tabla tuvo filas vacías, usar la primera
-    if (!targetTable) {
-      targetTable = matchingTables[0].table;
-      headerRow = matchingTables[0].headerRow;
-    }
 
-    // Eliminar las demás tablas duplicadas (todas menos la elegida)
-    for (const { table } of matchingTables) {
-      if (table !== targetTable) {
-        const parent = table.parentElement;
-        if (parent) {
-          parent.removeChild(table);
-          console.log(
-            "[docx-fill-pdf] injectParticipants: tabla duplicada eliminada."
-          );
+      // Remover las filas identificadas de la tabla original
+      for (const row of rowsToRemove) {
+        row.parentElement?.removeChild(row);
+      }
+      console.log(
+        `[docx-fill-pdf] injectParticipants: ${rowsToRemove.length} filas pre-cargadas de participantes eliminadas de la tabla original.`
+      );
+
+      // Insertar la nueva tabla justo después de la tabla original
+      const parent = foundTable.parentElement;
+      if (parent) {
+        const nextSibling = foundTable.nextElementSibling;
+        if (nextSibling) {
+          parent.insertBefore(newTable, nextSibling);
+        } else {
+          parent.appendChild(newTable);
         }
       }
+
+      targetTable = newTable;
+      headerRow = foundHeaderRow;
     }
   }
 
-  // Si no encontramos la tabla, crear una nueva e insertarla debajo
-  // de la sección "OBJETIVO DE LA ACTIVIDAD" (si existe). Si no hay
-  // sección OBJETIVO, se inserta al final del documento.
+  // Si no encontramos la sección de participantes en ninguna tabla,
+  // crear una nueva e insertarla debajo de la sección "OBJETIVO DE
+  // LA ACTIVIDAD" (si existe). Si no hay sección OBJETIVO, se inserta
+  // al final del documento.
   if (!targetTable || !headerRow) {
     const newTable = buildParticipantsTable(field, value);
     if (newTable) {
@@ -1146,58 +1192,33 @@ function injectParticipants(
   }
 
   // ============================================================
-  // Limpiar filas vacías preexistentes en la tabla objetivo.
+  // Limpiar TODAS las filas preexistentes en la tabla objetivo.
   // ============================================================
-  // El DOCX original suele venir con filas "plantilla" vacías (solo con
-  // el número, o completamente vacías) que el usuario no diligenció.
-  // Esas filas no deben aparecer en el PDF final, así que las removemos
-  // antes de insertar las filas diligenciadas.
+  // El DOCX original suele venir con filas pre-cargadas (empleados
+  // preexistentes como plantilla) que el usuario NO diligenció en
+  // esta sesión. Esas filas no deben aparecer en el PDF final;
+  // solo deben aparecer las filas que el usuario ingresó en el
+  // formulario. Por eso removemos TODAS las filas existentes en
+  // el tbody antes de insertar las filas diligenciadas.
   const preExistingRows = Array.from(tbody.querySelectorAll("tr"));
   let removedCount = 0;
   for (const tr of preExistingRows) {
-    const cells = Array.from(tr.querySelectorAll("td"));
-    if (cells.length === 0) {
-      // Fila sin celdas: eliminar
-      tbody.removeChild(tr);
-      removedCount++;
-      continue;
-    }
-    // Verificar si la fila está vacía: todas las celdas vacías, o solo la
-    // primera con un número (caso típico de plantilla).
-    const isEmpty = cells.every((c, i) => {
-      const txt = (c.textContent || "").trim();
-      // La primera celda puede tener un número (N°) que igual cuenta como vacía
-      if (i === 0 && /^\d+$/.test(txt)) return true;
-      return txt === "" || txt === "&nbsp;";
-    });
-    // También verificar que no tenga imágenes (firmas ya cargadas)
-    const hasImages = cells.some((c) => c.querySelector("img"));
-    if (isEmpty && !hasImages) {
-      tbody.removeChild(tr);
-      removedCount++;
-    }
+    tbody.removeChild(tr);
+    removedCount++;
   }
   if (removedCount > 0) {
     console.log(
-      `[docx-fill-pdf] injectParticipants: ${removedCount} filas vacías preexistentes eliminadas.`
+      `[docx-fill-pdf] injectParticipants: ${removedCount} filas preexistentes eliminadas (se conservarán solo las diligenciadas).`
     );
   }
 
-  // Para los participantes diligenciados:
-  //   - Si ya existe una fila con el mismo número o cédula,
-  //     rellenar las celdas vacías (Cargo, Firma) en esa fila.
-  //   - Si no existe, agregar una fila nueva al final.
+  // Insertar las filas diligenciadas por el usuario.
   const headerCells = Array.from(headerRow.querySelectorAll("td, th"));
   const colMap = mapColumnsToHeaderIndices(headerCells, columns);
 
   for (const rowData of rows) {
-    const existingRow = findExistingParticipantRow(tbody, rowData, colMap);
-    if (existingRow) {
-      fillParticipantRow(existingRow, colMap, columns, rowData);
-    } else {
-      const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1);
-      tbody.appendChild(tr);
-    }
+    const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1);
+    tbody.appendChild(tr);
   }
 
   // ============================================================

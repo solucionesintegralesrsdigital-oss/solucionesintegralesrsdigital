@@ -886,3 +886,37 @@ Stage Summary:
   - Inserta las filas diligenciadas.
   - Reposiciona la tabla debajo de la sección OBJETIVO DE LA ACTIVIDAD.
 - Próximo paso: diligenciar formulario con participantes y descargar PDF; debe aparecer una sola tabla con los participantes diligenciados, sin tablas vacías adicionales.
+
+---
+Task ID: remove-preloaded-participants-rows
+Agent: main
+Task: El usuario reporta "sigue generando la tabla vacía y la tabla diligenciada debajo de objetivo de la actividad, debe quedar solo la tabla diligenciada". Tras inspeccionar el DOCX "FORMATO DE ASISTENCIA GENERAL.docx" se descubre la causa raíz: el DOCX tiene UNA SOLA tabla gigante con 71 filas. La fila 11 es el encabezado de participantes (N° | NOMBRE Y APELLIDO | CEDULA | CARGO | FIRMA) y las filas 12-71 contienen 60 empleados PRE-CARGADOS (Anaya Nisperuza Carlos Mario, Anaya Rivera Carlos Andres, etc.). El código anterior solo buscaba el encabezado en la PRIMERA fila de cada tabla, no lo encontraba y caía en el fallback de "crear tabla nueva" → aparecían DOS secciones: la tabla original (con los 60 empleados pre-cargados, que el usuario percibe como "tabla vacía") y la nueva tabla con los participantes diligenciados.
+
+Work Log:
+- Inspección del DOCX con mammoth: confirmada la estructura de tabla única con 71 filas, encabezado de participantes en fila 11, 60 filas de empleados pre-cargados en filas 12-71.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts` (`injectParticipants`):
+  1. **Búsqueda en cualquier fila, no solo la primera**: ahora se itera sobre TODAS las filas `<tr>` de TODAS las tablas, buscando la primera cuyo contenido coincida con las columnas de participantes (con criterio de matchCount >= ceil(columns/2) AND cells.length >= columns.length para evitar falsos positivos).
+  2. **Detección del caso (a) vs caso (b)**:
+     - Caso (a): la fila de encabezado es la primera fila de la tabla → usar la tabla entera (comportamiento anterior).
+     - Caso (b): la fila de encabezado está en una posición intermedia de una tabla más grande (este DOCX) → crear una NUEVA tabla independiente.
+  3. **Caso (b) - Extracción de la subtabla**:
+     - Se crea una nueva `<table>` con `<thead>` (la fila de encabezado movida desde la tabla original) y `<tbody>` vacío.
+     - Se identifican las filas pre-cargadas a eliminar: todas las filas subsiguientes al encabezado que tengan el MISMO número de celdas (5 en este caso). Si aparece una fila con diferente número de celdas, se para (para no eliminar contenido de otra sección).
+     - Se remueven esas filas de la tabla original.
+     - Se inserta la nueva tabla justo después de la tabla original.
+  4. **Limpieza de filas preexistentes en el targetTable**: ahora se eliminan TODAS las filas del `<tbody>` (no solo las vacías) antes de insertar las diligenciadas. Esto asegura que solo queden las filas que el usuario ingresó en el formulario.
+  5. **Eliminado el bloque `matchingTables`** (ya no se usa la lógica de "eliminar duplicados" porque la nueva lógica maneja todo).
+- Prueba con jsdom: confirmado que el algoritmo:
+  - Encuentra el encabezado en índice 10 (fila 11).
+  - Elimina las 60 filas pre-cargadas de la tabla original.
+  - Crea una nueva tabla con el encabezado.
+  - Inserta las 2 filas diligenciadas (JUAN ALVAREZ, ENRIQUE SEGOVIANO).
+  - La tabla original queda con 10 filas (el formulario sin la sección de participantes).
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 1016ms".
+
+Stage Summary:
+- El PDF generado ahora muestra UNA SOLA tabla de asistentes con SOLO las filas diligenciadas por el usuario.
+- Las 60 filas pre-cargadas del DOCX original se eliminan completamente.
+- La tabla diligenciada se posiciona debajo de la sección "OBJETIVO DE LA ACTIVIDAD".
+- La tabla original del formulario (TIPO DE ACTIVIDAD, TEMA, OBJETIVO, etc.) se conserva sin la sección de participantes.
+- Próximo paso: diligenciar formulario y descargar PDF; debe aparecer una sola tabla de participantes debajo del OBJETIVO, sin filas pre-cargadas.
