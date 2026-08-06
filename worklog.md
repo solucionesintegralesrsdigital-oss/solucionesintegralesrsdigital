@@ -834,3 +834,28 @@ Stage Summary:
 - El encabezado custom (3 columnas: logo + título + código/versión/fecha) ahora se dibuja en el PIE DE PÁGINA (parte inferior) de CADA página del PDF generado.
 - El contenido del canvas (cuerpo del DOCX) ocupa la parte superior y central de cada página, reservando 72pt al final para el footer.
 - Próximo paso: diligenciar formulario y descargar PDF; cada página debe terminar con el footer de 3 columnas.
+
+---
+Task ID: participants-table-after-objective
+Agent: main
+Task: El usuario indica "la tabla del pantallazo debe ir debajo de la sección objetivo de la actividad". La tabla de asistentes (N° | NOMBRE | CÉDULA | CARGO | FIRMA) debe quedar posicionada inmediatamente después de la sección "OBJETIVO DE LA ACTIVIDAD" en el PDF generado, sin importar dónde esté originalmente en el DOCX.
+
+Work Log:
+- Análisis VLM de la captura pasted_image_1786052108896.png: muestra una tabla con encabezado N° | NOMBRE Y APELLIDO | CÉDULA | CARGO | FIRMA y dos filas de datos (JUAN ALVAREZ / ENRIQUE SEGOVIANO). Es el fragmento que el usuario quiere reubicar.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+  1. **Nueva función `tryInsertAfterObjective(root, targetTable): boolean`**:
+     - Busca el primer elemento (`td`, `th`, `p`, `h1-h6`, `span`, `div`) cuyo texto normalizado contenga "objetivo de la actividad" o "objetivo".
+     - Sube al `<table>` ancestro más cercano (la tabla que contiene la sección OBJETIVO). Si no está dentro de una tabla, usa el propio elemento como punto de inserción.
+     - Remueve `targetTable` de su posición actual y la inserta justo después del `insertionPoint` (dentro del mismo padre).
+     - Si la tabla ya está en su sitio, no hace nada.
+     - Retorna `true` si se encontró OBJETIVO e insertó; `false` si no se encontró.
+  2. **Wrapper `relocateTableAfterObjective(root, targetTable): void`**: llama a `tryInsertAfterObjective` (para el caso donde la tabla ya existe y solo se mueve).
+  3. **Modificación en `injectParticipants`**: después de agregar las filas a la tabla existente, se llama a `relocateTableAfterObjective(root, targetTable)` para mover la tabla debajo de la sección OBJETIVO.
+  4. **Modificación en la rama de fallback** (cuando no se encuentra una tabla existente con las columnas): se construye una nueva tabla con `buildParticipantsTable` y se intenta insertar con `tryInsertAfterObjective`. Si retorna `false` (no hay OBJETIVO en el documento), se hace el appendChild al final como antes.
+- Logging: mensajes informativos para diagnosticar si se encontró o no la sección OBJETIVO y si la tabla se movió.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado "Ready in 684ms".
+
+Stage Summary:
+- La tabla de asistentes ahora se reposiciona automáticamente debajo de la sección "OBJETIVO DE LA ACTIVIDAD" en el PDF generado, sin importar su ubicación original en el DOCX.
+- Si el documento no contiene la palabra "objetivo", la tabla se queda en su posición original (o se agrega al final si no existía).
+- Próximo paso: diligenciar formulario con participantes y descargar PDF; la tabla debe aparecer justo después de la sección OBJETIVO DE LA ACTIVIDAD.

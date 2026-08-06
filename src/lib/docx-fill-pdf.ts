@@ -1064,12 +1064,19 @@ function injectParticipants(
     }
   }
 
-  // Si no encontramos la tabla, crear una nueva al final
+  // Si no encontramos la tabla, crear una nueva e insertarla debajo
+  // de la sección "OBJETIVO DE LA ACTIVIDAD" (si existe). Si no hay
+  // sección OBJETIVO, se inserta al final del documento.
   if (!targetTable || !headerRow) {
     const newTable = buildParticipantsTable(field, value);
     if (newTable) {
-      root.appendChild(document.createElement("hr"));
-      root.appendChild(newTable);
+      // Primero intentar reposicionar debajo del OBJETIVO.
+      // Si no encuentra OBJETIVO, hace fallback a appendChild al final.
+      const inserted = tryInsertAfterObjective(root, newTable);
+      if (!inserted) {
+        root.appendChild(document.createElement("hr"));
+        root.appendChild(newTable);
+      }
     }
     return;
   }
@@ -1097,6 +1104,113 @@ function injectParticipants(
       tbody.appendChild(tr);
     }
   }
+
+  // ============================================================
+  // Reposicionar la tabla de asistentes debajo de la sección
+  // "OBJETIVO DE LA ACTIVIDAD" (si existe en el documento).
+  // ============================================================
+  // Buscar la celda o elemento que contenga "objetivo" (de actividad).
+  // El "section boundary" es el <table> ancestro más cercano (tabla que
+  // contiene el OBJETIVO). La tabla de asistentes se mueve a justo
+  // después de esa tabla.
+  relocateTableAfterObjective(root, targetTable);
+}
+
+/**
+ * Intenta insertar `targetTable` inmediatamente DESPUÉS de la sección
+ * "OBJETIVO DE LA ACTIVIDAD" en el documento.
+ *
+ * Retorna `true` si se encontró el OBJETIVO y se insertó la tabla;
+ * `false` en caso contrario (el caller debe hacer fallback).
+ *
+ * Estrategia:
+ *   1. Buscar el elemento (celda <td>/<th> o párrafo <p>) cuyo texto
+ *      contenga "objetivo" (normalizado).
+ *   2. Subir al <table> ancestro más cercano (la tabla que contiene
+ *      la sección OBJETIVO). Si el objetivo está fuera de una tabla,
+ *      usar el propio elemento como punto de inserción.
+ *   3. Insertar `targetTable` justo después del punto de inserción.
+ */
+function tryInsertAfterObjective(
+  root: HTMLElement,
+  targetTable: HTMLTableElement
+): boolean {
+  // 1. Buscar elemento que contenga "objetivo"
+  const allElements = Array.from(
+    root.querySelectorAll("td, th, p, h1, h2, h3, h4, h5, h6, span, div")
+  );
+  let objectiveEl: Element | null = null;
+  for (const el of allElements) {
+    const text = normalizeText(el.textContent || "");
+    if (!text) continue;
+    // Coincidir "objetivo de la actividad" o solo "objetivo"
+    if (text.includes("objetivo de la actividad") || text.includes("objetivo")) {
+      objectiveEl = el;
+      break;
+    }
+  }
+  if (!objectiveEl) {
+    console.log(
+      "[docx-fill-pdf] tryInsertAfterObjective: no se encontró sección 'objetivo'."
+    );
+    return false;
+  }
+
+  // 2. Subir al <table> ancestro más cercano
+  let insertionPoint: Element = objectiveEl;
+  let ancestor: Element | null = objectiveEl.parentElement;
+  while (ancestor && ancestor !== root) {
+    if (ancestor.tagName.toLowerCase() === "table") {
+      insertionPoint = ancestor;
+      break;
+    }
+    ancestor = ancestor.parentElement;
+  }
+
+  // 3. Insertar la tabla justo después del insertionPoint
+  const insertionParent = insertionPoint.parentElement;
+  if (!insertionParent) {
+    console.warn(
+      "[docx-fill-pdf] tryInsertAfterObjective: insertionPoint sin parent."
+    );
+    return false;
+  }
+  // Si la tabla ya está en su sitio, no moverla
+  if (targetTable.parentElement === insertionParent &&
+      targetTable.previousElementSibling === insertionPoint) {
+    console.log(
+      "[docx-fill-pdf] tryInsertAfterObjective: tabla ya está después del OBJETIVO."
+    );
+    return true;
+  }
+  // Remover la tabla de su posición actual (si la tiene)
+  if (targetTable.parentElement) {
+    targetTable.parentElement.removeChild(targetTable);
+  }
+  const nextAfterInsertion = insertionPoint.nextElementSibling;
+  if (nextAfterInsertion) {
+    insertionParent.insertBefore(targetTable, nextAfterInsertion);
+  } else {
+    insertionParent.appendChild(targetTable);
+  }
+  console.log(
+    "[docx-fill-pdf] tryInsertAfterObjective: tabla insertada debajo de la sección OBJETIVO."
+  );
+  return true;
+}
+
+/**
+ * Mueve `targetTable` para que quede inmediatamente DESPUÉS de la
+ * sección "OBJETIVO DE LA ACTIVIDAD" en el documento.
+ *
+ * Wrapper de `tryInsertAfterObjective` para el caso en que la tabla
+ * ya existe en el documento y solo hay que moverla.
+ */
+function relocateTableAfterObjective(
+  root: HTMLElement,
+  targetTable: HTMLTableElement
+): void {
+  tryInsertAfterObjective(root, targetTable);
 }
 
 function mapColumnsToHeaderIndices(
