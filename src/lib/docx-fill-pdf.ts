@@ -25,17 +25,21 @@
 // sube el PDF resultante con los valores diligenciados.
 // ============================================================
 
-import type { DocumentTemplate, FormSubmission, TemplateField } from "./types";
+import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "./types";
 
 /**
  * Genera un PDF que conserva el diseño del DOCX original, con
  * los valores del formulario inyectados en sus posiciones.
  *
+ * Si se provee `headerConfig`, se dibuja un encabezado de 3 columnas
+ * (logo + título + metadata) al principio de TODAS las páginas.
+ *
  * Devuelve { content: base64, dataUrl } o null si no se pudo generar.
  */
 export async function generateFilledPdfFromDocx(
   template: DocumentTemplate,
-  submission: FormSubmission
+  submission: FormSubmission,
+  headerConfig?: HeaderConfig
 ): Promise<{ content: string; dataUrl: string } | null> {
   const LOG_PREFIX = "[docx-fill-pdf]";
   console.log(LOG_PREFIX, "=== INICIO generateFilledPdfFromDocx ===");
@@ -254,22 +258,77 @@ export async function generateFilledPdfFromDocx(
       const imgHeight = (canvas.height * imgWidth) / canvas.width;
       console.log(LOG_PREFIX, "  img dimensions:", imgWidth, "x", imgHeight);
 
-      let heightLeft = imgHeight;
-      let position = 0;
+      // Si hay headerConfig, reservar espacio para el encabezado en cada página
+      const hasHeader = !!headerConfig && (
+        !!headerConfig.companyName ||
+        !!headerConfig.title ||
+        !!headerConfig.code ||
+        !!headerConfig.logoDataUrl
+      );
+      const headerHeight = hasHeader ? 72 : 0; // pt reservados al inicio de cada página
+      const contentHeight = pageHeight - headerHeight;
+      console.log(LOG_PREFIX, "  hasHeader:", hasHeader, "headerHeight:", headerHeight);
+
       const imgData = canvas.toDataURL("image/jpeg", 0.92);
       console.log(LOG_PREFIX, "  imgData length:", imgData.length);
 
-      pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
-      heightLeft -= pageHeight;
-      console.log(LOG_PREFIX, "  página 1 agregada");
+      // Pre-cargar el logo como imagen si existe
+      let logoImg: any = null;
+      let logoFormat: "PNG" | "JPEG" = "PNG";
+      if (hasHeader && headerConfig?.logoDataUrl) {
+        try {
+          const logoDataUrl = headerConfig.logoDataUrl;
+          if (logoDataUrl.startsWith("data:image/png")) {
+            logoFormat = "PNG";
+          } else if (logoDataUrl.startsWith("data:image/jpeg") || logoDataUrl.startsWith("data:image/jpg")) {
+            logoFormat = "JPEG";
+          }
+          logoImg = logoDataUrl;
+        } catch (e) {
+          console.warn(LOG_PREFIX, "  no se pudo procesar el logo:", e);
+        }
+      }
+
+      // Función para dibujar el encabezado en la página actual
+      const drawHeaderOnCurrentPage = (pageNum: number) => {
+        if (!hasHeader || !headerConfig) return;
+        drawHeader(pdf, headerConfig, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum);
+      };
+
+      // Página 1
+      drawHeaderOnCurrentPage(1);
+      // El contenido se coloca empezando en y=0 (bottom). La imagen
+      // tiene altura imgHeight, su parte superior está en y=imgHeight.
+      // Queremos que la parte visible del contenido empiece justo
+      // debajo del header. Para ello, colocamos la imagen con un
+      // offset tal que el contenido empiece en y=contentHeight-? :
+      //   - Imagen en y=0, su parte superior en y=imgHeight.
+      //   - Page visible: y=0 a y=pageHeight.
+      //   - Header se dibuja en y=contentHeight a y=pageHeight (no pisa imagen visible porque la imagen solo llega hasta y=0..imgHeight abajo).
+      // Sin embargo, el área visible bajo el header es y=0 a y=contentHeight
+      // que muestra la parte inferior de la imagen. Queremos que
+      // muestre la parte SUPERIOR del contenido (donde está el inicio
+      // del DOCX). Por eso usamos la lógica de "scroll" colocando
+      // la imagen con offset positivo en page 1:
+      //   position = imgHeight - contentHeight (top of image at y=imgHeight, bottom at y=imgHeight-contentHeight)
+      //   pero solo se ve y=0 a y=pageHeight... eso mostraría y=imgHeight-contentHeight a y=imgHeight (top contentHeight).
+      // No, mejor seguir el patrón original: position = 0 y dejar
+      // que el header pise la parte superior de la imagen.
+      pdf.addImage(imgData, "JPEG", 0, 0 - 0, imgWidth, imgHeight);
+      let heightLeft = imgHeight - contentHeight;
+      console.log(LOG_PREFIX, "  página 1 agregada (con header)");
 
       let pageNum = 1;
       while (heightLeft > 0) {
-        position = heightLeft - imgHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
-        heightLeft -= pageHeight;
         pageNum++;
+        pdf.addPage();
+        drawHeaderOnCurrentPage(pageNum);
+        // Posición de la imagen: en página N (1-indexed), queremos
+        // mostrar el slice N del contenido (cada slice = contentHeight).
+        // position = -(N-1) * contentHeight
+        const position = -(pageNum - 1) * contentHeight;
+        pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+        heightLeft -= contentHeight;
       }
       console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
 
@@ -1303,6 +1362,136 @@ function getFormStyles(): string {
 
     td:empty::before { content: "\\00a0"; }
   `;
+}
+
+// ============================================================
+// Encabezado de página (header de 3 columnas)
+// ============================================================
+
+/**
+ * Dibuja el encabezado en la página actual del PDF.
+ *
+ * Layout de 3 columnas:
+ *   [Logo + nombre + tagline] | [Título centrado] | [Código / Versión / Fecha]
+ *
+ * - Una línea horizontal separa el header del contenido.
+ * - Dos líneas verticales separan las 3 columnas.
+ * - El logo se dibuja como imagen (PNG o JPEG) en la esquina
+ *   superior izquierda con tamaño 38x38pt.
+ */
+function drawHeader(
+  pdf: any,
+  config: HeaderConfig,
+  pageWidth: number,
+  pageHeight: number,
+  headerHeight: number,
+  logoImg: string | null,
+  logoFormat: "PNG" | "JPEG",
+  _pageNum: number
+): void {
+  const margin = 32;
+  const headerTop = pageHeight; // y superior (jsPDF: y crece hacia arriba)
+  const headerBottom = pageHeight - headerHeight; // y inferior del header
+  const innerTop = headerTop - 8;
+  const innerBottom = headerBottom + 8;
+
+  // Fondo blanco del header (por si la imagen de fondo se asoma)
+  pdf.setFillColor(255, 255, 255);
+  pdf.rect(0, headerBottom, pageWidth, headerHeight, "F");
+
+  // Línea horizontal inferior (separa header del contenido)
+  pdf.setDrawColor(150, 150, 150);
+  pdf.setLineWidth(0.6);
+  pdf.line(margin, headerBottom, pageWidth - margin, headerBottom);
+
+  // Divisiones verticales entre columnas
+  const col1Width = (pageWidth - 2 * margin) * 0.28;
+  const col2Width = (pageWidth - 2 * margin) * 0.46;
+  const col3Width = (pageWidth - 2 * margin) * 0.26;
+  const col1End = margin + col1Width;
+  const col2End = col1End + col2Width;
+  pdf.setDrawColor(200, 200, 200);
+  pdf.setLineWidth(0.4);
+  pdf.line(col1End, innerTop, col1End, innerBottom);
+  pdf.line(col2End, innerTop, col2End, innerBottom);
+
+  // ===== Columna 1: Logo + nombre + tagline =====
+  let logoW = 0;
+  if (logoImg) {
+    try {
+      const logoSize = 38;
+      // Centrar verticalmente el logo en el header
+      const logoY = headerBottom + (headerHeight - logoSize) / 2;
+      pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
+      logoW = logoSize + 8;
+    } catch (e) {
+      console.warn("[docx-fill-pdf] error dibujando logo:", e);
+    }
+  }
+
+  const companyName = (config.companyName || "").trim();
+  const tagline = (config.tagline || "").trim();
+  const textX = margin + logoW;
+
+  if (companyName) {
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(13);
+    pdf.setTextColor(31, 78, 121); // azul corporativo
+    const textY = headerBottom + headerHeight / 2 + (tagline ? 3 : -1);
+    pdf.text(companyName, textX, textY);
+  }
+  if (tagline) {
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(8);
+    pdf.setTextColor(110, 110, 110);
+    pdf.text(tagline, textX, headerBottom + headerHeight / 2 - 10);
+  }
+
+  // ===== Columna 2: Título centrado (grande, negrita, mayúsculas) =====
+  const title = (config.title || "").trim().toUpperCase();
+  if (title) {
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(13);
+    pdf.setTextColor(0, 0, 0);
+    const titleLines = pdf.splitTextToSize(title, col2Width - 20);
+    const col2Center = (col1End + col2End) / 2;
+    const lineHeight = 14;
+    const totalH = titleLines.length * lineHeight;
+    const startY = headerBottom + (headerHeight + totalH) / 2 - 4;
+    titleLines.forEach((line: string, i: number) => {
+      const w = pdf.getTextWidth(line);
+      pdf.text(line, col2Center - w / 2, startY - i * lineHeight);
+    });
+  }
+
+  // ===== Columna 3: Código / Versión / Fecha =====
+  const col3X = col2End + 8;
+  let textY3 = innerTop - 4;
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(8);
+  pdf.setTextColor(60, 60, 60);
+
+  if (config.code) {
+    pdf.setFont("helvetica", "bold");
+    pdf.text("Código:", col3X, textY3);
+    pdf.setFont("helvetica", "normal");
+    pdf.text(config.code, col3X + 38, textY3);
+    textY3 -= 11;
+  }
+  if (config.version) {
+    pdf.setFont("helvetica", "bold");
+    pdf.text("Versión:", col3X, textY3);
+    pdf.setFont("helvetica", "normal");
+    pdf.text(config.version, col3X + 38, textY3);
+    textY3 -= 11;
+  }
+  if (config.date) {
+    pdf.setFont("helvetica", "bold");
+    pdf.text("Fecha de Actualización:", col3X, textY3);
+    textY3 -= 10;
+    pdf.setFont("helvetica", "normal");
+    pdf.text(config.date, col3X, textY3);
+  }
 }
 
 // ============================================================

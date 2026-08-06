@@ -717,3 +717,49 @@ Stage Summary:
 - Bug resuelto: las fotos ahora SIEMPRE se insertan en la sección SOPORTES, creando una nueva celda <td> al lado de "FOTO N" si no existía celda destino.
 - Comportamiento esperado: en consola se debería ver "asignado campo 'FOTO 1' → FOTO 1 (match directo por label)" o "(asignación en orden)".
 - Próximo paso: diligenciar formulario subiendo fotos y descargar PDF; las 4 fotos deben aparecer en la sección SOPORTES.
+
+---
+Task ID: feature-pdf-header-on-all-pages
+Agent: main
+Task: El usuario quiere un encabezado de 3 columnas (logo + título + metadata) al principio de TODAS las páginas del PDF generado. Referencia visual: captura "Captura de pantalla 2026-08-05 203050.png".
+
+Work Log:
+- Análisis de las dos capturas:
+  - Imagen 1 (actual): el PDF empieza directamente con "TIPO DE ACTIVIDAD: Pausa Activa / TEMA A TRATAR: LESIONES PERSONALES", sin encabezado.
+  - Imagen 2 (deseada): encabezado de 3 columnas: [Logo + "abo" + "Construcción & Hogar"] | ["FORMATO DE ASISTENCIA A FORMACIÓN"] | [Código: GS-FR-04 / Versión: 03 / Fecha: 02 de febrero de 2026].
+- Cambios aplicados:
+  1. **`src/lib/types.ts`**: nuevo tipo `HeaderConfig` con campos opcionales: `logoDataUrl`, `companyName`, `tagline`, `title`, `code`, `version`, `date`.
+  2. **`src/lib/docx-fill-pdf.ts`**:
+     - `generateFilledPdfFromDocx` ahora acepta un tercer parámetro opcional `headerConfig?: HeaderConfig`.
+     - Si `headerConfig` tiene contenido, se reserva `headerHeight = 72pt` al inicio de cada página. El área de contenido por página es `contentHeight = pageHeight - headerHeight`.
+     - Lógica de slicing actualizada: la primera página muestra los primeros `contentHeight` del canvas; cada página subsiguiente muestra el siguiente slice de `contentHeight` (en lugar de `pageHeight`). Esto deja espacio consistente para el header en cada página.
+     - Nueva función `drawHeader(pdf, config, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum)` que dibuja:
+       - **Fondo blanco** del header (para pisar cualquier contenido del canvas).
+       - **Línea horizontal inferior** (gris #969696, 0.6pt) que separa el header del contenido.
+       - **Dos líneas verticales** (gris #C8C8C8) que dividen las 3 columnas.
+       - **Columna 1 (28%)**: logo (38x38pt, centrado vertical) + nombre de empresa (Helvetica bold 13pt, azul #1F4E79) + tagline (Helvetica normal 8pt, gris).
+       - **Columna 2 (46%)**: título del documento en mayúsculas (Helvetica bold 13pt, negro), centrado horizontal y verticalmente, con `splitTextToSize` para wrap.
+       - **Columna 3 (26%)**: bloque de metadata con etiquetas en bold y valores en normal: "Código: <code>", "Versión: <version>", "Fecha de Actualización: <date>".
+     - El logo se procesa detectando si es PNG o JPEG desde el dataURL.
+     - Logging: `hasHeader`, `headerHeight` y `página N agregada (con header)`.
+  3. **`src/lib/pdf-overlay.ts`**: `generateFilledPdf` ahora acepta `headerConfig?: HeaderConfig` y lo pasa a `generateFilledPdfFromDocx` (solo aplicable a la rama DOCX; la rama PDF no lo usa porque el PDF original ya tiene su propio encabezado).
+  4. **`src/components/views/forms-view.tsx`**:
+     - Import de `HeaderConfig` desde `@/lib/types`.
+     - En `handleSubmit`, antes de llamar a `generateFilledPdf`, se construye el `headerConfig` usando:
+       - `logoDataUrl`: logo de la empresa seleccionada (`selectedCompany.logoDataUrl`).
+       - `companyName`: nombre de la empresa seleccionada.
+       - `tagline`: NIT de la empresa (si existe).
+       - `title`: nombre de la plantilla (`template.name`).
+       - `code`: "N/A" (placeholder,pendiente de configuración por plantilla).
+       - `version`: "01" (placeholder).
+       - `date`: fecha actual en formato colombiano ("6 de agosto de 2026").
+     - Se pasa `headerConfig` como tercer argumento a `generateFilledPdf`.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en los archivos modificados. Dev server reiniciado "Ready in 816ms".
+
+Stage Summary:
+- Encabezado de 3 columnas se dibuja al principio de TODAS las páginas del PDF generado desde DOCX.
+- Layout: [Logo + empresa + NIT] | [Título plantilla en mayúsculas] | [Código / Versión / Fecha].
+- Toma el logo y nombre de la empresa seleccionada en el formulario (campo tipo "company" o selector de encabezado).
+- El título del documento es el nombre de la plantilla.
+- La metadata (Código/Versión/Fecha) por ahora usa placeholders ("N/A", "01", fecha actual). Si el usuario quiere configurarlos por plantilla, se podría añadir campos `code`, `version`, `date` a `DocumentTemplate` en el futuro.
+- Próximo paso: diligenciar formulario y descargar PDF; cada página debe empezar con el encabezado de 3 columnas.

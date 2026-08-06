@@ -21,7 +21,7 @@ import {
   type PDFFont,
   type PDFPage,
 } from "pdf-lib";
-import type { DocumentTemplate, FormSubmission, TemplateField } from "./types";
+import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "./types";
 import {
   templateToPdfBytes,
   dataUrlToBytes,
@@ -39,11 +39,17 @@ import {
  *   bordes y la estructura original).
  * - Si no se puede procesar, cae en el generador genérico.
  *
+ * Si se provee `headerConfig`, se dibuja un encabezado de 3 columnas
+ * (logo + título + metadata) al principio de TODAS las páginas (solo
+ * aplicable a la rama DOCX; la rama PDF no lo usa porque el PDF original
+ * ya tiene su propio encabezado).
+ *
  * Devuelve { content: base64, dataUrl: data URL }.
  */
 export async function generateFilledPdf(
   template: DocumentTemplate,
-  submission: FormSubmission
+  submission: FormSubmission,
+  headerConfig?: HeaderConfig
 ): Promise<{ content: string; dataUrl: string }> {
   const kind = getTemplateKind(template);
   console.log("[generateFilledPdf] template kind:", kind, "fileName:", template.fileName, "mimeType:", template.mimeType);
@@ -53,7 +59,7 @@ export async function generateFilledPdf(
   if (kind === "docx") {
     console.log("[generateFilledPdf] usando rama DOCX → generateFilledPdfFromDocx");
     const { generateFilledPdfFromDocx } = await import("./docx-fill-pdf");
-    const docxResult = await generateFilledPdfFromDocx(template, submission);
+    const docxResult = await generateFilledPdfFromDocx(template, submission, headerConfig);
     if (docxResult) {
       console.log("[generateFilledPdf] generateFilledPdfFromDocx OK, base64 length:", docxResult.content.length);
       return docxResult;

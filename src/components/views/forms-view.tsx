@@ -49,7 +49,7 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { DocumentTemplate, FormSubmission, TemplateField } from "@/lib/types";
+import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
 import { getIcon } from "@/lib/icons";
 import {
   requestAccessToken,
@@ -322,12 +322,28 @@ function FormFillSheet({
       const selectedCompany = selectedCompanyName
         ? companies.find((c) => c.name === selectedCompanyName) ?? null
         : null;
-      void selectedCompany; // la empresa ya queda diligenciada dentro del PDF
+
+      // Construir headerConfig para el PDF: usa logo + nombre de la
+      // empresa seleccionada, el nombre de la plantilla como título,
+      // y metadata por defecto (código/versión/fecha actual).
+      const headerConfig: HeaderConfig = {
+        logoDataUrl: selectedCompany?.logoDataUrl ?? null,
+        companyName: selectedCompany?.name ?? "",
+        tagline: selectedCompany?.nit ? `NIT: ${selectedCompany.nit}` : "",
+        title: template.name,
+        code: "N/A",
+        version: "01",
+        date: new Date().toLocaleDateString("es-CO", {
+          day: "2-digit",
+          month: "long",
+          year: "numeric",
+        }),
+      };
 
       // Generar PDF que PRESERVA el diseño del documento original:
       // se clona el PDF original y se superponen los valores en sus posiciones.
       // No se guarda copia del documento original.
-      const { content: pdfBase64 } = await generateFilledPdf(template, submission);
+      const { content: pdfBase64 } = await generateFilledPdf(template, submission, headerConfig);
 
       setProgress(40);
       setProgressLabel("Conectando con Google…");

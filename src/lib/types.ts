@@ -125,3 +125,25 @@ export type TabKey =
   | "forms"
   | "users"
   | "settings";
+
+/**
+ * Configuración del encabezado que se dibuja al principio
+ * de TODAS las páginas del PDF generado (logo + título + metadata).
+ * Si no se provee, no se dibuja encabezado.
+ */
+export type HeaderConfig = {
+  /** Logo de la empresa como data URL (PNG o JPEG) — izquierda */
+  logoDataUrl?: string | null;
+  /** Nombre de la empresa — izquierda, debajo del logo */
+  companyName?: string;
+  /** Eslogan / línea secundaria — izquierda, debajo del nombre */
+  tagline?: string;
+  /** Título del documento — centro, grande, negrita, mayúsculas */
+  title?: string;
+  /** Código del documento (ej: "GS-FR-04") — derecha */
+  code?: string;
+  /** Versión del documento (ej: "03") — derecha */
+  version?: string;
+  /** Fecha de actualización (ej: "02 de febrero de 2026") — derecha */
+  date?: string;
+};
