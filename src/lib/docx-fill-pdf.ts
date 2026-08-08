@@ -1070,33 +1070,73 @@ function injectParticipants(
 
   // Estrategia: buscar la primera fila <tr> (en cualquier tabla) cuyo
   // contenido coincida con las columnas de participantes.
+  // IMPORTANTE: ignorar las tablas que hayan sido insertadas por una
+  // llamada previa a `injectParticipants` (marcadas con
+  // `data-rs-injected="true"`), porque esas tablas contienen el
+  // encabezado N°|Nombre|... que SÍ coincidiría con las columnas
+  // buscadas, pero NO queremos reutilizarlas para otro campo
+  // participants.
   let foundTable: HTMLTableElement | null = null;
   let foundHeaderRow: HTMLTableRowElement | null = null;
   let foundHeaderRowIndex = -1;
 
   for (const table of tables) {
-    const allRows = Array.from(table.querySelectorAll("tr"));
+    // Saltar tablas marcadas como inyectadas previamente
+    if (table.getAttribute("data-rs-injected") === "true") {
+      continue;
+    }
+    // Saltar tablas dentro de un contenedor .rs-participants-section
+    // (otra tabla insertada previamente, envuelta en un <div>)
+    let ancestor: Element | null = table.parentElement;
+    let isInjected = false;
+    while (ancestor && ancestor !== root) {
+      if (
+        ancestor.getAttribute &&
+        ancestor.getAttribute("data-rs-injected") === "true"
+      ) {
+        isInjected = true;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    if (isInjected) continue;
+
+    const allRows = Array.from(table.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tr"));
     for (let i = 0; i < allRows.length; i++) {
       const row = allRows[i];
-      const cells = Array.from(row.querySelectorAll("td, th"));
+      // IMPORTANTE: usar `:scope > td, :scope > th` para obtener solo
+      // las celdas DIRECTAS de esta fila, no las celdas de tablas
+      // anidadas dentro de la fila (que podrían ser tablas
+      // insertadas previamente por injectParticipants).
+      const cells = Array.from(row.querySelectorAll(":scope > td, :scope > th"));
       if (cells.length === 0) continue;
-      const cellTexts = cells.map((c) => normalizeText(c.textContent || ""));
+      // Filtrar celdas vacías: no deben contar como match porque
+      // `normCol.includes("")` es `true` (todo string incluye la
+      // cadena vacía), lo que causaba falsos positivos en filas
+      // con celdas vacías (ej: "Tipo de reunión:" + celdas vacías).
+      const nonEmptyCells = cells.filter((c) => (c.textContent || "").trim().length > 0);
+      const cellTexts = nonEmptyCells.map((c) => normalizeText(c.textContent || ""));
       let matchCount = 0;
       for (const col of columns) {
         const normCol = normalizeText(col);
-        if (cellTexts.some((t) => t.includes(normCol) || normCol.includes(t))) {
+        if (!normCol) continue;
+        if (cellTexts.some((t) => t.length > 0 && (t.includes(normCol) || normCol.includes(t)))) {
           matchCount++;
         }
       }
       // Necesitamos que coincidan al menos la mitad de las columnas Y
       // que la fila tenga el mismo número de celdas que las columnas
       // (para evitar falsos positivos con filas que tienen pocas celdas).
+      // Además, las celdas no vacías deben ser al menos la mitad de las
+      // columnas buscadas (para evitar filas con solo 1-2 labels y el
+      // resto vacío).
       if (
         matchCount >= Math.ceil(columns.length / 2) &&
+        nonEmptyCells.length >= Math.ceil(columns.length / 2) &&
         cells.length >= columns.length
       ) {
         foundTable = table;
-        foundHeaderRow = row;
+        foundHeaderRow = row as HTMLTableRowElement;
         foundHeaderRowIndex = i;
         break;
       }
@@ -1124,6 +1164,9 @@ function injectParticipants(
       const allRows = Array.from(foundTable.querySelectorAll("tr"));
       const newTable = document.createElement("table");
       newTable.className = "rs-participants-table";
+      // Marcar como inyectada para que no sea reutilizada por otra
+      // llamada a injectParticipants.
+      newTable.setAttribute("data-rs-injected", "true");
 
       // Mover la fila de encabezado a la nueva tabla
       const newTbody = document.createElement("tbody");
@@ -1279,12 +1322,20 @@ function wrapParticipantsTableWithTitle(
   table: HTMLTableElement,
   title: string
 ): HTMLElement {
+  // Marcar la tabla y el wrapper como inyectados para que NO sean
+  // considerados como "tabla existente" en llamadas posteriores a
+  // injectParticipants (que buscaría otra fila de encabezado y
+  // reutilizaría esta tabla recién creada, eliminando las filas
+  // previas).
+  table.setAttribute("data-rs-injected", "true");
+
   if (!title || !title.trim()) {
     return table;
   }
   const wrap = document.createElement("div");
   wrap.className = "rs-participants-section";
   wrap.setAttribute("data-rs-participants-label", title.trim());
+  wrap.setAttribute("data-rs-injected", "true");
 
   const h = document.createElement("h3");
   h.textContent = title.trim();
@@ -1372,12 +1423,19 @@ function tryInsertIntoParticipantsSection(
   //    que tenga una celda con colspan grande (>=5) — esa suele ser
   //    la celda gigante con los párrafos Nombre/Cargo/Firma. Si no
   //    existe, usar la siguiente fila directamente.
-  const allRows = Array.from(participantesTable.querySelectorAll("tr"));
+  // IMPORTANTE: usar `:scope >` para obtener solo filas/celdas DIRECTAS
+  // (sin anidadas), porque la celda gigante puede contener tablas
+  // insertadas previamente por injectParticipants.
+  const allRows = Array.from(
+    participantesTable.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tr")
+  );
   const participantesRowIdx = allRows.indexOf(participantesRow as HTMLTableRowElement);
   let targetCell: HTMLTableCellElement | null = null;
   for (let i = participantesRowIdx + 1; i < allRows.length; i++) {
     const row = allRows[i];
-    const cells = Array.from(row.querySelectorAll("td, th")) as HTMLTableCellElement[];
+    const cells = Array.from(
+      row.querySelectorAll(":scope > td, :scope > th")
+    ) as HTMLTableCellElement[];
     if (cells.length === 0) continue;
     // Tomar la celda con mayor colspan (la gigante)
     let best: HTMLTableCellElement | null = null;
@@ -1688,6 +1746,9 @@ function buildParticipantsTable(
 
   const table = document.createElement("table");
   table.className = "rs-participants-table";
+  // Marcar como inyectada para que no sea reutilizada por otra llamada
+  // a injectParticipants (cuando hay 2+ campos participants).
+  table.setAttribute("data-rs-injected", "true");
 
   const thead = document.createElement("thead");
   const headerRow = document.createElement("tr");
