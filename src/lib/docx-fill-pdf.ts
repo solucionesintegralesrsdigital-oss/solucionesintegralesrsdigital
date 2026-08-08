@@ -1216,8 +1216,19 @@ function injectParticipants(
   const headerCells = Array.from(headerRow.querySelectorAll("td, th"));
   const colMap = mapColumnsToHeaderIndices(headerCells, columns);
 
+  // Extraer los colspans del encabezado para replicarlos en cada fila
+  // nueva. Si el encabezado tiene celdas con colspan (p.ej. N°=1,
+  // NOMBRE=5, CÉDULA=1, CARGO=2, FIRMA=2 → 11 columnas visuales),
+  // las filas nuevas deben tener los mismos colspans para que los
+  // datos se alineen correctamente con las columnas del encabezado.
+  const colspans = headerCells.map((cell) => {
+    const cs = cell.getAttribute("colspan");
+    const n = cs ? parseInt(cs, 10) : 1;
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  });
+
   for (const rowData of rows) {
-    const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1);
+    const tr = buildParticipantRow(colMap, columns, rowData, tbody.children.length + 1, colspans);
     tbody.appendChild(tr);
   }
 
@@ -1418,13 +1429,20 @@ function buildParticipantRow(
   colMap: Record<string, number>,
   columns: string[],
   rowData: Record<string, string>,
-  rowNum: number
+  rowNum: number,
+  colspans?: number[]
 ): HTMLTableRowElement {
   const tr = document.createElement("tr");
   // Calcular número de columnas del encabezado
   const maxIdx = Math.max(...Object.values(colMap), columns.length - 1);
   for (let i = 0; i <= maxIdx; i++) {
     const td = document.createElement("td");
+    // Aplicar el colspan del encabezado si está disponible, para que
+    // la celda ocupe las mismas columnas visuales que su columna
+    // correspondiente en el encabezado.
+    if (colspans && colspans[i] && colspans[i] > 1) {
+      td.colSpan = colspans[i];
+    }
     // Buscar qué columna corresponde a este índice
     const colEntry = Object.entries(colMap).find(([, idx]) => idx === i);
     const colName = colEntry ? colEntry[0] : null;

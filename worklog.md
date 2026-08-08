@@ -920,3 +920,35 @@ Stage Summary:
 - La tabla diligenciada se posiciona debajo de la sección "OBJETIVO DE LA ACTIVIDAD".
 - La tabla original del formulario (TIPO DE ACTIVIDAD, TEMA, OBJETIVO, etc.) se conserva sin la sección de participantes.
 - Próximo paso: diligenciar formulario y descargar PDF; debe aparecer una sola tabla de participantes debajo del OBJETIVO, sin filas pre-cargadas.
+
+---
+Task ID: fix-participants-column-alignment
+Agent: main
+Task: El usuario reporta "La tabla de participantes quedó bien posicionada, pero al llenar la tabla los datos no quedaron bien relacionados, ya que los datos están quedando relacionados en la columna de nombres y apellidos". Tras inspeccionar el HTML generado por mammoth se descubre la causa raíz: el encabezado de la tabla de participantes tiene COLSPANS. La fila de encabezado es: <th>N°</th><th colspan="5">NOMBRE Y APELLIDO</th><th>CEDULA</th><th colspan="2">CARGO</th><th colspan="2">FIRMA</th> → 5 celdas lógicas pero 11 columnas visuales (1+5+1+2+2=11). El código anterior (buildParticipantRow) creaba 5 celdas <td> simples sin colspan, que se distribuían en las primeras 5 columnas visuales (todas dentro de "NOMBRE Y APELLIDO"). Por eso TODOS los datos aparecían bajo NOMBRE.
+
+Work Log:
+- Inspección del HTML real: confirmado que la fila de encabezado tiene colspans [1, 5, 1, 2, 2] = 11 columnas visuales. Las filas de datos pre-cargadas (filas 12-71) también usan los mismos colspans.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+  1. **Extraer colspans del encabezado**: en `injectParticipants`, después de obtener `headerCells`, se mapean los colspans:
+     ```typescript
+     const colspans = headerCells.map((cell) => {
+       const cs = cell.getAttribute("colspan");
+       const n = cs ? parseInt(cs, 10) : 1;
+       return Number.isFinite(n) && n > 0 ? n : 1;
+     });
+     ```
+  2. **Pasar colspans a buildParticipantRow**: la llamada ahora pasa `colspans` como quinto argumento.
+  3. **Aplicar colspans en buildParticipantRow**: la función ahora recibe `colspans?: number[]` como parámetro opcional. Para cada celda `<td>` creada, si `colspans[i] > 1`, se aplica `td.colSpan = colspans[i]`. Así la celda ocupa las mismas columnas visuales que su columna correspondiente en el encabezado.
+- Prueba con jsdom: confirmado que la fila nueva queda correctamente alineada:
+  - Celda 0 (colspan=1, cols visuales 0-0): "1" → bajo N° ✓
+  - Celda 1 (colspan=5, cols visuales 1-5): "JUAN ALVAREZ" → bajo NOMBRE Y APELLIDO ✓
+  - Celda 2 (colspan=1, cols visuales 6-6): "32104526" → bajo CEDULA ✓
+  - Celda 3 (colspan=2, cols visuales 7-8): "MENSAJERO" → bajo CARGO ✓
+  - Celda 4 (colspan=2, cols visuales 9-10): "JUAN ALVAREZ" → bajo FIRMA ✓
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 998ms".
+
+Stage Summary:
+- Los datos de los participantes ahora se alinean correctamente con sus columnas correspondientes en la tabla del PDF.
+- La solución replica los colspans del encabezado en cada fila nueva, de manera que cada celda de datos ocupe las mismas columnas visuales que su columna de encabezado.
+- Si el encabezado no tiene colspans (caso simple), el comportamiento es idéntico al anterior (no se aplica colspan).
+- Próximo paso: diligenciar formulario con participantes y descargar PDF; cada dato debe aparecer en su columna correcta (N°, NOMBRE, CÉDULA, CARGO, FIRMA).
