@@ -130,14 +130,18 @@ export async function generateFilledPdfFromDocx(
 
     // 3b. Extraer metadatos (código, versión, fecha) del HTML del DOCX
     // para usarlos en el encabezado de cada página del PDF.
+    // IMPORTANTE: mammoth NO extrae los headers/footers del DOCX, por
+    // eso también leemos el archivo como ZIP y buscamos word/header*.xml.
     console.log(LOG_PREFIX, "Paso 3b: extrayendo metadatos del DOCX...");
-    const docxMetadata = extractDocxMetadata(root);
+    const docxMetadata = await extractDocxMetadataFull(template.fileDataUrl, root);
     console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
     // Sobrescribir headerConfig con los valores del DOCX (si existen)
     if (headerConfig) {
       if (docxMetadata.code) headerConfig.code = docxMetadata.code;
       if (docxMetadata.version) headerConfig.version = docxMetadata.version;
       if (docxMetadata.date) headerConfig.date = docxMetadata.date;
+      // Si el DOCX tiene un título en el header, usarlo en lugar de template.name
+      if (docxMetadata.title) headerConfig.title = docxMetadata.title;
     }
 
     // 4. Construir un mapa de celdas por fila con posiciones
@@ -1638,12 +1642,148 @@ function getFormStyles(): string {
 }
 
 // ============================================================
-// Extracción de metadatos del DOCX (código, versión, fecha)
+// Extracción de metadatos del DOCX (código, versión, fecha, título)
 // ============================================================
+
+type DocxMetadata = { code: string; version: string; date: string; title: string };
+
+/**
+ * Extrae los valores de "Código", "Versión", "Fecha de Actualización" y
+ * el "Título" del documento DOCX.
+ *
+ * ESTA FUNCIÓN USA DOS ESTRATEGIAS EN PARALELO:
+ *
+ *  1. Leer el DOCX como ZIP y procesar `word/header*.xml` (los headers
+ *     del documento). Esto es necesario porque mammoth NO extrae los
+ *     headers/footers del DOCX, y la mayoría de plantillas traen los
+ *     campos Código/Versión/Fecha/Título en el header de la primera
+ *     página.
+ *
+ *  2. Buscar en el HTML generado por mammoth (cuerpo del documento),
+ *     por si los campos están en tablas dentro del cuerpo.
+ *
+ * Devuelve un objeto con los valores encontrados (strings vacíos si no).
+ */
+async function extractDocxMetadataFull(
+  fileDataUrl: string,
+  root: HTMLElement
+): Promise<DocxMetadata> {
+  // Empezar con la extracción desde el cuerpo (mammoth)
+  const fromBody = extractDocxMetadataFromBody(root);
+  const result: DocxMetadata = {
+    code: fromBody.code,
+    version: fromBody.version,
+    date: fromBody.date,
+    title: "",
+  };
+
+  // Intentar extraer desde los headers del DOCX (ZIP)
+  try {
+    const fromHeader = await extractDocxMetadataFromHeaders(fileDataUrl);
+    if (fromHeader.code) result.code = fromHeader.code;
+    if (fromHeader.version) result.version = fromHeader.version;
+    if (fromHeader.date) result.date = fromHeader.date;
+    if (fromHeader.title) result.title = fromHeader.title;
+  } catch (e) {
+    console.warn("[docx-fill-pdf] no se pudieron leer los headers del DOCX:", e);
+  }
+
+  return result;
+}
+
+/**
+ * Lee el DOCX (data URL) como ZIP usando JSZip, busca todos los
+ * archivos `word/header*.xml` y extrae el texto plano de ellos.
+ * Luego busca los patrones:
+ *   - "Código: <valor>"
+ *   - "Versión: <valor>"
+ *   - "Fecha de Actualización: <valor>"
+ *   - "FORMATO DE <...>" (título del documento)
+ */
+async function extractDocxMetadataFromHeaders(
+  fileDataUrl: string
+): Promise<DocxMetadata> {
+  const JSZip: any = await import("jszip");
+  const zip = await JSZip.loadAsync(dataUrlToArrayBuffer(fileDataUrl));
+
+  // Buscar todos los archivos header*.xml dentro de word/
+  const headerFiles = Object.keys(zip.files).filter(
+    (name: string) => /^word\/header\d*\.xml$/i.test(name)
+  );
+  if (headerFiles.length === 0) {
+    return { code: "", version: "", date: "", title: "" };
+  }
+
+  // Concatenar el texto de todos los headers
+  let allText = "";
+  for (const fname of headerFiles) {
+    const xml = await zip.files[fname].async("string");
+    // Extraer texto plano del XML: cada <w:t> contiene un fragmento de texto
+    // Concatenar sin separadores y luego normalizar espacios.
+    const textMatches = xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [];
+    const text = textMatches
+      .map((m: string) => m.replace(/<w:t[^>]*>/, "").replace(/<\/w:t>/, ""))
+      .join("");
+    allText += " " + text;
+  }
+
+  // Normalizar espacios
+  allText = allText.replace(/\s+/g, " ").trim();
+  console.log("[docx-fill-pdf] header text:", allText);
+
+  return parseMetadataFromText(allText);
+}
+
+/**
+ * Dado un texto plano (ej: "Código: GS-FR-04 Versión: 03 Fecha de
+ * Actualización: 02 de febrero de 2026 FORMATO DE ASISTENCIA A FORMACIÓN"),
+ * extrae cada campo usando regex.
+ */
+function parseMetadataFromText(text: string): DocxMetadata {
+  const result: DocxMetadata = { code: "", version: "", date: "", title: "" };
+  if (!text) return result;
+
+  // Código: captura tokens tipo "GS-FR-04", "FR-001", etc.
+  const codeMatch = text.match(
+    /c[oó]digo\s*:\s*([A-Z]{1,6}(?:[-_]\d{0,3})*(?:[-_]?[A-Z0-9]+)*)/i
+  );
+  if (codeMatch && codeMatch[1]) {
+    result.code = codeMatch[1].trim();
+  }
+
+  // Versión: captura 1-3 dígitos (ej: "03", "1", "12")
+  const versionMatch = text.match(/versi[oó]n\s*:\s*(\d{1,3})/i);
+  if (versionMatch && versionMatch[1]) {
+    result.version = versionMatch[1].trim();
+  }
+
+  // Fecha de Actualización: soporta varios formatos
+  //   - "02 de febrero de 2026"
+  //   - "02/02/2026" o "02-02-2026"
+  //   - "2026-02-02"
+  const dateMatch = text.match(
+    /fecha\s*(?:de\s*actualizaci[oó]n)?\s*:\s*([^\n]{4,40}?)(?=\s+(?:versi[oó]n|c[oó]digo|formato)\b|$)/i
+  );
+  if (dateMatch && dateMatch[1]) {
+    result.date = dateMatch[1].trim();
+  }
+
+  // Título: busca "FORMATO DE <algo>" o "FORMATO <algo>"
+  // La estrategia: tomar desde "FORMATO" hasta el final del texto o
+  // hasta que aparezca otro campo conocido.
+  const titleMatch = text.match(
+    /(formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s]{2,60})/i
+  );
+  if (titleMatch && titleMatch[1]) {
+    result.title = titleMatch[1].trim();
+  }
+
+  return result;
+}
 
 /**
  * Extrae los valores de "Código", "Versión" y "Fecha de Actualización"
- * del HTML generado por mammoth al convertir el DOCX.
+ * del HTML generado por mammoth al convertir el DOCX (cuerpo del doc).
  *
  * Busca en todas las celdas <td>/<th> patrones como:
  *   - "Código:" seguido de un valor en la misma celda o en la siguiente
@@ -1653,7 +1793,7 @@ function getFormStyles(): string {
  *
  * Devuelve un objeto con los valores encontrados (strings vacíos si no).
  */
-function extractDocxMetadata(root: HTMLElement): { code: string; version: string; date: string } {
+function extractDocxMetadataFromBody(root: HTMLElement): { code: string; version: string; date: string } {
   const result = { code: "", version: "", date: "" };
   const cells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
 
@@ -1781,13 +1921,14 @@ function drawHeader(
   pdf.line(col1End, innerTop, col1End, innerBottom);
   pdf.line(col2End, innerTop, col2End, innerBottom);
 
-  // ===== Columna 1: Solo logo (sin nombre de empresa) =====
+  // ===== Columna 1: Solo logo (sin nombre de empresa), CENTRADO =====
   if (logoImg) {
     try {
       const logoSize = 44;
-      // Centrar verticalmente el logo en el header
+      // Centrar HORIZONTALMENTE en la columna 1 y VERTICALMENTE en el header
+      const logoX = margin + (col1Width - logoSize) / 2;
       const logoY = headerTop + (headerHeight - logoSize) / 2;
-      pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
+      pdf.addImage(logoImg, logoFormat, logoX, logoY, logoSize, logoSize);
     } catch (e) {
       console.warn("[docx-fill-pdf] error dibujando logo:", e);
     }
@@ -1803,11 +1944,22 @@ function drawHeader(
     const col2Center = (col1End + col2End) / 2;
     const lineHeight = 14;
     const totalH = titleLines.length * lineHeight;
-    // Centrar verticalmente en el área del header; baseline de la primera línea
-    const startY = headerTop + (headerHeight + totalH) / 2 - 4;
+    // IMPORTANTE: en jsPDF, `y` crece hacia ABAJO. La baseline de la
+    // primera línea debe estar MÁS ARRIBA (y menor) y cada línea
+    // siguiente DEBAJO (y mayor). Por eso usamos `startY + i * lineHeight`.
+    // El cálculo de startY ubica el bloque centrado verticalmente:
+    //   - El bloque ocupa desde (startY - fontHeight) hasta
+    //     (startY + (n-1) * lineHeight). Su centro debe ser
+    //     headerTop + headerHeight/2.
+    const fontHeight = 10; // aproximación para fontSize 13
+    const startY =
+      headerTop +
+      (headerHeight - totalH) / 2 +
+      (lineHeight + fontHeight) / 2 -
+      4;
     titleLines.forEach((line: string, i: number) => {
       const w = pdf.getTextWidth(line);
-      pdf.text(line, col2Center - w / 2, startY - i * lineHeight);
+      pdf.text(line, col2Center - w / 2, startY + i * lineHeight);
     });
   }
 
