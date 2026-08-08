@@ -999,3 +999,29 @@ Stage Summary:
 - Se redujo el espacio vertical entre el header y la tabla: padding superior del contenedor bajó de 28px a 6px, y margen superior de la tabla bajó de 8px a 0.
 - TODO el contenido de las tablas (encabezados y datos) ahora está centrado horizontalmente con `text-align: center` en `td, th`.
 - Próximo paso: diligenciar formulario y descargar PDF; el logo debe quedar en la parte superior, la tabla TIPO DE ACTIVIDAD justo debajo, y todo el contenido de las tablas centrado.
+
+---
+Task ID: remove-yellow-highlight-and-verify-header-top
+Agent: main
+Task: El usuario reporta "redujo el espacio pero el logo lo volvió a colocar al final del pdf y debe ir en la parte de arriba, también hay elementos del pdf que están quedando resaltados en color amarillo, quitarle ese resaltado". El cambio anterior (header-to-top-and-center-tables) ya movió el header a la parte superior, pero el usuario reporta que sigue viendo el logo al final. Adicionalmente, pide quitar el resaltado amarillo de los elementos del PDF.
+
+Work Log:
+- Verificación del código `drawHeader` en `src/lib/docx-fill-pdf.ts`:
+  - Confirmado que la lógica coloca el header en la parte SUPERIOR: `headerTop = pageHeight` (842), `headerBottom = pageHeight - headerHeight` (770), `logoY = 784` (cerca del top = 842).
+  - Comparado con el código anterior (footer): `footerBottom = 0`, `logoY = 14` (cerca del bottom = 0).
+  - Script de prueba `scripts/test-header-position.mjs` confirma las coordenadas.
+  - La lógica de paginación (`position1 = pageHeight - headerHeight - imgHeight`) coloca el contenido del canvas DEBAJO del header.
+- Causa probable de que el usuario siga viendo el logo abajo: caché del navegador con la versión anterior del JS. El dev server se había caído y se reinició (HTTP 200 confirmado en http://localhost:3000/).
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts` para quitar el resaltado amarillo:
+  1. **`.rs-filled-value`** (valores inyectados del formulario): 
+     - Antes: `background-color: #fff7c5` (amarillo claro), `border-bottom: 1px dotted #999`, `padding: 0 3px`, `border-radius: 2px`.
+     - Ahora: `background-color: transparent`, `border: none`, `padding: 0`, sin border-radius. Mantiene `font-weight: 500` y `color: #1a1a1a` para que el valor se vea normal (sin resaltado).
+  2. **`.rs-option-selected`** (opción seleccionada en campos tipo select, p.ej. "✓ Socialización"):
+     - Antes: `background-color: #fff7c5 !important` (amarillo), `box-shadow: inset 0 0 0 2px #4a90e2`.
+     - Ahora: `background-color: transparent !important`, sin box-shadow. Mantiene `color: #1a3a5c !important` y `font-weight: bold !important` para que la opción seleccionada se distinga por el "✓" y la negrita, sin fondo amarillo.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado, HTTP 200 confirmado.
+
+Stage Summary:
+- El header custom (logo + título + código/versión/fecha) sigue en la parte SUPERIOR de cada página (código correcto desde el task anterior). Se confirmó que el dev server estaba caído y se reinició; el usuario debe recargar la página (Ctrl+Shift+R para bypass de caché) para ver la versión actualizada.
+- Se eliminó el resaltado amarillo de los valores inyectados (`.rs-filled-value`) y de las opciones seleccionadas (`.rs-option-selected`). Ahora los valores diligenciados aparecen con texto normal (sin fondo amarillo), y la opción seleccionada se distingue solo por el "✓" y la negrita.
+- Próximo paso: el usuario debe recargar la app (hard refresh), diligenciar el formulario y descargar el PDF; el logo debe quedar arriba y no debe haber elementos resaltados en amarillo.

@@ -1601,14 +1601,13 @@ function getFormStyles(): string {
       background-color: #f5f9ff;
     }
 
-    /* Valores inyectados: resaltado sutil */
+    /* Valores inyectados: sin resaltado (estilo plano) */
     .rs-filled-value {
-      background-color: #fff7c5;
-      border-bottom: 1px dotted #999;
-      padding: 0 3px;
+      background-color: transparent;
+      border: none;
+      padding: 0;
       font-weight: 500;
       color: #1a1a1a;
-      border-radius: 2px;
     }
     .rs-injected-img { display: inline-block; text-align: center; width: 100%; }
     .rs-injected-img img {
@@ -1618,12 +1617,11 @@ function getFormStyles(): string {
       padding: 2px;
     }
 
-    /* Opción seleccionada (p.ej. "✓ Socialización") */
+    /* Opción seleccionada (p.ej. "✓ Socialización") — sin resaltado amarillo */
     .rs-option-selected {
-      background-color: #fff7c5 !important;
+      background-color: transparent !important;
       color: #1a3a5c !important;
       font-weight: bold !important;
-      box-shadow: inset 0 0 0 2px #4a90e2;
     }
 
     img { max-width: 100%; height: auto; }
