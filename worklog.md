@@ -1025,3 +1025,48 @@ Stage Summary:
 - El header custom (logo + título + código/versión/fecha) sigue en la parte SUPERIOR de cada página (código correcto desde el task anterior). Se confirmó que el dev server estaba caído y se reinició; el usuario debe recargar la página (Ctrl+Shift+R para bypass de caché) para ver la versión actualizada.
 - Se eliminó el resaltado amarillo de los valores inyectados (`.rs-filled-value`) y de las opciones seleccionadas (`.rs-option-selected`). Ahora los valores diligenciados aparecen con texto normal (sin fondo amarillo), y la opción seleccionada se distingue solo por el "✓" y la negrita.
 - Próximo paso: el usuario debe recargar la app (hard refresh), diligenciar el formulario y descargar el PDF; el logo debe quedar arriba y no debe haber elementos resaltados en amarillo.
+
+---
+Task ID: fix-header-coordinates-and-foto-field-type
+Agent: main
+Task: El usuario reporta "al parecer se está confundiendo el encabezado como el pie de página y el pie de página como el encabezado, ya que sigue mostrando el logo en la parte de abajo, entonces prueba colocando el logo en el pie de página para ver si así lo pone en el lugar correcto, también cuando la plantilla o en el formulario el campo sea nombrado foto asignarle imagen/foto como tipo de dato por defecto".
+
+Work Log:
+- Análisis raíz del problema del logo: revisé la documentación de jsPDF y confirmé que jsPDF usa un sistema de coordenadas donde (0,0) está en la esquina SUPERIOR izquierda y `y` crece hacia ABAJO. Por lo tanto:
+  - y = 0 → parte SUPERIOR de la página
+  - y = pageHeight → parte INFERIOR de la página
+  - Esto es lo opuesto al sistema de coordenadas estándar de PDF (donde (0,0) es bottom-left).
+- El código anterior (task header-to-top) tenía `headerBottom = pageHeight - headerHeight` (= 770), que en el sistema top-left de jsPDF corresponde a la parte INFERIOR de la página. Por eso el logo aparecía abajo.
+- La posición del canvas también estaba invertida: `position1 = pageHeight - headerHeight - imgHeight` colocaba el canvas en la parte inferior.
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+
+  1. **`drawHeader` reescrita con coordenadas top-left correctas**:
+     - Antes: `headerTop = pageHeight`, `headerBottom = pageHeight - headerHeight` (INCORRECTO: esto es la parte inferior en jsPDF).
+     - Ahora: `headerTop = 0`, `headerBottom = headerHeight` (CORRECTO: y=0 es el top, y=headerHeight es 72pt abajo del top).
+     - Fondo blanco: `pdf.rect(0, 0, pageWidth, headerHeight)` cubre y = 0..headerHeight (parte SUPERIOR).
+     - Línea separadora: `pdf.line(margin, headerHeight, ...)` en y = headerHeight (bottom edge del header).
+     - Logo: `logoY = (headerHeight - logoSize) / 2 = 14` (cerca del TOP de la página).
+     - Líneas verticales: entre `innerTop = 8` e `innerBottom = headerHeight - 8 = 64`.
+     - Título: `startY = (headerHeight + totalH) / 2 - 4` (centrado verticalmente, baseline desde arriba).
+     - Columna 3 (código/versión/fecha): `textY3 = innerTop + 4 = 12` (empieza arriba), y **incrementa** (`textY3 += 11`) para bajar a la siguiente línea (y crece hacia abajo).
+
+  2. **Posición del canvas corregida**:
+     - Antes: `position1 = pageHeight - headerHeight - imgHeight` (INCORRECTO: canvas en la parte inferior).
+     - Ahora: `position1 = headerHeight` (canvas empieza justo debajo del header, en y = headerHeight).
+     - Página N: `position = headerHeight - (N-1) * contentHeight`.
+     - Esto coloca el top del canvas (pixel row 0) en y = headerHeight, de modo que el contenido del formulario aparece inmediatamente debajo del header.
+
+  3. **Comentarios actualizados**: documentan que jsPDF usa top-left origin, y = 0 es SUPERIOR, y = pageHeight es INFERIOR.
+
+- Cambios aplicados en `src/lib/template-parser.ts` para el campo "foto":
+  4. **`inferType()` — nueva regla para "foto/imagen"** al inicio de la función (antes de la regla de "firma"):
+     - Detecta: "foto", "fotografia", "imagen", "image", "picture", "photo".
+     - Retorna tipo `"image"` (foto/imagen subida por el usuario).
+     - Esto hace que cualquier campo nombrado "foto", "FOTO 1", "Fotografía", "Imagen", etc. se asigne automáticamente al tipo image en el formulario generado.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts ni template-parser.ts. Dev server reiniciado, HTTP 200 confirmado.
+
+Stage Summary:
+- El header custom (logo + título + código/versión/fecha) ahora se dibuja correctamente en la parte SUPERIOR de cada página, usando el sistema de coordenadas top-left de jsPDF (y = 0..headerHeight).
+- El canvas del formulario se coloca justo debajo del header (y = headerHeight), sin espacio vacío entre el logo y la tabla TIPO DE ACTIVIDAD.
+- Los campos nombrados "foto", "fotografía", "imagen", "image", "picture", "photo" se asignan automáticamente al tipo "image" (imagen/foto) al detectar campos de una plantilla.
+- Próximo paso: el usuario debe recargar la app (hard refresh), diligenciar el formulario y descargar el PDF; el logo debe quedar en la parte SUPERIOR y los campos "foto" deben aparecer como subida de imagen.

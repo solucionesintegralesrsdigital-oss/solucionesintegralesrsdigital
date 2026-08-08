@@ -302,6 +302,20 @@ function inferType(label: string): FieldType {
   const testStart = (word: string) =>
     new RegExp(`^${word}`).test(l) || new RegExp(`^${word}`).test(c);
 
+  // --- Foto / Imagen: debe ir primero, ya que "foto" no debe caer en textarea ---
+  // Detecta "foto", "fotografia", "imagen", "image", "picture", "photo"
+  if (
+    testWord("foto") ||
+    testWord("fotografia") ||
+    testWord("imagen") ||
+    testWord("image") ||
+    testWord("picture") ||
+    testWord("photo") ||
+    test(/(foto|imagen|image|picture|photo)/)
+  ) {
+    return "image";
+  }
+
   // --- Firma: debe ir primero, ya que "firma" no debe caer en textarea ---
   // Detecta "firma", "firmar", "firmante", "rubrica", "signature"
   if (

@@ -311,30 +311,35 @@ export async function generateFilledPdfFromDocx(
       // ============================================================
       // Paginación con HEADER en cada página
       // ============================================================
-      // En jsPDF, el origen (0,0) es la esquina INFERIOR izquierda y
-      // `y` crece hacia ARRIBA. addImage coloca la imagen con su
-      // esquina INFERIOR izquierda en (x, y).
+      // SISTEMA DE COORDENADAS de jsPDF:
+      //   (0, 0) = esquina SUPERIOR izquierda.
+      //   y crece hacia ABAJO.
+      //   y = 0 → parte SUPERIOR de la página.
+      //   y = pageHeight → parte INFERIOR de la página.
       //
-      // El HEADER se dibuja en y = (pageHeight - headerHeight)..pageHeight
-      // (parte SUPERIOR). El área de contenido visible es
-      // y = 0..(pageHeight - headerHeight).
+      // El HEADER se dibuja en y = 0..headerHeight (parte SUPERIOR).
+      // El área de contenido visible es y = headerHeight..pageHeight.
       //
-      // Para que la página N muestre el slice N del canvas (cada
-      // slice = contentHeight), la imagen se coloca con:
-      //   y = (pageHeight - headerHeight) - imgHeight + (N-1) * contentHeight
+      // addImage(imageData, format, x, y, w, h) coloca la esquina
+      // SUPERIOR izquierda de la imagen en (x, y). La imagen se
+      // extiende hacia ABAJO por h.
+      //
+      // Para que la página N muestre el slice N del canvas:
+      //   y = headerHeight - (N-1) * contentHeight
       //
       // Esto hace que:
-      //   - Página 1: TOP del canvas (pixel row 0) en y_page = pageHeight - headerHeight
-      //     (justo debajo del header). Visible: y = 0..(pageHeight - headerHeight)
+      //   - Página 1: top del canvas (pixel row 0) en y = headerHeight
+      //     (justo debajo del header). Visible: y = headerHeight..pageHeight
       //     = primer slice del canvas (pixel rows 0..contentHeight). ✓
-      //   - Página N: TOP del slice N en y_page = pageHeight - headerHeight. ✓
+      //   - Página N: top del slice N en y = headerHeight. La parte que
+      //     cae bajo el header (y = 0..headerHeight) la cubre el header. ✓
       //
       // IMPORTANTE: la imagen se dibuja PRIMERO, y el header DESPUÉS,
       // para que el header pise cualquier parte de la imagen que se
       // asome en el área del header.
 
       // Página 1: imagen primero, luego header
-      const position1 = pageHeight - headerHeight - imgHeight;
+      const position1 = headerHeight - 0 * contentHeight; // = headerHeight
       pdf.addImage(imgData, "JPEG", 0, position1, imgWidth, imgHeight);
       drawHeaderOnCurrentPage(1);
       let heightLeft = imgHeight - contentHeight;
@@ -345,8 +350,8 @@ export async function generateFilledPdfFromDocx(
         pageNum++;
         pdf.addPage();
         // Posición de la imagen en página N:
-        // y = (pageHeight - headerHeight) - imgHeight + (N-1) * contentHeight
-        const position = pageHeight - headerHeight - imgHeight + (pageNum - 1) * contentHeight;
+        // y = headerHeight - (N-1) * contentHeight
+        const position = headerHeight - (pageNum - 1) * contentHeight;
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
         drawHeaderOnCurrentPage(pageNum);
         heightLeft -= contentHeight;
@@ -1734,9 +1739,10 @@ function extractDocxMetadata(root: HTMLElement): { code: string; version: string
  * - El logo se dibuja como imagen (PNG o JPEG) en la esquina
  *   superior izquierda con tamaño 44x44pt.
  *
- * En jsPDF el origen (0,0) está en la esquina INFERIOR izquierda
- * y `y` crece hacia ARRIBA, por lo que la parte SUPERIOR de la
- * página está en y = pageHeight.
+ * IMPORTANTE — sistema de coordenadas de jsPDF:
+ *   (0, 0) está en la esquina SUPERIOR izquierda.
+ *   `y` crece hacia ABAJO.
+ *   Por lo tanto, y = 0 es la parte SUPERIOR, y = pageHeight es la INFERIOR.
  */
 function drawHeader(
   pdf: any,
@@ -1749,17 +1755,15 @@ function drawHeader(
   _pageNum: number
 ): void {
   const margin = 32;
-  // Header area: y = pageHeight - headerHeight (bottom edge) to y = pageHeight (top of page)
-  //   - headerTop = pageHeight (top edge of header = top of page)
-  //   - headerBottom = pageHeight - headerHeight (bottom edge of header, donde empieza el contenido)
-  const headerTop = pageHeight; // y superior del header (top of page)
-  const headerBottom = pageHeight - headerHeight; // y inferior del header
-  const innerTop = headerTop - 8;
-  const innerBottom = headerBottom + 8;
+  // Header area: y = 0 (top of page) to y = headerHeight (bottom edge of header)
+  const headerTop = 0; // y superior del header (top of page)
+  const headerBottom = headerHeight; // y inferior del header (donde empieza el contenido)
+  const innerTop = headerTop + 8;
+  const innerBottom = headerBottom - 8;
 
   // Fondo blanco del header (por si la imagen de fondo se asoma)
   pdf.setFillColor(255, 255, 255);
-  pdf.rect(0, headerBottom, pageWidth, headerHeight, "F");
+  pdf.rect(0, headerTop, pageWidth, headerHeight, "F");
 
   // Línea horizontal INFERIOR (separa el header del contenido)
   pdf.setDrawColor(150, 150, 150);
@@ -1778,21 +1782,16 @@ function drawHeader(
   pdf.line(col2End, innerTop, col2End, innerBottom);
 
   // ===== Columna 1: Solo logo (sin nombre de empresa) =====
-  let logoW = 0;
   if (logoImg) {
     try {
       const logoSize = 44;
       // Centrar verticalmente el logo en el header
-      const logoY = headerBottom + (headerHeight - logoSize) / 2;
+      const logoY = headerTop + (headerHeight - logoSize) / 2;
       pdf.addImage(logoImg, logoFormat, margin, logoY, logoSize, logoSize);
-      logoW = logoSize + 8;
     } catch (e) {
       console.warn("[docx-fill-pdf] error dibujando logo:", e);
     }
   }
-  // Nota: NO se dibuja el nombre de la empresa ni el tagline,
-  // per requerimiento del usuario (solo el logo en el header).
-  // Los valores companyName y tagline del HeaderConfig se ignoran.
 
   // ===== Columna 2: Título centrado (grande, negrita, mayúsculas) =====
   const title = (config.title || "").trim().toUpperCase();
@@ -1804,8 +1803,8 @@ function drawHeader(
     const col2Center = (col1End + col2End) / 2;
     const lineHeight = 14;
     const totalH = titleLines.length * lineHeight;
-    // Centrar verticalmente en el área del header
-    const startY = headerBottom + (headerHeight + totalH) / 2 - 4;
+    // Centrar verticalmente en el área del header; baseline de la primera línea
+    const startY = headerTop + (headerHeight + totalH) / 2 - 4;
     titleLines.forEach((line: string, i: number) => {
       const w = pdf.getTextWidth(line);
       pdf.text(line, col2Center - w / 2, startY - i * lineHeight);
@@ -1814,7 +1813,7 @@ function drawHeader(
 
   // ===== Columna 3: Código / Versión / Fecha =====
   const col3X = col2End + 8;
-  let textY3 = innerTop - 4;
+  let textY3 = innerTop + 4; // empezar cerca del top, bajar (y crece hacia abajo)
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(8);
   pdf.setTextColor(60, 60, 60);
@@ -1824,19 +1823,19 @@ function drawHeader(
     pdf.text("Código:", col3X, textY3);
     pdf.setFont("helvetica", "normal");
     pdf.text(config.code, col3X + 38, textY3);
-    textY3 -= 11;
+    textY3 += 11;
   }
   if (config.version) {
     pdf.setFont("helvetica", "bold");
     pdf.text("Versión:", col3X, textY3);
     pdf.setFont("helvetica", "normal");
     pdf.text(config.version, col3X + 38, textY3);
-    textY3 -= 11;
+    textY3 += 11;
   }
   if (config.date) {
     pdf.setFont("helvetica", "bold");
     pdf.text("Fecha de Actualización:", col3X, textY3);
-    textY3 -= 10;
+    textY3 += 10;
     pdf.setFont("helvetica", "normal");
     pdf.text(config.date, col3X, textY3);
   }
