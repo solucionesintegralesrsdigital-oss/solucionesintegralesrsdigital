@@ -1177,19 +1177,34 @@ function injectParticipants(
   }
 
   // Si no encontramos la sección de participantes en ninguna tabla,
-  // crear una nueva e insertarla debajo de la sección "OBJETIVO DE
-  // LA ACTIVIDAD" (si existe). Si no hay sección OBJETIVO, se inserta
-  // al final del documento.
+  // crear una nueva e insertarla:
+  //   1. PRIMERO intentar dentro de la sección "PARTICIPANTES EN LA REUNIÓN"
+  //      (si existe en el documento). Esto es necesario porque algunos DOCX
+  //      (ej: Acta de Reunión) traen los participantes en una celda gigante
+  //      con párrafos Nombre/Cargo/Firma pre-cargados, no en una tabla con
+  //      columnas. En ese caso, limpiamos la celda pre-cargada y agregamos
+  //      la nueva tabla dentro de esa sección.
+  //   2. Si no existe la sección PARTICIPANTES, intentar debajo del OBJETIVO.
+  //   3. Si tampoco hay OBJETIVO, agregar al final del documento.
   if (!targetTable || !headerRow) {
     const newTable = buildParticipantsTable(field, value);
     if (newTable) {
-      // Primero intentar reposicionar debajo del OBJETIVO.
-      // Si no encuentra OBJETIVO, hace fallback a appendChild al final.
-      const inserted = tryInsertAfterObjective(root, newTable);
-      if (!inserted) {
-        root.appendChild(document.createElement("hr"));
-        root.appendChild(newTable);
-      }
+      // Envolver la tabla en un contenedor con el label del campo como
+      // título, para que sea claro a qué sub-grupo pertenece (ej:
+      // "Miembros del Comité" vs "Invitados a la reunión").
+      const wrapped = wrapParticipantsTableWithTitle(newTable, field.label);
+
+      // Estrategia 1: sección PARTICIPANTES EN LA REUNIÓN
+      const insertedInSection = tryInsertIntoParticipantsSection(root, wrapped);
+      if (insertedInSection) return;
+
+      // Estrategia 2: debajo del OBJETIVO
+      const insertedAfterObjective = tryInsertAfterObjective(root, wrapped);
+      if (insertedAfterObjective) return;
+
+      // Estrategia 3: al final del documento
+      root.appendChild(document.createElement("hr"));
+      root.appendChild(wrapped);
     }
     return;
   }
@@ -1254,6 +1269,184 @@ function injectParticipants(
 }
 
 /**
+ * Envuelve una tabla de participantes en un <div> con un título H3
+ * arriba, para que sea claro a qué sub-grupo pertenece (ej: "Miembros
+ * del Comité" vs "Invitados a la reunión").
+ *
+ * Si `title` está vacío, devuelve la tabla sin envolver.
+ */
+function wrapParticipantsTableWithTitle(
+  table: HTMLTableElement,
+  title: string
+): HTMLElement {
+  if (!title || !title.trim()) {
+    return table;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "rs-participants-section";
+  wrap.setAttribute("data-rs-participants-label", title.trim());
+
+  const h = document.createElement("h3");
+  h.textContent = title.trim();
+  h.style.cssText =
+    "font-size: 11pt; color: #1a3a5c; font-weight: bold; margin: 12px 0 4px 0; text-transform: uppercase; letter-spacing: 0.3px;";
+  wrap.appendChild(h);
+  wrap.appendChild(table);
+  return wrap;
+}
+
+/**
+ * Busca la sección "PARTICIPANTES EN LA REUNIÓN" (o similares) dentro
+ * del documento y, si la encuentra, inserta `wrappedTable` dentro de
+ * esa sección. Si la sección contiene párrafos pre-cargados con
+ * "Nombre:", "Cargo:", "Firma:" (como en el DOCX Acta de Reunión),
+ * esos párrafos se eliminan para dejar sitio a la tabla diligenciada.
+ *
+ * Retorna `true` si se encontró la sección y se insertó la tabla;
+ * `false` en caso contrario (el caller debe hacer fallback).
+ *
+ * Estrategia:
+ *   1. Buscar la celda <td>/<th> cuyo texto contenga "participantes"
+ *      (normalizado). Típicamente es una celda con colspan grande
+ *      que sirve de título de sección.
+ *   2. Tomar la fila siguiente (<tr> siguiente) dentro de la misma
+ *      tabla: suele ser la celda gigante con los párrafos
+ *      pre-cargados.
+ *   3. Limpiar el contenido pre-cargado (eliminar los <p> que
+ *      contengan "Nombre:", "Cargo:", "Firma:") de TODAS las celdas
+ *      que estén en o después de la fila de participantes, dentro
+ *      de la misma tabla.
+ *   4. Insertar `wrappedTable` al final de la celda gigante (o de
+ *      la celda "participantes" si no hay celda gigante).
+ *
+ * Si ya hay una tabla de participantes previa en esa sección
+ * (porque se llamó antes con otro campo participants), la nueva
+ * tabla se agrega DESPUÉS de la anterior, en orden.
+ */
+function tryInsertIntoParticipantsSection(
+  root: HTMLElement,
+  wrappedTable: HTMLElement
+): boolean {
+  // 1. Buscar celda cuyo texto contenga "participantes"
+  const allCells = Array.from(
+    root.querySelectorAll("td, th")
+  ) as HTMLTableCellElement[];
+  let participantesCell: HTMLTableCellElement | null = null;
+  for (const cell of allCells) {
+    const text = normalizeText(cell.textContent || "");
+    if (!text) continue;
+    if (text.includes("participantes en la reunion") ||
+        text.includes("participantes en reunion") ||
+        text === "participantes" ||
+        /^participantes\b/.test(text)) {
+      participantesCell = cell;
+      break;
+    }
+  }
+  if (!participantesCell) {
+    console.log(
+      "[docx-fill-pdf] tryInsertIntoParticipantsSection: no se encontró sección 'participantes'."
+    );
+    return false;
+  }
+
+  // 2. Subir a la fila (<tr>) que contiene la celda "participantes"
+  const participantesRow = participantesCell.closest("tr");
+  if (!participantesRow) {
+    console.warn(
+      "[docx-fill-pdf] tryInsertIntoParticipantsSection: celda 'participantes' sin <tr> ancestro."
+    );
+    return false;
+  }
+
+  // 3. Subir a la tabla que contiene esa fila
+  const participantesTable = participantesRow.closest("table");
+  if (!participantesTable) {
+    console.warn(
+      "[docx-fill-pdf] tryInsertIntoParticipantsSection: fila 'participantes' sin <table> ancestro."
+    );
+    return false;
+  }
+
+  // 4. Buscar la PRIMERA fila después de la fila "participantes"
+  //    que tenga una celda con colspan grande (>=5) — esa suele ser
+  //    la celda gigante con los párrafos Nombre/Cargo/Firma. Si no
+  //    existe, usar la siguiente fila directamente.
+  const allRows = Array.from(participantesTable.querySelectorAll("tr"));
+  const participantesRowIdx = allRows.indexOf(participantesRow as HTMLTableRowElement);
+  let targetCell: HTMLTableCellElement | null = null;
+  for (let i = participantesRowIdx + 1; i < allRows.length; i++) {
+    const row = allRows[i];
+    const cells = Array.from(row.querySelectorAll("td, th")) as HTMLTableCellElement[];
+    if (cells.length === 0) continue;
+    // Tomar la celda con mayor colspan (la gigante)
+    let best: HTMLTableCellElement | null = null;
+    let bestCs = 0;
+    for (const c of cells) {
+      const cs = parseInt(c.getAttribute("colspan") || "1", 10);
+      if (cs >= bestCs) {
+        best = c;
+        bestCs = cs;
+      }
+    }
+    if (best) {
+      targetCell = best;
+      break;
+    }
+  }
+
+  // Si no encontramos una celda gigante, usar directamente la celda
+  // "participantes" como contenedor.
+  const containerCell = targetCell || participantesCell;
+
+  // 5. Limpiar el contenido pre-cargado: eliminar todos los <p> que
+  //    contengan "Nombre:", "Cargo:", "Firma:" (los campos
+  //    pre-cargados del DOCX original). También eliminar <ul>/<li>
+  //    con encabezados como "Miembros del Comité", "Invitados a la
+  //    reunión" si ya hemos insertado una tabla con ese mismo
+  //    título (para no duplicar el encabezado).
+  const paragraphs = Array.from(containerCell.querySelectorAll("p"));
+  let removedPCount = 0;
+  for (const p of paragraphs) {
+    const text = (p.textContent || "").toLowerCase();
+    if (/^\s*(nombre|cargo|firma)\s*:/i.test(p.textContent || "") ||
+        /nombre:.*nombre:|cargo.*cargo|firma:.*firma:/i.test(p.textContent || "") ||
+        /^\s*(nombre|cargo|firma)\s*:/i.test(text)) {
+      p.parentElement?.removeChild(p);
+      removedPCount++;
+    }
+  }
+  // Eliminar también los <ul> que contengan "Miembros del Comité" /
+  // "Invitados a la reunión" porque vamos a reemplazarlos por
+  // encabezados H3 en las tablas.
+  const uls = Array.from(containerCell.querySelectorAll("ul"));
+  for (const ul of uls) {
+    const text = normalizeText(ul.textContent || "");
+    if (text.includes("miembros del comite") ||
+        text.includes("invitados a la reunion") ||
+        text.includes("miembros") ||
+        text.includes("invitados")) {
+      ul.parentElement?.removeChild(ul);
+    }
+  }
+  if (removedPCount > 0) {
+    console.log(
+      `[docx-fill-pdf] tryInsertIntoParticipantsSection: ${removedPCount} párrafos pre-cargados eliminados.`
+    );
+  }
+
+  // 6. Insertar la nueva tabla al FINAL de la celda contenedora.
+  //    Si ya hay tablas de participantes previas (porque se llamó
+  //    antes con otro campo), estas ya estarán en la celda y la
+  //    nueva se agregará después, en orden.
+  containerCell.appendChild(wrappedTable);
+  console.log(
+    "[docx-fill-pdf] tryInsertIntoParticipantsSection: tabla insertada en sección PARTICIPANTES."
+  );
+  return true;
+}
+
+/**
  * Intenta insertar `targetTable` inmediatamente DESPUÉS de la sección
  * "OBJETIVO DE LA ACTIVIDAD" en el documento.
  *
@@ -1270,7 +1463,7 @@ function injectParticipants(
  */
 function tryInsertAfterObjective(
   root: HTMLElement,
-  targetTable: HTMLTableElement
+  targetTable: HTMLElement
 ): boolean {
   // 1. Buscar elemento que contenga "objetivo"
   const allElements = Array.from(
@@ -1345,7 +1538,7 @@ function tryInsertAfterObjective(
  */
 function relocateTableAfterObjective(
   root: HTMLElement,
-  targetTable: HTMLTableElement
+  targetTable: HTMLElement
 ): void {
   tryInsertAfterObjective(root, targetTable);
 }
