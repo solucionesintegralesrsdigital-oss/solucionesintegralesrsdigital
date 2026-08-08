@@ -54,6 +54,7 @@ import { getIcon } from "@/lib/icons";
 import {
   requestAccessToken,
   uploadFileToDrive,
+  pickDriveFolder,
 } from "@/lib/drive";
 import { buildSubmissionFileName } from "@/lib/pdf-generator";
 import { generateFilledPdf } from "@/lib/pdf-overlay";
@@ -348,21 +349,46 @@ function FormFillSheet({
           "No has configurado Google Drive. Ve a Ajustes para ingresar tu Client ID."
         );
       }
-      if (!driveConfig.folderId) {
+      if (!driveConfig.apiKey) {
         throw new Error(
-          "No has seleccionado una carpeta de Drive. Ve a Ajustes para elegirla."
+          "No has configurado la API Key de Google. Ve a Ajustes para ingresarla."
         );
       }
 
       // Solicitar token OAuth (interactivo, primera vez pide consentimiento)
-      setProgress(60);
+      setProgress(50);
       setProgressLabel("Autenticando…");
       const accessToken = await requestAccessToken(
         driveConfig.clientId,
         true
       );
 
+      // Permitir al usuario SELECCIONAR la carpeta de destino en Drive
+      // mediante el Google Picker. La carpeta configurada en Ajustes
+      // ya no se usa automáticamente — el usuario debe elegir dónde
+      // guardar cada PDF.
+      setProgress(60);
+      setProgressLabel("Selecciona la carpeta de destino…");
+      const pickedFolder = await pickDriveFolder({
+        apiKey: driveConfig.apiKey,
+        clientId: driveConfig.clientId,
+        accessToken,
+      });
+
+      // Si el usuario canceló el picker, abortar la subida sin error
+      // (no marcamos el envío como error, simplemente no se sube).
+      if (!pickedFolder) {
+        toast.info("Subida cancelada", {
+          description: "No se seleccionó ninguna carpeta de Drive.",
+        });
+        await updateSubmission(submission.id, {
+          status: "saved-locally",
+        });
+        return;
+      }
+
       // Subir únicamente el PDF generado (sin el documento original)
+      // a la carpeta que el usuario eligió en el Picker.
       setProgress(80);
       setProgressLabel("Subiendo formulario…");
       const fileName = buildSubmissionFileName(template);
@@ -374,7 +400,7 @@ function FormFillSheet({
           content: pdfBase64,
           isBase64: true,
         },
-        driveConfig.folderId
+        pickedFolder.id
       );
 
       setProgress(100);
@@ -384,12 +410,12 @@ function FormFillSheet({
         status: "saved-drive",
         driveFileId: uploaded.id,
         driveFileUrl: uploaded.webViewLink,
-        driveFolderId: driveConfig.folderId,
-        driveFolderName: driveConfig.folderName ?? undefined,
+        driveFolderId: pickedFolder.id,
+        driveFolderName: pickedFolder.name,
       });
 
       toast.success("Formulario guardado en Google Drive", {
-        description: `Carpeta: ${driveConfig.folderName}`,
+        description: `Carpeta: ${pickedFolder.name}`,
         action: uploaded.webViewLink
           ? {
               label: "Abrir",
@@ -557,14 +583,17 @@ function FormFillSheet({
 
 function DriveStatusBanner() {
   const driveConfig = useStore((s) => s.driveConfig);
-  if (driveConfig.folderId && driveConfig.clientId) {
+  // Para poder guardar en Drive solo se necesita Client ID + API Key.
+  // La carpeta de destino se elige AL MOMENTO DE GUARDAR (mediante el
+  // Google Picker), así que ya no requerimos folderId preconfigurado.
+  if (driveConfig.clientId && driveConfig.apiKey) {
     return (
       <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
         <CheckCircle2 className="size-4 text-green-700 shrink-0 mt-0.5" />
         <div className="flex-1 text-xs">
           <p className="font-semibold text-green-900">Drive configurado</p>
           <p className="text-green-800">
-            Carpeta: <b>{driveConfig.folderName ?? "—"}</b>
+            Al guardar, podrás elegir la carpeta de destino.
             {driveConfig.userEmail && (
               <> · Cuenta: {driveConfig.userEmail}</>
             )}
@@ -582,7 +611,8 @@ function DriveStatusBanner() {
         </p>
         <p className="text-amber-800">
           Ve a la pestaña <b>Ajustes</b> para conectar tu cuenta de Google
-          Drive. Mientras tanto, el formulario se guardará solo localmente.
+          Drive (Client ID + API Key). Mientras tanto, el formulario se
+          guardará solo localmente.
         </p>
       </div>
     </div>

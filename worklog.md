@@ -1140,3 +1140,37 @@ Stage Summary:
   - Título: FORMATO DE ASISTENCIA A FORMACIÓN / FORMATO DE INDUCCIÓN Y/O REINDUCCIÓN AL SG-SST / ACTA DE REUNIÓN (ahora se captura completo)
 - Acepta variantes de etiqueta de fecha: "Fecha:", "Fecha actualización:", "Fecha de Actualización:", "Fecha de Vigencia:", "Fecha de Emisión:", etc.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R) y descargar el PDF; el header debe mostrar código limpio (sin "acta"/"versión" pegados) y la fecha de actualización.
+
+---
+Task ID: save-to-drive-pick-folder
+Agent: main
+Task: El usuario quiere que al hacer clic en "Guardar en Drive" se le permita seleccionar la carpeta del Drive donde guardar el PDF generado (en vez de usar automáticamente la carpeta configurada en Ajustes).
+
+Work Log:
+- Análisis: la función `pickDriveFolder` ya existía en `src/lib/drive.ts` y se usaba en `settings-view.tsx` para configurar la carpeta por defecto. Pero en `forms-view.tsx` el handler `handleSave` usaba directamente `driveConfig.folderId` (la carpeta de Ajustes) sin darle al usuario la opción de elegir en el momento de guardar.
+- Cambios aplicados en `src/components/views/forms-view.tsx`:
+
+  1. **Import añadido**: `pickDriveFolder` además de `requestAccessToken` y `uploadFileToDrive`.
+
+  2. **Flujo del handler `handleSave` reescrito** (después de generar el PDF y verificar configuración):
+     - Verifica que existan `clientId` Y `apiKey` (este último nuevo — es necesario para el Picker API).
+     - Eliminada la verificación de `folderId` (ya no se requiere carpeta preconfigurada en Ajustes).
+     - Solicita token OAuth (`requestAccessToken` interactivo).
+     - Abre el Google Picker con `pickDriveFolder({ apiKey, clientId, accessToken })` para que el usuario elija la carpeta destino. Mensaje de progreso: "Selecciona la carpeta de destino…".
+     - Si el usuario cancela el Picker (devuelve `null`): muestra toast informativo "Subida cancelada", marca el envío como `saved-locally` y aborta sin error.
+     - Si eligió una carpeta: sube el PDF con `uploadFileToDrive(..., pickedFolder.id)` y actualiza el submission con `driveFolderId` y `driveFolderName` de la carpeta elegida (no de la configurada en Ajustes).
+     - Toast de éxito: "Carpeta: <nombre elegido en el Picker>".
+
+  3. **`DriveStatusBanner` actualizado**:
+     - Antes: mostraba "Drive configurado" solo si `folderId && clientId` estaban set.
+     - Ahora: muestra "Drive configurado" si `clientId && apiKey` están set (la carpeta ya no se requiere preconfigurar). Mensaje: "Al guardar, podrás elegir la carpeta de destino."
+     - El banner amarillo ("Drive sin configurar") ahora menciona "Client ID + API Key" para que el usuario sepa qué falta.
+
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en forms-view.tsx. Dev server reiniciado, HTTP 200.
+
+Stage Summary:
+- Al hacer clic en "Guardar en Drive", después de autenticarse, se abre el Google Picker para que el usuario navegue y seleccione la carpeta destino en su Drive.
+- La carpeta configurada en Ajustes ya no se usa automáticamente para la subida — el usuario elige dónde guardar cada PDF.
+- Si el usuario cancela el Picker, la subida se aborta sin error (toast informativo) y el envío queda "saved-locally".
+- Ya no es obligatorio pre-configurar una carpeta en Ajustes — solo se necesitan Client ID y API Key. El banner de estado refleja esto.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario y hacer clic en "Guardar en Drive"; deberá aparecer el cuadro de diálogo de Google Picker para elegir la carpeta.
