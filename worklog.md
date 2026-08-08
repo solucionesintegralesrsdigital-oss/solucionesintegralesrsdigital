@@ -1070,3 +1070,26 @@ Stage Summary:
 - El canvas del formulario se coloca justo debajo del header (y = headerHeight), sin espacio vacío entre el logo y la tabla TIPO DE ACTIVIDAD.
 - Los campos nombrados "foto", "fotografía", "imagen", "image", "picture", "photo" se asignan automáticamente al tipo "image" (imagen/foto) al detectar campos de una plantilla.
 - Próximo paso: el usuario debe recargar la app (hard refresh), diligenciar el formulario y descargar el PDF; el logo debe quedar en la parte SUPERIOR y los campos "foto" deben aparecer como subida de imagen.
+
+---
+Task ID: fix-cargo-en-comite-num-row
+Agent: main
+Task: El usuario reporta "en la tabla miembro del comité en cargo del comité está relacionando un número y debe estar relacionado el cargo del comité diligenciado en el formulario". La columna "Cargo en el comité" de la tabla Miembros del Comité aparecía con un número (el número de fila) en vez del valor diligenciado en el formulario.
+
+Work Log:
+- Análisis raíz: en `buildParticipantRow` (src/lib/docx-fill-pdf.ts) la línea que decide si una columna recibe el número de fila usaba la regex `/n°|n\b|num/i`. La alternativa `n\b` (letra "n" en un límite de palabra) hace match con "Cargo en el comité" porque la "n" de "en" cae en un límite de palabra (entre "en" y el espacio). Por eso la columna se llenaba con `String(rowNum)` en vez del valor del formulario.
+- Verificado con script de prueba: 
+  - Regex actual: "Cargo en el comité" => true (BUG), "N°" => true, "Num" => true
+  - Regex nueva: "Cargo en el comité" => false (CORRECTO), "N°" => true, "Num" => true, "Número" => true
+- Cambio aplicado en `src/lib/docx-fill-pdf.ts` (buildParticipantRow):
+  - Antes: `else if (/n°|n\b|num/i.test(colName)) {`
+  - Ahora: `else if (/^(n°?|num|n[uú]mero)$/i.test(colName.trim())) {`
+  - Regex anclada: solo columnas literalmente llamadas "N°", "N", "Num" o "Número" reciben el número de fila. Cualquier otra columna (incluida "Cargo en el comité") recibe el valor diligenciado en el formulario.
+  - Se añadió `.trim()` por si el nombre de columna trae espacios al borde.
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores nuevos en docx-fill-pdf.ts (los errores reportados son preexistentes en auth.ts, examples/ y skills/). Dev server reiniciado, HTTP 200 confirmado.
+
+Stage Summary:
+- La columna "Cargo en el comité" de la tabla Miembros del Comité ahora muestra el valor diligenciado en el formulario (p.ej. "Presidente", "Secretario") en vez del número de fila.
+- La columna "N°" sigue recibiendo el número de fila correctamente.
+- Solo columnas llamadas exactamente "N°", "N", "Num" o "Número" (case-insensitive, con o sin acentos) reciben el número de fila; las demás reciben el valor del formulario.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar Miembros del Comité con sus cargos y descargar el PDF; la columna "Cargo en el comité" debe mostrar el cargo diligenciado.

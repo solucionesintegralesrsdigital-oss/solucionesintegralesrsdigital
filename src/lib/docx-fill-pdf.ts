@@ -1720,7 +1720,11 @@ function buildParticipantRow(
         } else {
           td.textContent = value || "";
         }
-      } else if (/n°|n\b|num/i.test(colName)) {
+      } else if (/^(n°?|num|n[uú]mero)$/i.test(colName.trim())) {
+        // Solo columnas literalmente llamadas "N°", "N", "Num" o
+        // "Número" reciben el número de fila. Una regex anclada evita
+        // falsos positivos con columnas como "Cargo en el comité",
+        // donde la "n" de "en" caía en un límite de palabra.
         td.textContent = String(rowNum);
       } else {
         td.textContent = value || "";
