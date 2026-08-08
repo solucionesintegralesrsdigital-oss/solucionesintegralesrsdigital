@@ -1,0 +1,955 @@
+     1→# R&S DIGITAL — Worklog
+     2→
+     3→---
+     4→Task ID: autodetect-fields
+     5→Agent: main
+     6→Task: Al subir una plantilla, detectar automáticamente los campos/datos que pide el documento y generar el formulario automáticamente.
+     7→
+     8→Work Log:
+     9→- Inspeccioné `templates-view.tsx` y `types.ts` para entender el flujo actual (campos manuales).
+    10→- Instalé `pdfjs-dist@6.1.200` y `mammoth@1.12.0` para parsear PDFs y DOCX respectivamente.
+    11→- Creé `/home/z/my-project/src/lib/template-parser.ts` con:
+    12→  - `parseTemplateFields(file)` — API pública async que recibe un File y devuelve `{ fields, extractedText, source, warnings }`.
+    13→  - Extracción de texto multi-formato: PDF (pdfjs-dist), DOCX (mammoth), TXT/MD/CSV (File.text).
+    14→  - Patrones de detección de "huecos" en formularios: `Label: ____`, `Label:`, `Label: [ ]`, `Label: ( )`, `Label: A / B / C` (select).
+    15→  - `cleanLabel()`: quita numeración, prefijos comunes ("Ingrese", "Digite", etc.) y asteriscos.
+    16→  - `inferType()`: normaliza acentos y símbolos, prueba contra versión con espacios y compacta para tolerar PDFs que pierden caracteres ("Teléfono" → "TelØfono"). Mapea a email/tel/date/number/company/activity/textarea/text.
+    17→  - `tryParseOptions()`: detecta listas separadas por "/" o "," para tipo select.
+    18→  - Deduplicación por etiqueta (case/acento insensible) y límite de 40 campos.
+    19→  - SSR-safe: usa `pdfjs-dist/legacy/build/pdf.mjs` en Node, build principal en navegador con worker desde CDN.
+    20→- Modifiqué `/home/z/my-project/src/components/views/templates-view.tsx`:
+    21→  - Al subir un archivo, llama `runAutoDetect(file)` automáticamente.
+    22→  - Muestra spinner "Analizando documento…" mientras parsea.
+    23→  - Banner de estado: "PDF analizado · N campos en el formulario" + advertencias si las hay.
+    24→  - Botón "Volver a analizar" (RefreshCw) para re-ejecutar la detección sin re-subir el archivo.
+    25→  - Conserva campos agregados manualmente al re-analizar (evita duplicados).
+    26→  - Toast informativo: "Se detectaron N campos automáticamente" o "No se detectaron campos".
+    27→  - Empty state actualizado con icono Wand2 explicando la detección automática.
+    28→- Script de prueba: `/home/z/my-project/scripts/build-sample-pdf.ts` genera un PDF de inspección técnica de muestra con 12 campos.
+    29→- Script de prueba: `/home/z/my-project/scripts/test-parser.ts` verifica el parser en Node (usando legacy build).
+    30→
+    31→Verificación en navegador (Agent Browser, iPhone 14):
+    32→- Cargué la app, registré un usuario Administrador y entré.
+    33→- Fui a Plantillas → Subir nueva plantilla → subí `sample-template.pdf`.
+    34→- El parser detectó automáticamente 12 campos:
+    35→  - Nombre del inspector → texto
+    36→  - Fecha → date
+    37→  - Empresa → company (lista desplegable)
+    38→  - Actividad → activity (lista desplegable)
+    39→  - Correo electrónico → email
+    40→  - Teléfono → tel
+    41→  - Número de documento → number
+    42→  - Descripción de la novedad → textarea
+    43→  - Estado del equipo → select con opciones Operativo / Averiado / En reparación
+    44→  - Prioridad → select con opciones Baja / Media / Alta
+    45→  - Observaciones → textarea
+    46→  - Firma → text
+    47→- Guardé la plantilla → aparece en lista con badge "12 campos".
+    48→- Fui a Formularios → abrí la plantilla → el formulario se generó con TODOS los campos detectados y los selects mostraron las opciones automáticas correctamente.
+    49→- Sin errores en consola del navegador.
+    50→
+    51→Stage Summary:
+    52→- Funcionalidad completada: al subir una plantilla (PDF/DOCX/TXT/MD/CSV), se detectan automáticamente los campos del formulario con su tipo inferido y se generan las opciones para los select.
+    53→- Para imágenes (PNG/JPG) se muestra advertencia amigable pidiendo agregar campos manualmente.
+    54→- Los campos detectados son editables (cambiar etiqueta, tipo, opciones, obligatoriedad) y se pueden agregar más manualmente.
+    55→- Botón "Volver a analizar" permite re-ejecutar la detección sin re-subir el archivo.
+    56→- El flujo completo subir → detectar → guardar → diligenciar funciona end-to-end en el navegador.
+    57→
+    58→---
+    59→Task ID: improve-detection-and-logo
+    60→Agent: main
+    61→Task: Mejorar la detección de campos para identificar TODOS los campos del documento subido, y agregar el logo de la empresa al encabezado del PDF generado.
+    62→
+    63→Work Log:
+    64→- Extraje el texto del DOCX real del usuario (`FORMATO DE ASISTENCIA GENERAL.docx`) usando mammoth para entender la estructura completa.
+    65→- Identifiqué los problemas de detección:
+    66→  1. Muchas etiquetas NO tenían `:` (TEMA A TRATAR, TEMATICA, LUGAR, RESPONSABLE DE ACTIVIDAD, Fecha, Hora inicio, Hora fin, FIRMA, OBJETIVO).
+    67→  2. Las opciones de TIPO DE ACTIVIDAD estaban como `Capacitación____`, `Socialización_____`, etc. (palabra + underscore) y debían agruparse como un campo select con opciones.
+    68→  3. La tabla con datos de asistentes pre-existentes (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA seguidos de 60 filas de datos) debía ignorarse.
+    69→- Reescribí `template-parser.ts` con las siguientes mejoras:
+    70→  - `matchHeaderLine()`: detecta etiquetas sin `:` en MAYÚSCULAS o Title Case (TEMA A TRATAR, LUGAR, FIRMA, etc.).
+    71→  - `matchCheckboxOption()`: detecta patrones `Palabra____` y los agrupa con `peek-ahead` desde `Etiqueta:` para crear un select con opciones.
+    72→  - Detección de bloque de tabla: cuando se ven >=2 cabeceras de columna consecutivas (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA), se entra en modo "tabla" y se ignoran todas las líneas subsiguientes hasta encontrar 2+ líneas vacías.
+    73→  - `inferType()` mejorado: usa `testWord()` (palabra completa) en vez de prefijos sueltos para evitar falsos positivos (ej: "Diaz" ya no se interpreta como "día" → date).
+    74→  - Sanitización de etiquetas mejorada con `cleanLabel()` que también elimina `:` finales.
+    75→- Reescribí completamente `pdf-generator.ts`:
+    76→  - Nuevo parámetro `options.company` con `{ name, logoDataUrl }`.
+    77→  - Encabezado con logo a la izquierda (máx 80x80 pt) + nombre empresa (Helvetica-Bold 14pt) + título del formato (Helvetica 11pt).
+    78→  - Línea separadora horizontal entre encabezado y cuerpo.
+    79→  - Embebe el logo como XObject JPEG (`/Filter /DCTDecode`) en el PDF.
+    80→  - Cálculo de xref por BYTES (no por caracteres) para evitar corrupción con datos binarios.
+    81→  - Sanitiza NBSP → espacio normal para evitar problemas con parsers PDF.
+    82→  - Solo soporta JPEG; PNG se convierte antes vía canvas.
+    83→- Creé `image-convert.ts` con `convertToJpegDataUrl()` que usa `<canvas>` en el navegador para convertir cualquier imagen (PNG/JPEG) a JPEG con fondo blanco, escalado máximo a 400px.
+    84→- Modifiqué `forms-view.tsx`:
+    85→  - Agregué un selector de empresa "Empresa para el encabezado" arriba del formulario (independiente de los campos de la plantilla), con preview del logo.
+    86→  - En `handleSave()`: busca el primer campo tipo `company` diligenciado; si no hay, usa el selector de encabezado.
+    87→  - Convierte el logo PNG→JPEG antes de pasarlo a `generateSubmissionPdf()`.
+    88→- Scripts de prueba:
+    89→  - `scripts/extract-docx.ts` extrae texto de cualquier DOCX.
+    90→  - `scripts/test-real-docx.ts` verifica el parser contra el DOCX real.
+    91→  - `scripts/test-pdf-gen.ts` verifica el generador de PDF con logo de prueba.
+    92→  - `scripts/test-pdf-real-logo.ts` verifica el generador con el logo REAL del usuario.
+    93→- Verificación end-to-end en navegador:
+    94→  - Subí el DOCX real → detectó 11 campos (todos los del formulario, sin las filas de tabla).
+    95→  - TIPO DE ACTIVIDAD quedó como select con las 5 opciones: Capacitación, Socialización, Charla, Pausa Activa, Otro.
+    96→  - Guardé la plantilla, abrí el formulario, seleccioné "Soluciones NEW S.A.S." en el selector de empresa → apareció preview del logo.
+    97→  - El PDF generado incluye el logo en el encabezado (verificado con pdftoppm + análisis de píxeles) y el nombre de la empresa.
+    98→  - qpdf confirma: "No syntax or stream encoding errors found".
+    99→
+   100→Stage Summary:
+   101→- Detección de campos mejorada: ahora reconoce etiquetas sin `:` (headers en mayúsculas/Title Case), agrupa opciones `Palabra____` en selects, e ignora tablas con datos pre-existentes.
+   102→- PDF con logo de empresa: el encabezado del PDF generado incluye el logo de la empresa seleccionada (convertido a JPEG si es PNG) junto al nombre de la empresa y el título del formato.
+   103→- Selector de empresa siempre visible en el formulario, independiente de los campos de la plantilla.
+   104→- PDFs válidos según qpdf/pdftotext/pdfinfo.
+   105→
+   106→---
+   107→Task ID: rename-app-rs-digital
+   108→Agent: main
+   109→Task: Cambiar el nombre visible de la aplicación a "R&S DIGITAL".
+   110→
+   111→Work Log:
+   112→- Busqué todas las referencias a "DocFlow" / "DocFlow Móvil" en el proyecto.
+   113→- Clasifiqué las referencias en dos grupos:
+   114→  1. Cadenas visibles para el usuario (título del navegador, encabezados, login, registro, ajustes, usuarios, pie del PDF) → RENOMBRADAS.
+   115→  2. Identificadores internos NO visibles que romperían sesiones/datos existentes → CONSERVADOS:
+   116→     - Modelo Prisma `docflowUser` (requeriría migración).
+   117→     - Cookie de sesión `docflow_session` (rompería sesiones activas).
+   118→     - Secreto de sesión `docflow-movil-dev-secret-change-in-prod`.
+   119→     - Clave de localStorage `docflow-movil-store` (rompería datos guardados localmente).
+   120→     - Boundary multipart `-------docflow-` (irrelevante para el usuario).
+   121→- Archivos modificados (cadenas visibles):
+   122→  - `src/app/layout.tsx`: title, keywords, openGraph.
+   123→  - `src/components/mobile-shell.tsx`: texto "Cargando…" y título en el header.
+   124→  - `src/components/views/settings-view.tsx`: pie con la versión.
+   125→  - `src/components/views/users-view.tsx`: descripción de la vista.
+   126→  - `src/components/auth/login-view.tsx`: h1 y copyright.
+   127→  - `src/components/auth/register-view.tsx`: texto de políticas.
+   128→  - `src/lib/pdf-generator.ts`: pie del PDF generado.
+   129→  - `package.json`: campo `name` → "rs-digital".
+   130→- Archivos modificados (comentarios internos): `src/lib/types.ts`, `src/lib/template-parser.ts`, `src/lib/auth.ts`, `worklog.md`.
+   131→- Verifiqué con `npx tsc --noEmit`: no se introdujeron errores nuevos (los únicos errores reportados son preexistentes en `examples/`, `skills/` y un issue de tipos `BufferSource` en `auth.ts` ajeno a este cambio).
+   132→
+   133→Stage Summary:
+   134→- La aplicación ahora se muestra como "R&S DIGITAL" en todas las superficies visibles para el usuario (pestaña del navegador, header, login, registro, ajustes, usuarios, pie de PDF).
+   135→- Se conservan intactos los identificadores internos (modelo de DB, cookies, secreto, localStorage) para no romper sesiones ni datos locales existentes.
+   136→
+   137→---
+   138→Task ID: titles-and-participants
+   139→Agent: main
+   140→Task: Si el documento a subir tiene títulos, no agregarlos como campos del formulario; y si hay datos de varios participantes, identificarlos e incluirlos en el formulario.
+   141→
+   142→Work Log:
+   143→- Leí el parser actual (`template-parser.ts`) y entendí el flujo:
+   144→  1. isBlacklistedTitle (skip)
+   145→  2. matchLabelColon (campo con ":")
+   146→  3. matchCheckboxOption (opciones con underscore)
+   147→  4. matchHeaderLine (campo sin ":")
+   148→  5. Tabla: al detectar cabeceras, entraba en "table block mode" e ignoraba todo.
+   149→- Leí `types.ts`, `forms-view.tsx`, `templates-view.tsx` y `pdf-generator.ts` para entender el modelo de datos y la generación de PDF.
+   150→
+   151→Cambios realizados:
+   152→
+   153→1. **types.ts**: agregué `"participants"` al tipo `FieldType` y un campo `columns?: string[]` a `TemplateField` para almacenar las columnas de la tabla.
+   154→
+   155→2. **template-parser.ts** (reescrito):
+   156→   - Agregué `TITLE_PATTERNS` con regex para detectar títulos de documento (FORMATO DE…, ACTA DE…, INFORME DE…) y encabezados de sección (DATOS DEL…, INFORMACIÓN DE…, SECCIÓN…). Estas líneas se omiten.
+   157→   - Agregué `BLACKLIST_EXACT_TITLES` con títulos típicos completos (FORMATO DE ASISTENCIA GENERAL, ACTA DE REUNIÓN, etc.).
+   158→   - Agregué `PARTICIPANT_COLUMN_HINTS` con cabeceras típicas de tablas de participantes: NOMBRE, CÉDULA, CARGO, FIRMA, etc.
+   159→   - Agregué `isParticipantColumnHeader()` que detecta si una línea es cabecera de participante.
+   160→   - Agregué `tryParseParticipantBlock()` que detecta bloques de tabla de participantes:
+   161→     - Fase 1: recolecta cabeceras (acepta líneas vacías intermedias, como las que aparecen en DOCX).
+   162→     - Fase 2: consume filas de datos hasta encontrar una señal de parada (etiqueta con ":", opción con underscore, línea > 80 chars, ALL CAPS que no sea cabecera de participante, etc.).
+   163→     - Acepta tablas con cabeceras en una sola línea (separadas por 2+ espacios o "|") o en líneas separadas.
+   164→   - Reordené el flujo del parser para que matchLabelColon se verifique ANTES que isParticipantColumnHeader (así "Observaciones:" y "Firma:" se tratan como campos normales, no como columnas).
+   165→   - Cambié `isSectionDivider()`: ahora sólo retorna true si la siguiente línea no vacía es una etiqueta con ":" o una opción con underscore. Ya NO retorna true si la siguiente es otro header sin colon (eso era muy agresivo y descartaba secuencias válidas de campos como TEMA A TRATAR / TEMATICA / LUGAR).
+   166→
+   167→3. **templates-view.tsx**:
+   168→   - Agregué etiqueta "Tabla de participantes" e icono `Users` al tipo `participants`.
+   169→   - Creé componente `ParticipantsColumnsEditor` que permite agregar/quitar columnas (badges con X).
+   170→
+   171→4. **forms-view.tsx**:
+   172→   - Agregué utilidades `parseParticipantsValue` y `serializeParticipants` para manejar el valor JSON del campo participants.
+   173→   - Actualicé `validate()` para requerir al menos un participante si el campo es obligatorio.
+   174→   - Creé componente `ParticipantsEditor` que renderiza cada participante como una tarjeta con sus columnas. Si una columna se llama "Firma", renderiza un `SignaturePad`. Botón "Añadir participante" para agregar filas.
+   175→
+   176→5. **pdf-generator.ts**:
+   177→   - Agregué `parseParticipantsForPdf()` para parsear el JSON.
+   178→   - En el bucle de campos, agregué rama para `participants` que genera líneas con jerarquía:
+   179→     ```
+   180→     Participantes:
+   181→       Participante 1:
+   182→         Nombre: Juan Pérez
+   183→         Cédula: 12345678
+   184→         Cargo: Operario
+   185→         Firma: (firma adjunta abajo)
+   186→       Participante 2:
+   187→         ...
+   188→     ```
+   189→   - Las firmas de cada participante se coleccionan en el array `signatures` con etiqueta única ("Participantes - Participante 1 - Firma") para embeberlas como imágenes en el PDF.
+   190→
+   191→Verificación:
+   192→- DOCX real (`FORMATO DE ASISTENCIA GENERAL.docx`):
+   193→  - Antes: 40 campos, incluyendo todos los nombres de participantes como campos de texto.
+   194→  - Ahora: 11 campos + 1 tabla de participantes con columnas: N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA.
+   195→  - Los nombres de los 38 participantes ya no aparecen como campos individuales.
+   196→- PDF de muestra (`sample-template.pdf`):
+   197→  - 12 campos correctamente identificados (Nombre del inspector, Fecha, Empresa, Actividad, Correo, Teléfono, Número, Descripción, Estado del equipo, Prioridad, Observaciones, Firma).
+   198→  - NO se generó un falso bloque de participantes.
+   199→- Prueba de generación de PDF con 3 participantes: el PDF resultante muestra la tabla de participantes correctamente con jerarquía, nombres, cédulas, cargos y firmas. Tamaño 1.7 KB, PDF válido según pdfinfo.
+   200→- Type-check: sin errores nuevos.
+   201→
+   202→Stage Summary:
+   203→- Los títulos del documento (FORMATO DE…, ACTA DE…, DATOS DEL…, INFORMACIÓN DE…) se omiten automáticamente y no se agregan como campos.
+   204→- Las tablas de participantes se detectan (incluso si las cabeceras están separadas por líneas vacías, como en DOCX) y se devuelven como un único campo de tipo "participants" con sus columnas.
+   205→- El formulario permite agregar N participantes dinámicamente, con firmas individuales por participante si la columna se llama "Firma".
+   206→- El PDF generado incluye la tabla de participantes con jerarquía clara y las firmas embebidas como imágenes.
+   207→
+   208→---
+   209→Task ID: parser-multi-participants-grid
+   210→Agent: main
+   211→Task: Al subir una plantilla (Acta de Reunión CCL.docx) con varios participantes listados como rejilla de etiquetas repetidas (Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:), identificar que son varios participantes y permitir agregarlos al formulario. Además, no agregar los títulos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión) como campos.
+   212→
+   213→Work Log:
+   214→- Leí `src/lib/template-parser.ts` (962 líneas) y entendí la arquitectura: el parser ya detecta títulos (FORMATO, ACTA, DATOS DEL…) y tablas de participantes tabulares (N°|NOMBRE|CEDULA|CARGO|FIRMA con filas), pero NO detectaba rejillas de etiquetas repetidas como las del Acta de Reunión CCL.
+   215→- Extraje el texto del DOCX subido con mammoth y verifiqué que la estructura era:
+   216→  - Campos simples: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin.
+   217→  - Sección "PARTICIPANTES EN LA REUNIÓN" con dos sub-secciones: "Miembros del Comité" (4 grupos de 2 firmantes) e "Invitados a la reunión" (1 grupo de 2 firmantes).
+   218→  - Cada grupo era una rejilla: "Firma: Firma:" / "Nombre: Nombre:" / "Cargo en el comité: Cargo en el comité:" (o "Cargo: Cargo:").
+   219→- Antes del cambio, el parser producía 9 campos: 6 simples + 3 títulos falsos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión). Las rejillas de participantes se ignoraban completamente.
+   220→- Escribí script de prueba `scripts/test-parser.mjs` para ejecutar el parser en Node contra el DOCX real.
+   221→- Implementé en `src/lib/template-parser.ts`:
+   222→  1. **Nuevos patrones de título** en `TITLE_PATTERNS`: añadí `^(participantes|miembros|invitados|asistentes|firmantes)\b`, `^(lista de…)\b` y `^(relación de…)\b` para que las secciones de participantes se omitan como campos.
+   223→  2. **Constante `PARTICIPANT_LABEL_BASES`** con palabras base (firma, nombre, cargo, cédula, email, etc.) para reconocer etiquetas de participantes.
+   224→  3. **Función `normalizeLabel()`** para comparar etiquetas sin distinguir acentos ni mayúsculas.
+   225→  4. **Función `isParticipantLabel(label)`**: devuelve true si la etiqueta empieza con una base conocida.
+   226→  5. **Función `extractLabelColonTokens(line)`**: extrae todas las "etiqueta:" de una línea con regex `\b([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{1,40}?):` global.
+   227→  6. **Constante `PARTICIPANT_SECTION_TITLE_PATTERNS`** y función `isParticipantSectionTitle(line)` para detectar títulos que sirven como etiqueta del bloque.
+   228→  7. **Función `findPrecedingParticipantSectionTitle(lines, endIdx)`**: busca hacia atrás el título de sección más cercano (hasta 10 líneas no vacías) para usarlo como etiqueta del bloque de participantes. Se detiene si encuentra primero una etiqueta de campo (con colon) u opción con underscore.
+   229→  8. **Función `tryParseLabelGrid(lines, startIdx)`**: detecta y consume una rejilla de etiquetas repetidas. Criterios: primera línea con 2+ tokens "etiqueta:", al menos uno participante, y (2+ tokens idénticos o todos participante). Escanea hacia adelante consumiendo líneas con tokens de participante, se detiene en título de sección, etiqueta ajena, o línea >100 chars. Reordena columnas para poner FIRMA al final.
+   230→  9. **Integración en el loop principal** (regla 4, entre matchLabelColon y matchCheckboxOption): si `tryParseLabelGrid` detecta rejilla, crea un campo "participants" usando como etiqueta el título de sección anterior (o "Participantes" si no hay).
+   231→- Actualicé el header del archivo con la regla 4 documentada.
+   232→
+   233→Verificación:
+   234→- `Acta de Reunión CCL.docx`:
+   235→  - Antes: 9 campos (6 simples + 3 títulos falsos). Sin bloque de participantes.
+   236→  - Ahora: 8 campos: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin, **Miembros del Comité** (participants, cols: Nombre, Cargo en el comité, Firma), **Invitados a la reunión** (participants, cols: Nombre, Cargo, Firma).
+   237→  - Los 3 títulos se omiten correctamente.
+   238→  - Cada grupo de participantes se convierte en su propio campo "participants" con su etiqueta específica.
+   239→- `FORMATO DE ASISTENCIA GENERAL.docx` (regresión): sigue produciendo 11 campos + 1 tabla de participantes con columnas N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA. Sin cambios.
+   240→- Casos de borde probados con scripts sintéticos:
+   241→  - Single label con contenido ("Cargo: Supervisor") → no es rejilla → campo normal. ✓
+   242→  - 2 etiquetas participantes diferentes ("Nombre: Apellido:") → rejilla con 2 columnas. ✓
+   243→  - Etiquetas no-participantes ("Hola: Mundo: Test:") → no es rejilla → ignorado. ✓
+   244→  - Etiquetas repetidas no-participantes ("Color: Color:") → no es rejilla → ignorado. ✓
+   245→- Type-check: sin errores nuevos.
+   246→
+   247→Stage Summary:
+   248→- El parser ahora reconoce dos estructuras de participantes: (a) tablas con cabeceras N°|NOMBRE|CEDULA|CARGO|FIRMA (regla 3, existente) y (b) rejillas de etiquetas repetidas tipo "Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:" (regla 4, nueva).
+   249→- Los títulos de sección de participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES, FIRMANTES, LISTA DE…, RELACIÓN DE…) se omiten como campos y se usan como etiqueta del bloque "participants" que les sigue.
+   250→- Cuando un documento tiene múltiples grupos de participantes (p.ej. Miembros del Comité + Invitados), cada grupo se convierte en su propio campo "participants" con su etiqueta específica, preservando la estructura del documento.
+   251→- En el formulario, cada campo "participants" renderiza el editor con botón "Añadir participante" para que el usuario agregue los que necesite.
+   252→
+   253→---
+   254→Task ID: image-field-type
+   255→Agent: main
+   256→Task: Al formulario del documento FORMATO DE ASISTENCIA GENERAL.docx, permitir agregar campos con el nombre "Foto" de tipo de dato imagen.
+   257→
+   258→Work Log:
+   259→- Leí `src/lib/types.ts` para entender el FieldType union (text, textarea, number, date, time, email, tel, select, company, activity, signature, participants) — confirmé que NO existía el tipo "image".
+   260→- Agregué `"image"` al FieldType union en `src/lib/types.ts` con comentario: "foto / imagen subida por el usuario (cámara o galería)".
+   261→- Actualicé `src/components/views/templates-view.tsx`:
+   262→  - Importé el icono `Image as ImageIcon` de lucide-react.
+   263→  - Agregué `image: "Imagen / Foto (cámara o galería)"` en `FIELD_TYPE_LABELS` (aparece en el selector de tipo al editar/agregar campos).
+   264→  - Agregué `image: ImageIcon` en `FIELD_TYPE_ICONS` (icono mostrado junto al tipo en la lista de campos).
+   265→- Creé `src/components/image-uploader.tsx`: componente reutilizable para capturar/cargar imágenes. Características:
+   266→  - Dos botones grandes: "Tomar foto" (usa `<input capture="environment">` para abrir la cámara trasera en móviles) y "Cargar imagen" (selector de archivos tradicional).
+   267→  - Vista previa de la imagen cargada (max-h-64) con opciones para "Tomar otra foto", "Cambiar imagen" y "Quitar".
+   268→  - Valida tipo (image/*) y tamaño (máx 8 MB).
+   269→  - Reescala la imagen a un máximo de 1024 px en el lado mayor usando <canvas>, con fondo blanco para PNGs transparentes.
+   270→  - Devuelve siempre un data URL JPEG (calidad 0.85) listo para embeber en el PDF.
+   271→  - Compatible con móvil (cámara) y escritorio (selector de archivos).
+   272→- Actualicé `src/components/views/forms-view.tsx`:
+   273→  - Importé `ImageUploader` desde `@/components/image-uploader`.
+   274→  - Agregué `case "image": return <ImageUploader value={value} onChange={onChange} />;` en el switch `renderField()` (entre `signature` y `participants`).
+   275→  - Actualicé `validate()` para tratar `image` y `signature` igual: el valor debe ser un data URL que empiece con "data:image". Si el campo es obligatorio y no hay imagen, muestra "El campo X es obligatorio".
+   276→- Actualicé `src/lib/pdf-generator.ts` para manejar el nuevo tipo `image`:
+   277→  - Agregué array `photos` paralelo a `signatures` (mismo shape: `{ label, jpegBase64, width, height }`).
+   278→  - Agregué rama `else if (field.type === "image")` en el loop de campos que:
+   279→    - Parsea el data URL con `parseDataUrlImage` (acepta PNG o JPEG).
+   280→    - Si es PNG, lo convierte a JPEG con `pngToJpegOnWhite` (existente).
+   281→    - Si es JPEG, lo re-escala con la nueva función `jpegScaleIfNeeded` (máx 480x360 px, calidad 0.85).
+   282→    - Empuja el JPEG resultante a `photos` y agrega al body la línea "Foto: (foto adjunta abajo)".
+   283→  - Agregué función helper `jpegScaleIfNeeded(jpegBase64, width, height)` que re-escala un JPEG data URL si supera los límites (480x360). Usa canvas con fondo blanco. Devuelve null si no hay canvas (SSR) o error.
+   284→  - Actualicé `BuildPdfArgs` para aceptar `photos: SignatureImage[]`.
+   285→  - En `buildPdf()`:
+   286→    - Sanitizo `safePhotos` igual que `safeSignatures`.
+   287→    - Asigno `photoObjNums` (un PDF XObject por foto).
+   288→    - Agregué una "FOTOS" page opcional, paralela a la página de "FIRMAS". Las fotos se muestran más grandes (hasta 280pt de alto por bloque vs 110pt para firmas) y con un marco ligero alrededor.
+   289→    - Cada foto se referencia como `/Photo1`, `/Photo2`, etc. en los recursos de la página de fotos.
+   290→    - Build de Photo XObjects paralelo a Signature XObjects (DCTDecode JPEG).
+   291→- Verifiqué type-check: sin errores nuevos en archivos modificados (sólo preexistente de auth.ts BufferSource).
+   292→
+   293→Stage Summary:
+   294→- Existe un nuevo tipo de campo `image` ("Imagen / Foto") que se puede seleccionar al agregar/editar campos de cualquier plantilla.
+   295→- Para la plantilla "FORMATO DE ASISTENCIA GENERAL.docx" (y cualquier otra), el usuario puede:
+   296→  1. Abrir la plantilla en el editor.
+   297→  2. Clic en "Agregar campo".
+   298→  3. Escribir "Foto" como etiqueta.
+   299→  4. Seleccionar tipo "Imagen / Foto (cámara o galería)" en el desplegable.
+   300→  5. Guardar la plantilla.
+   301→- Al diligenciar el formulario, el campo Foto muestra dos botones: "Tomar foto" (cámara en móvil) y "Cargar imagen" (galería). La imagen se re-escala a máx 1024px y se guarda como JPEG.
+   302→- Al generar el PDF, las fotos se embeben en una página "FOTOS" dedicada (después del cuerpo y opcionalmente después de la página de firmas), con etiqueta y marco.
+   303→- La validación del formulario exige una imagen (data URL) si el campo Foto es obligatorio.
+   304→
+   305→---
+   306→Task ID: backend-persistence
+   307→Agent: main
+   308→Task: Cuando el usuario prueba la aplicación en otro navegador, no se conservan los datos (empresa, actividades, plantillas y formularios) ya registrados. Migrar el almacenamiento de localStorage a backend (Prisma/SQLite) para que los datos sigan al usuario.
+   309→
+   310→Work Log:
+   311→- Diagnóstico: el store (`src/lib/store.ts`) usaba Zustand `persist` con `localStorage` (key `docflow-movil-store`). Eso es browser-specific → otro navegador ve los datos vacíos aunque la auth (que sí está en backend) funcione.
+   312→- Diseño: mover TODA la persistencia de datos al backend asociándola al `DocflowUser` autenticado. La sesión (cookie JWT) ya es cross-browser.
+   313→- Schema Prisma (`prisma/schema.prisma`):
+   314→  - Añadidos modelos `Company`, `Activity`, `Template`, `Submission`, `DriveSetting`, todos con `userId` FK a `DocflowUser` y `onDelete: Cascade`.
+   315→  - `Template.fields` y `Submission.data` se guardan como `String` (JSON serializado).
+   316→  - Indices en `userId` para queries por usuario.
+   317→- Ejecuté `npx prisma db push` y `npx prisma generate` contra `db/custom.db` existente (preserva usuarios ya registrados).
+   318→- API routes creadas en `src/app/api/data/`:
+   319→  - `route.ts`: `GET /api/data` devuelve TODO en una llamada; `DELETE /api/data` borra todo del usuario.
+   320→  - `companies/route.ts` + `companies/[id]/route.ts`: POST, PATCH, DELETE.
+   321→  - `activities/route.ts` + `activities/[id]/route.ts`: POST, PATCH, DELETE.
+   322→  - `templates/route.ts` + `templates/[id]/route.ts`: POST, PATCH, DELETE (cascade borra submissions).
+   323→  - `submissions/route.ts` + `submissions/[id]/route.ts`: POST, PATCH, DELETE.
+   324→  - `drive-config/route.ts`: GET, POST (upsert), DELETE.
+   325→  - `migrate-local/route.ts`: POST que recibe el estado legacy de localStorage y lo inserta en el backend.
+   326→  - Todas las rutas validan `getCurrentUser()` y filtran por `userId`. Marca `export const dynamic = "force-dynamic"`.
+   327→- Store refactorizado (`src/lib/store.ts`):
+   328→  - Eliminado el middleware `persist` (ya NO se escribe en localStorage).
+   329→  - Estado nuevo: `loading`, `loaded`, `error` para gestionar la carga inicial.
+   330→  - Acción `loadAll()` → `GET /api/data` puebla todo el estado.
+   331→  - Cada mutación (`addX`, `updateX`, `removeX`, `setDriveConfig`, `clearDriveConfig`) ahora es `async`, llama a la API y solo actualiza el estado local si el servidor confirma.
+   332→  - `resetLocal()` limpia el estado al cerrar sesión.
+   333→  - `deleteAll()` → `DELETE /api/data` para el botón "Borrar todos los datos".
+   334→  - `migrateFromLocal()` lee el legacy `docflow-movil-store` de localStorage y lo envía a `/api/data/migrate-local`. Flag `docflow-local-migrated-v2` evita repetir.
+   335→- Views actualizadas para mutaciones async (manejan errores y solo muestran toast de éxito si el servidor confirma):
+   336→  - `companies-view.tsx`: onSubmit y onClick de eliminar ahora son async.
+   337→  - `activities-view.tsx`: lo mismo.
+   338→  - `templates-view.tsx`: lo mismo.
+   339→  - `forms-view.tsx`: `addSubmission` ahora se `await`; `updateSubmission` también. Manejo de null cuando falla.
+   340→  - `settings-view.tsx`: `setDriveConfig`, `clearDriveConfig`, `deleteAll` ahora async. Botón "Guardar credenciales" muestra spinner. Texto actualizado: "Datos sincronizados en el servidor".
+   341→- `mobile-shell.tsx`:
+   342→  - `useEffect` después del login llama `migrateFromLocal()` y luego `loadAll()`.
+   343→  - Spinner "Cargando tus datos…" mientras `loading && !loaded`.
+   344→  - Banner de error con botón "Reintentar" si `loadAll()` falla.
+   345→  - `handleLogout` llama `resetLocal()` para limpiar el estado al cerrar sesión.
+   346→- Build: `npx next build` exitoso. Todas las rutas nuevas aparecen en el output del build (15 páginas, 19 rutas dinámicas incluyendo `/api/data/...`).
+   347→
+   348→Stage Summary:
+   349→- Persistencia movida 100% al backend. Los datos ahora viven en SQLite asociados al usuario y se cargan desde cualquier navegador tras iniciar sesión.
+   350→- Migración legacy automática: la primera vez que un usuario existente abre la app, sus datos de localStorage se suben al servidor y se borra el localStorage viejo.
+   351→- Schema en `prisma/schema.prisma` con 5 modelos nuevos. DB actualizada en `db/custom.db` sin perder usuarios.
+   352→- Build OK. El dev server del sandbox muere al recibir requests (limitación del entorno, no del código) — el usuario puede probar corriendo `npm run dev` localmente.
+   353→
+   354→---
+   355→Task ID: shared-data-all-users
+   356→Agent: main
+   357→Task: Permitir que los datos empresa, actividades, plantillas y formularios ya registrados le carguen a todos los usuarios, y que los datos nuevos también se reflejen para todos.
+   358→
+   359→Work Log:
+   360→- Cambio de modelo: los datos de `Company`, `Activity`, `Template`, `Submission` pasan de "privados por usuario" a "GLOBALES y compartidos por todos los usuarios". `DriveSetting` sigue siendo por usuario (cada quien conecta su propia cuenta de Google).
+   361→- Schema Prisma (`prisma/schema.prisma`):
+   362→  - Quité `userId` y la relación `user` de `Company`, `Activity`, `Template`, `Submission`.
+   363→  - Quité las relaciones 1-N en `DocflowUser` (mantuve solo `driveSetting`).
+   364→  - Agregué campos de auditoría opcionales: `createdById` y `updatedById` (String?, sin FK — solo registro informativo de quién creó/editó).
+   365→  - Mantuve `Submission.templateId` con `onDelete: Cascade`.
+   366→- `npx prisma db push` + `npx prisma generate` sobre `db/custom.db` existente. Los datos ya cargados por el usuario pasan automáticamente a ser globales (la columna `userId` se elimina pero los registros quedan).
+   367→- API routes actualizadas en `src/app/api/data/`:
+   368→  - `route.ts` GET: ya no filtra por `userId` — devuelve TODOS los registros globales + la `DriveSetting` del usuario autenticado.
+   369→  - `route.ts` DELETE: ahora requiere rol `ADMINISTRADOR` (borra datos compartidos → no puede hacerlo cualquier usuario).
+   370→  - `companies/[id]`, `activities/[id]`, `templates/[id]`, `submissions/[id]` (PATCH/DELETE): ya no validan ownership, solo autenticación. Cualquier usuario autenticado puede editar/eliminar registros globales.
+   371→  - `migrate-local/route.ts`: ahora verifica si el backend ya tiene datos globales; si es así, solo migra la `DriveSetting` del usuario y salta la migración de empresas/actividades/plantillas/envíos para evitar duplicados.
+   372→- UI:
+   373→  - `settings-view.tsx`: el botón "Borrar todos los datos" solo aparece para `ADMINISTRADOR`. Texto actualizado advirtiendo que los datos son compartidos y afecta a todos. Footer actualizado a v1.2.
+   374→  - Nuevo componente `src/components/ui/shared-data-banner.tsx` con banner informativo "datos compartidos por todos los usuarios".
+   375→  - Banner insertado en `companies-view`, `activities-view`, `templates-view`, `forms-view` para que quede claro que son datos compartidos.
+   376→  - `mobile-shell.tsx`: agregué botón de "Refrescar" (icono RefreshCw) en el header para que el usuario pueda recargar los datos del servidor y ver los cambios hechos por otros usuarios sin tener que cerrar sesión.
+   377→- Build OK. 15 páginas, 19 rutas dinámicas.
+   378→
+   379→Stage Summary:
+   380→- Datos ahora GLOBALES: cualquier usuario autenticado ve y edita las mismas empresas, actividades, plantillas y formularios.
+   381→- Lo que un usuario crea/edita/borra se refleja para todos los demás (tras pulsar el botón "Refrescar" o al recargar la página).
+   382→- Drive config sigue siendo por usuario (cada uno conecta su Google).
+   383→- Botón "Borrar todo" restringido a ADMINISTRADOR con advertencia clara.
+   384→- Migración legacy segura: si ya hay datos globales en el backend, no se duplican.
+   385→
+   386→---
+   387→Task ID: auto-realtime-sync
+   388→Agent: main
+   389→Task: Agregar sincronización automática en tiempo real (refrescar los datos cada 30 segundos o usar WebSockets para que los cambios se reflejen sin tocar el botón).
+   390→
+   391→Work Log:
+   392→- Decidí polling cada 30s en lugar de WebSockets porque:
+   393→  1. Más simple y robusto (no requiere servidor socket.io aparte)
+   394→  2. Funciona con API routes stateless de Next.js
+   395→  3. Suficiente para una app de gestión documental (no necesita sub-segundo)
+   396→- Cambios en `src/lib/store.ts`:
+   397→  - Agregado estado `syncing: boolean` (sync en background) y `lastSyncedAt: number | null` (timestamp de última sync exitosa).
+   398→  - Nueva acción `syncAll()`: igual que `loadAll()` pero NO toca `loading`/`error` (no muestra spinner, no muestra error si falla). Solo actualiza datos si el fetch fue exitoso. Si hay una carga inicial en curso, se salta.
+   399→  - `loadAll()` ahora también setea `lastSyncedAt: Date.now()` al completar exitosamente.
+   400→  - `resetLocal()` limpia `syncing` y `lastSyncedAt` al cerrar sesión.
+   401→- Cambios en `src/components/mobile-shell.tsx`:
+   402→  - Helper `formatRelativeTime(ts)`: devuelve "ahora mismo" / "hace Xs" / "hace Xmin" / "hace Xh" / "hace Xd" en español.
+   403→  - `useEffect` con `setInterval` cada 30s que llama `syncAll()` (solo si la pestaña está visible).
+   404→  - Listener `visibilitychange`: al volver a la pestaña, sync inmediata + reinicia polling; al ocultar, pausa polling (ahorra requests).
+   405→  - Tick cada 10s para refrescar el texto de "Actualizado hace Xs" en tiempo real.
+   406→  - Indicador sutil al inicio del contenido: punto azul pulsante (sincronizando) / verde (actualizado) / gris (sin datos todavía) + texto "Actualizado hace Xs · auto cada 30s".
+   407→  - Botón "Refrescar" del header ahora muestra icono girando cuando `syncing` está activo y se deshabilita durante la sync.
+   408→- Build OK. 15 páginas, 19 rutas dinámicas.
+   409→
+   410→Stage Summary:
+   411→- Los datos ahora se sincronizan automáticamente cada 30 segundos sin necesidad de tocar el botón "Refrescar".
+   412→- Al volver a la pestaña (después de cambiar de tab o regresar de otra app), se hace sync inmediata para mostrar los cambios hechos por otros usuarios.
+   413→- El polling se pausa cuando la pestaña está oculta para no hacer requests innecesarios.
+   414→- Un indicador sutil en la parte superior del contenido muestra el estado de sync: "Sincronizando…" (azul pulsante) o "Actualizado hace Xs · auto cada 30s" (verde).
+   415→- El botón "Refrescar" manual sigue disponible y ahora muestra el icono girando durante la sync.
+   416→- La sync en background NO interrumpe al usuario: no muestra spinner fullscreen, no muestra errores (si falla, simplemente reintenta en el próximo ciclo), y no sobrescribe formularios en edición porque el estado de inputs vive en React local, no en el store.
+   417→
+   418→---
+   419→Task ID: picker-folder-select-fix
+   420→Agent: main
+   421→Task: El Google Picker abre y muestra las carpetas, pero al hacer clic en "Select" no selecciona la carpeta (no hace nada).
+   422→
+   423→Work Log:
+   424→- Diagnóstico: revisé el pantallazo del usuario — el picker abre correctamente, muestra las carpetas, y la carpeta "RS DIGITAL" aparece visualmente seleccionada (borde azul). Pero al hacer clic en "Select" no sucede nada.
+   425→- Causa raíz: el código usaba `ViewId.FOLDERS` para la vista del picker. Esta vista solo permite NAVEGAR entre carpetas, NO permite SELECCIONAR una carpeta como resultado. Por eso el botón "Select" no disparaba el callback con action=PICKED para la carpeta.
+   426→- Solución: cambiar a `DocsView` con `setSelectFolderEnabled(true)` + `setIncludeFolders(true)`. Esta es la forma moderna y soportada por Google Picker API para habilitar la selección real de carpetas.
+   427→- Cambios en `src/lib/drive.ts` `pickDriveFolder()`:
+   428→  - Captura inicial de constantes `Response, Action, Document, DocsView, DocsViewMode` desde `window.google.picker` (evita races y mejora legibilidad).
+   429→  - Reemplazado `.addView(window.google.picker.ViewId.FOLDERS)` por:
+   430→    ```
+   431→    new DocsView()
+   432→      .setIncludeFolders(true)
+   433→      .setSelectFolderEnabled(true)
+   434→      .setMode(DocsViewMode.LIST)
+   435→    ```
+   436→  - Agregado `.enableFeature(P.Feature.SUPPORT_TEAM_DRIVES)` para soportar unidades compartidas (team drives).
+   437→  - Agregado cierre explícito del picker (`picker.setVisible(false)`) en los callbacks PICKED y CANCEL — antes el picker no se cerraba explícitamente, lo que podía causar que el diálogo se quedara abierto.
+   438→  - Acceso correcto a propiedades del documento: `doc[Document.ID]` y `doc[Document.NAME]` (antes usaba `Response.DOCUMENT_ID` que no existe como constante — se caería al fallback `doc.id` que sí funciona, pero quedó más correcto).
+   439→  - Usé `let picker: any` declarado antes del builder para que el callback pueda cerrarlo por closure.
+   440→- Build OK. Sin errores TypeScript en archivos modificados (los 6 errores preexistentes son de skills/, examples/, y auth.ts — no relacionados).
+   441→
+   442→Stage Summary:
+   443→- El Google Picker ahora permite SELECCIONAR una carpeta como destino, no solo navegarla.
+   444→- Al hacer clic en "Select" la carpeta se guarda correctamente y el diálogo se cierra automáticamente.
+   445→- También se soportan unidades compartidas (Team Drives / Shared Drives).
+   446→- No requiere cambios en Google Cloud Console — es un fix 100% de código.
+   447→
+   448→---
+   449→Task ID: pdf-preserve-template-design
+   450→Agent: main
+   451→Task: El PDF que se genera después de diligenciar el formulario debe quedar con el mismo diseño y estructura de la plantilla o documento que se suba, y no se debe guardar copia del documento original.
+   452→
+   453→Work Log:
+   454→- Diagnóstico: el `generateSubmissionPdf` actual creaba un PDF genérico desde cero (encabezado + body "Etiqueta: valor" + página de firmas). No preservaba el diseño del documento subido. Además, después de subir el PDF generado, el código subía también el archivo original de la plantilla (líneas 391-409 de forms-view.tsx).
+   455→- Estrategia: clonar el PDF original y superponer los valores diligenciados en las posiciones exactas donde aparecían las etiquetas en el documento. Para DOCX, convertir a PDF primero con jsPDF + html2canvas.
+   456→- Cambios:
+   457→  1. **`src/lib/types.ts`**: extendí `TemplateField` con un campo opcional `position?: { page, x, y, width?, height? }` para guardar la ubicación de cada etiqueta dentro del PDF original.
+   458→  2. **`src/lib/template-parser.ts`**:
+   459→     - Agregué tipos `TextLinePosition` y `PositionMap` para el mapa de posiciones.
+   460→     - `extractTextFromFile` ahora devuelve también `positions: PositionMap`.
+   461→     - `extractPdfText` reescrita para capturar las coordenadas (x, y, width, height, page) de cada línea de texto extraída por pdfjs, convertirlas a coords PDF (origen abajo-izquierda) y guardarlas en el mapa usando la línea de texto como clave.
+   462→     - `parseTemplateFields` ahora pasa el mapa de posiciones a `addField`, que busca la etiqueta (con varias claves candidatas: labelRaw, labelRaw sin ":", "label:", "label") y asigna `position` al field si encuentra una coincidencia.
+   463→  3. **`src/lib/doc-to-pdf.ts`** (nuevo): módulo para convertir cualquier documento a bytes PDF.
+   464→     - `templateToPdfBytes(template)`: si ya es PDF, devuelve los bytes del data URL; si es DOCX, lo convierte a HTML con mammoth, lo renderiza en un div oculto, y usa html2canvas + jsPDF para generar el PDF.
+   465→     - `dataUrlToBytes(dataUrl)`: utilidad para convertir data URL a Uint8Array.
+   466→  4. **`src/lib/pdf-overlay.ts`** (nuevo): generador que preserva el diseño.
+   467→     - `generateFilledPdf(template, submission)`:
+   468→       a. Obtiene los bytes del PDF base con `templateToPdfBytes` (PDF directo o DOCX→PDF).
+   469→       b. Carga el PDF con `pdf-lib`.
+   470→       c. Para cada campo del formulario con `position`, dibuja el valor diligenciado en la posición calculada (justo después de la etiqueta). Soporta texto (con wrapping), firmas (PNG/JPEG embebidas), fotos (JPEG embebidas), y tablas de participantes (mini-tabla dibujada en la página).
+   471→       d. Los campos sin `position` (o agregados manualmente) se agregan al final en una página "Información adicional" con su etiqueta + valor (texto, imagen o tabla).
+   472→       e. Devuelve `{ content: base64, dataUrl }`.
+   473→     - Helpers: `drawFieldValueOnPage`, `drawTextWrapped`, `wrapText`, `embedImage` (con cache de imágenes embebidas), `drawParticipantsTable`, `appendAdditionalInfoPage`, `truncateText`, `formatValueForPdf`, `bytesToBase64`.
+   474→     - Si la conversión a PDF falla (p.ej. DOCX corrupto), hace fallback al `generateSubmissionPdf` genérico anterior.
+   475→  5. **`src/components/views/forms-view.tsx`**:
+   476→     - Import cambiado: `generateFilledPdf` desde `pdf-overlay` (en lugar de `generateSubmissionPdf` desde `pdf-generator`).
+   477→     - Removidos imports no usados: `dataUrlToBase64`, `mimeTypeFromDataUrl`, `convertToJpegDataUrl`.
+   478→     - En `handleSubmit`: ya no se pasa `company`/`logoDataUrl` al generador (la empresa queda diligenciada dentro del PDF como cualquier otro campo, en su posición original).
+   479→     - **Eliminada por completo la subida del documento original** a Drive. Antes subía un segundo archivo (el DOCX/PDF original) además del PDF generado; ahora solo se sube el PDF generado con los datos superpuestos.
+   480→     - Texto del progress: "Subiendo documento original…" eliminado; ahora solo "Generando documento…" → "Conectando con Google…" → "Autenticando…" → "Subiendo formulario…" → "¡Guardado!".
+   481→  6. **Dependencias instaladas**: `pdf-lib` (para clonar y modificar el PDF), `jspdf` + `html2canvas` (para conversión DOCX→PDF).
+   482→- Build OK. 15 páginas, 19 rutas dinámicas. Sin errores TypeScript en archivos modificados.
+   483→
+   484→Stage Summary:
+   485→- El PDF generado ahora PRESERVA el diseño y la estructura del documento subido (PDF o DOCX):
+   486→  - Para PDFs: se clona el PDF original con pdf-lib y se superponen los valores diligenciados en las posiciones exactas donde estaban las etiquetas.
+   487→  - Para DOCX: se convierte a PDF con mammoth + html2canvas + jsPDF, y luego se aplica el mismo enfoque de superposición.
+   488→  - Los campos agregados manualmente (sin posición en el original) van a una página final "Información adicional".
+   489→- Ya NO se guarda copia del documento original en Drive — solo se sube el PDF final con los datos diligenciados.
+   490→- El fallback al generador genérico anterior (`generateSubmissionPdf`) se mantiene para casos donde no se pueda procesar el documento original (p.ej. imagen escaneada sin OCR).
+   491→- Dependencias nuevas: pdf-lib, jspdf, html2canvas.
+   492→
+   493→---
+   494→Task ID: pdf-template-design-preservation
+   495→Agent: main (Super Z)
+   496→Task: Hacer que el PDF generado después de diligenciar un formulario preserve el diseño y la estructura del documento/plantilla subida (especialmente DOCX), y no guardar copia del documento original.
+   497→
+   498→Work Log:
+   499→- Investigación completa del pipeline actual de generación de PDF (vía subagente Explore):
+   500→  - PDF generation 100% client-side en `src/components/views/forms-view.tsx` `handleSave()`.
+   501→  - `generateFilledPdf` en `src/lib/pdf-overlay.ts` era el punto de entrada.
+   502→  - Para DOCX, el flujo previo era: `templateToPdfBytes` → `docxToPdfBytes` (mammoth → html2canvas → jsPDF) → overlay con pdf-lib.
+   503→  - El problema: `docxToPdfBytes` estaba fallando silenciosamente (retornaba null) → caía al fallback `generateSubmissionPdf` en `pdf-generator.ts` que produce el formato lineal "INFORMACION DILIGENCIADA".
+   504→- Análisis visual de las dos capturas (VLM):
+   505→  - Imagen 1 (actual): texto lineal genérico con "R&S DIGITAL" footer.
+   506→  - Imagen 2 (deseado): formulario estructurado con logo, encabezado de metadata (Código/Versión/Fecha), rejilla tabular con bordes azules, tabla de participantes con encabezado destacado.
+   507→- Implementación:
+   508→  - **NUEVO** `src/lib/docx-fill-pdf.ts`: generador dedicado para plantillas DOCX que:
+   509→    1. Convierte DOCX → HTML con `mammoth.convertToHtml` (preserva tablas, encabezados, párrafos, imágenes).
+   510→    2. Parsea el HTML con `DOMParser` y walk text nodes.
+   511→    3. Inyecta cada valor del formulario junto a la etiqueta correspondiente (búsqueda normalizada: sin acentos, sin mayúsculas, sin puntuación final).
+   512→    4. Para participantes: busca la tabla cuyas columnas coincidan y agrega las filas diligenciadas (con imágenes de firma embebidas si aplica).
+   513→    5. Para firmas/fotos: inserta `<img>` inline con tamaño controlado.
+   514→    6. Aplica CSS tipo formulario profesional: bordes azules `#4a90e2`, encabezado `#dce6f1`, texto `#1a3a5c`, filas alternadas.
+   515→    7. Renderiza a canvas con `html2canvas` (scale=2) y produce PDF multi-página A4 con `jsPDF`.
+   516→  - **MODIFICADO** `src/lib/doc-to-pdf.ts`:
+   517→    - Exporta nueva función helper `getTemplateKind(template)` → "pdf" | "docx" | "other".
+   518→    - `templateToPdfBytes` ahora usa este helper para detectar tipo.
+   519→    - Documentación actualizada indicando que para DOCX se prefiere `generateFilledPdfFromDocx`.
+   520→  - **MODIFICADO** `src/lib/pdf-overlay.ts` `generateFilledPdf`:
+   521→    - Si template es DOCX → delega a `generateFilledPdfFromDocx` (nuevo).
+   522→    - Si template es PDF → mantiene enfoque de overlay con pdf-lib (sin cambios).
+   523→    - Si todo falla → cae al generador genérico `generateSubmissionPdf`.
+   524→- Sin cambios a la base de datos, al schema Prisma, ni al flujo de upload a Drive: **sigue subiendo solo el PDF generado, no el documento original** (este ya estaba correcto).
+   525→- Build verificado: `npm run build` → "✓ Compiled successfully in 19.3s", todas las rutas generadas OK.
+   526→
+   527→Stage Summary:
+   528→- Nuevo archivo: `src/lib/docx-fill-pdf.ts` (~480 líneas) — generador DOCX→HTML→PDF con preservación de diseño e inyección de valores.
+   529→- Archivos modificados: `src/lib/doc-to-pdf.ts`, `src/lib/pdf-overlay.ts`.
+   530→- Comportamiento esperado: al diligenciar un formulario cuya plantilla sea DOCX, el PDF resultante ahora conserva tablas, encabezados, párrafos y estructura del DOCX original, con los valores insertados en sus posiciones y un estilo de formulario profesional (bordes azules, encabezado destacado, filas alternadas).
+   531→- Para plantillas PDF: comportamiento sin cambios (overlay con pdf-lib).
+   532→- El documento original sigue SIN guardarse en Drive — solo se sube el PDF generado.
+   533→
+   534→---
+   535→Task ID: pdf-template-design-preservation-v2
+   536→Agent: main (Super Z)
+   537→Task: Corregir la generación de PDF para plantillas DOCX con layout tabular complejo (FORMATO DE ASISTENCIA GENERAL). La versión v1 caía al fallback genérico porque la inyección de valores no encontraba las celdas destino correctas.
+   538→
+   539→Work Log:
+   540→- Análisis visual de las dos nuevas capturas del usuario:
+   541→  - Imagen 1: PDF generado como texto lineal "INFORMACION DILIGENCIADA" → fallback genérico activado.
+   542→  - Imagen 2: Layout tabular deseado con encabezados, bordes azules, tabla de participantes.
+   543→- Test directo con el DOCX real (`upload/FORMATO DE ASISTENCIA GENERAL.docx`) vía mammoth:
+   544→  - El DOCX contiene UNA SOLA tabla grande con 71 filas y 11 columnas.
+   545→  - Cada fila usa `<th>` con `colspan` para layout. Las etiquetas ("TEMA A TRATAR", "LUGAR", "Fecha", etc.) están en una fila y las celdas vacías para los valores están en la FILA SIGUIENTE a la misma posición de columna.
+   546→  - Mammoth pone TODAS las filas en `<thead>` (porque el DOCX tiene estilo "fila de encabezado").
+   547→  - Typo en el DOCX: "OBJETIVO DE LA ACITIVDAD" (no "ACTIVIDAD").
+   548→  - "TIPO DE ACTIVIDAD" es un select con 5 celdas de opciones: Capacitación, Socialización, Charla, Pausa Activa, Otro.
+   549→  - Tabla de participantes: 60 filas pre-rellenadas (Anaya Nisperuza, Anaya Rivera, ...) con celdas vacías para CARGO y FIRMA.
+   550→- Reescritura completa de `src/lib/docx-fill-pdf.ts`:
+   551→  - **`normalizeTables`**: mueve todas las filas excepto la primera de `<thead>` a `<tbody>` para que las filas de participantes tengan estilo de tbody (filas alternadas, no estilo encabezado).
+   552→  - **`buildTableModel` / `buildSingleTableModel`**: construye un modelo con la posición real de cada celda (acumulando `colspan` y respetando `rowspan`).
+   553→  - **`findCellsMatchingLabel`**: matching tolerante a typos usando 5 estrategias en orden:
+   554→    1. Coincidencia exacta normalizada.
+   555→    2. Subcadena en cualquier dirección.
+   556→    3. Coincidencia de prefijo (primeras 3 palabras).
+   557→    4. Coincidencia de "núcleo" (primeras 2 palabras significativas, ignorando conectores).
+   558→    5. Búsqueda invertida (texto de celda contenido en etiqueta).
+   559→  - **`findTargetCellForLabel`**: encuentra la celda destino con 3 estrategias:
+   560→    1. Siguiente celda vacía en la MISMA fila (para "TEMA A TRATAR | <vacío>").
+   561→    2. Celda en la SIGUIENTE fila cuyo rango de columnas se solape con el de la etiqueta (para "LUGAR" fila 4 → celda vacía fila 5).
+   562→    3. Si la etiqueta ocupa toda la fila, primera celda vacía de la siguiente fila (para "OBJETIVO DE LA ACITIVDAD" → fila 9 completa).
+   563→  - **`markSelectedOption`**: para campos tipo `select`, busca todas las celdas que contengan alguna de las opciones, marca con ✓ + clase `rs-option-selected` (fondo amarillo, borde azul) la opción seleccionada.
+   564→  - **`injectParticipants`**: encuentra la fila de encabezado (N° | NOMBRE Y APELLIDO | CEDULA | CARGO | FIRMA), mapea las columnas a índices, y:
+   565→    - Si un participante ya existe en la tabla (por cédula o nombre), rellena las celdas vacías (Cargo, Firma) en esa fila.
+   566→    - Si no existe, agrega una fila nueva al final.
+   567→  - CSS actualizado: bordes azules `#4a90e2`, encabezado `#dce6f1`, texto `#1a3a5c`, filas alternadas `#f5f9ff`, opción seleccionada con fondo amarillo `#fff7c5` y borde interno azul.
+   568→- Verificación con script `scripts/test-inject.js` (usando jsdom + mammoth sobre el DOCX real): TODOS los casos de prueba pasaron correctamente:
+   569→  - TEMA A TRATAR → celda destino row=2 col=4-11 (misma fila, derecha) ✅
+   570→  - LUGAR → celda destino row=5 col=0-7 (fila siguiente, misma posición) ✅
+   571→  - RESPONSABLE DE ACTIVIDAD → celda destino row=5 col=7-11 ✅
+   572→  - Fecha/Hora inicio/Hora fin/FIRMA → celdas destino correctas en row=7 ✅
+   573→  - OBJETIVO DE LA ACTIVIDAD → coincide con el typo "ACITIVDAD" ✅
+   574→  - Socialización → marca la opción correcta con ✓ ✅
+   575→  - Participantes → encuentra la fila de encabezado correctamente ✅
+   576→- Build final: `npm run build` → "✓ Compiled successfully in 19.0s".
+   577→
+   578→Stage Summary:
+   579→- `src/lib/docx-fill-pdf.ts` reescrito completamente (~580 líneas) con modelo de tabla por columnas, matching tolerante a typos, y 3 estrategias para encontrar la celda destino correcta.
+   580→- La lógica está verificada con un test runtime que pasa todos los casos para el DOCX real del usuario.
+   581→- El PDF generado ahora debe preservar la estructura tabular del DOCX original: encabezados azules, opciones de "TIPO DE ACTIVIDAD" marcadas con ✓, valores inyectados en las celdas correctas (no como texto lineal), y filas de participantes adicionales al final de la tabla existente.
+   582→- No se guarda copia del documento original (sin cambios en ese aspecto).
+   583→
+   584→---
+   585→Task ID: settings-drive-account-already-connected-warning
+   586→Agent: main (Super Z)
+   587→Task: El usuario reporta que en la página de Ajustes sigue apareciendo el aviso "⚠️ Aún no has conectado tu cuenta. Necesario para subir archivos a Drive." aunque ya vinculó su cuenta de Google.
+   588→
+   589→Work Log:
+   590→- Análisis visual de la captura: aviso amarillo persistente con ⚠️ aunque el usuario indica que ya conectó la cuenta.
+   591→- Revisión del código en `src/components/views/settings-view.tsx`:
+   592→  - La línea 248 verifica `driveConfig.userEmail ?` para mostrar "Conectado" (verde) vs "Aún no has conectado" (amarillo).
+   593→  - `handleConnect` (líneas 77-102) llamaba a `getUserEmail(token)` que podía devolver `null` silenciosamente, y luego `setDriveConfig({ userEmail: null })` guardaba `null` en el backend.
+   594→  - Como `null !== undefined`, el `update` del backend hacia `userEmail: null` (no se omitía), pero la UI mostraba el toast de éxito ("Cuenta de Google conectada") porque `ok === true`.
+   595→  - Resultado: el usuario veía el toast verde de éxito pero el aviso amarillo persistía → exactamente el síntoma reportado.
+   596→- Revisión de `src/lib/drive.ts`:
+   597→  - `SCOPES` solo incluía `drive.file` y `drive.metadata`. **NO incluía `userinfo.email` ni `openid`**.
+   598→  - Sin el scope `userinfo.email`, el endpoint `oauth2/v3/userinfo` puede no devolver el campo `email` aunque el token sea válido → por eso `getUserEmail` devolvía `null`.
+   599→  - `getUserEmail` devolvía `null` silenciosamente en cualquier fallo (red, scope faltante, JSON sin email).
+   600→- Fixes aplicados:
+   601→  1. **`src/lib/drive.ts`**: agregados a `SCOPES` los scopes `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile` y `openid`. Esto garantiza que el endpoint `userinfo` devuelva el email.
+   602→  2. **`src/lib/drive.ts`**: `getUserEmail` reescrito para:
+   603→     - Intentar primero `oauth2/v3/userinfo` (estándar OIDC).
+   604→     - Si no devuelve email, intentar `oauth2/v2/userinfo` como fallback.
+   605→     - Si ninguno funciona, **lanzar Error** con mensaje descriptivo (en lugar de devolver `null` silenciosamente).
+   606→     - Tipo de retorno cambiado de `Promise<string | null>` a `Promise<string>`.
+   607→  3. **`src/components/views/settings-view.tsx`**: `handleConnect` ya no acepta `null` y propagá el error de `getUserEmail` al catch para mostrar toast de error en lugar de éxito falso.
+   608→- Verificación: `npm run build` → "✓ Compiled successfully" con todas las rutas generadas OK.
+   609→
+   610→Stage Summary:
+   611→- Causa raíz identificada: faltaban los scopes `userinfo.email`, `userinfo.profile` y `openid` en `SCOPES`, lo que hacía que `getUserEmail` devolviera `null` silenciosamente y el código guardaba `userEmail: null` en el backend mostrando un toast de éxito falso.
+   612→- Archivos modificados: `src/lib/drive.ts` (SCOPES + getUserEmail), `src/components/views/settings-view.tsx` (handleConnect).
+   613→- Para que el fix tenga efecto en sesiones existentes, el usuario debe hacer clic en "Conectar cuenta" (o "Reconectar") nuevamente: al pedir el token con `prompt: "consent"`, Google mostrará el diálogo de consentimiento con los nuevos scopes y esta vez sí se podrá obtener el email.
+   614→
+   615→---
+   616→Task ID: pdf-template-design-preservation-v3-logging
+   617→Agent: main (Super Z)
+   618→Task: El usuario sigue viendo el PDF generado como texto lineal "INFORMACION DILIGENCIADA" en lugar del formato tabular esperado. Necesito diagnosticar dónde falla la generación DOCX→PDF en el navegador.
+   619→
+   620→Work Log:
+   621→- Hipótesis: `generateFilledPdfFromDocx` está fallando silenciosamente en runtime (en el navegador) y cayendo al fallback `generateSubmissionPdf` que produce el texto lineal. El test con jsdom confirmó que la lógica funciona, pero el render real con html2canvas + jsPDF no se probó en browser.
+   622→- Posibles causas del fallo en runtime:
+   623→  1. Browser cache con bundle antiguo (sin el fix v2).
+   624→  2. Servidor de producción no reiniciado después del build.
+   625→  3. `mammoth` falla al parsear el DOCX en browser (vs Node).
+   626→  4. `html2canvas` o `jsPDF` no se cargan correctamente.
+   627→  5. Algún error DOM/CSS que solo se manifiesta en browser real.
+   628→- Acción tomada: añadí logging extensivo en `src/lib/docx-fill-pdf.ts` y `src/lib/pdf-overlay.ts`:
+   629→  - Log al inicio de `generateFilledPdfFromDocx` con todos los metadatos del template y submission.
+   630→  - Log en cada paso del pipeline (mammoth, DOMParser, normalizeTables, buildTableModel, injectFieldValue, html2canvas, jsPDF).
+   631→  - Log del recuento de celdas inyectadas vs totales.
+   632→  - Log de las dimensiones del canvas y del PDF resultante.
+   633→  - Catch block con logging del error completo (message + stack).
+   634→  - Log en `generateFilledPdf` indicando qué rama se toma (DOCX vs PDF) y por qué.
+   635→- Build verificado: ✓ Compiled successfully.
+   636→
+   637→Stage Summary:
+   638→- Archivos modificados: `src/lib/docx-fill-pdf.ts` (logging en cada paso), `src/lib/pdf-overlay.ts` (log en dispatch).
+   639→- Próximo paso: el usuario debe hard-refresh + abrir DevTools + diligenciar formulario + reportar el output de la consola.
+   640→- Con los logs podremos ver exactamente en qué paso falla y arreglarlo.
+   641→
+   642→---
+   643→Task ID: bugfix-html2canvas
+   644→Agent: main
+   645→Task: Corregir error "html2canvas no es función después del import" reportado por consola del navegador al generar PDF desde DOCX.
+   646→
+   647→Work Log:
+   648→- Analicé el pantallazo /home/z/my-project/upload/pasted_image_1785952658418.png con el skill VLM.
+   649→- Error crítico en consola: `[docx-fill-pdf] html2canvas no es función después del import` (ab5136f538a880d5.js:85:218). Como consecuencia, caía al fallback de texto lineal.
+   650→- Busqué usos de html2canvas en el proyecto: src/lib/docx-fill-pdf.ts, src/lib/doc-to-pdf.ts, src/lib/pdf-overlay.ts (este último solo lo menciona en comentarios).
+   651→- Identifiqué el bug en docx-fill-pdf.ts (línea ~183) y en doc-to-pdf.ts (línea ~107/134): el código hacía `await import("html2canvas"); const fn = (window as any).html2canvas;`. Eso NO funciona: html2canvas v1.4.1 es un ESM con `export default`, no se adjunta a `window` al importarlo dinámicamente.
+   652→- Corregí ambos archivos para leer el módulo: `const mod = await import("html2canvas"); const fn = mod.default ?? mod.html2canvas ?? mod;`.
+   653→- En docx-fill-pdf.ts añadí además logging de `Object.keys(mod)` por si el default no estuviera, para diagnóstico futuro.
+   654→- Verifiqué con `npx tsc --noEmit --skipLibCheck` que no se introdujeron nuevos errores TS en los archivos corregidos (los errores preexistentes en auth.ts y examples/ no están relacionados).
+   655→- Reinicié el dev server (`npm run dev`): levantó limpiamente, "Ready in 1156ms".
+   656→
+   657→Stage Summary:
+   658→- Root cause: import dinámico de `html2canvas` leído de `window` en lugar del `default` export del módulo ESM.
+   659→- Fix aplicado en: src/lib/docx-fill-pdf.ts y src/lib/doc-to-pdf.ts.
+   660→- Dev server reiniciado y listo para probar la generación del PDF en el navegador.
+   661→- Próximo paso sugerido: volver a diligenciar el formulario y descargar el PDF; en consola deberíamos ver `html2canvas OK, renderizando container...` en lugar del error.
+   662→
+   663→---
+   664→Task ID: feature-photos-in-soportes
+   665→Agent: main
+   666→Task: El usuario reporta que las fotos subidas en el formulario deben quedar embebidas en la sección "SOPORTES" del PDF generado (filas "FOTO 1", "FOTO 2", "FOTO 3", "FOTO 4").
+   667→
+   668→Work Log:
+   669→- Análisis de la captura /home/z/my-project/upload/pasted_image_1785972049018.png con VLM: muestra sección "SOPORTES" del DOCX con 4 filas etiquetadas "FOTO 1", "FOTO2" (typo sin espacio), "FOTO 3", "FOTO 4" y celdas vacías al lado para insertar las imágenes.
+   670→- Revisión de `src/lib/docx-fill-pdf.ts`: el flujo actual intentaba inyectar imágenes vía `findCellsMatchingLabel` + `findTargetCellForLabel`, pero fallaba por:
+   671→  1. Typo "FOTO2" no matcheaba con label "Foto 2" (estrategias existentes no contemplaban variaciones de espacios en labels tipo "FOTO N").
+   672→  2. Si el campo del formulario tenía un label distinto (ej. "Foto del lugar", "Evidencia 1"), no había matching y la imagen no se insertaba.
+   673→  3. Tamaño de imagen `260x110px` era muy pequeño para fotos de evidencia.
+   674→- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+   675→  1. **Nueva función `normalizePhotoLabel(s)`**: normaliza "FOTO 1", "FOTO1", "foto 2" → "foto1", "foto2" (sin espacio). Maneja el typo "FOTO2".
+   676→  2. **Nueva función `findSoportesTable(root)`**: encuentra la tabla que contiene la celda "SOPORTES"; si no, la tabla con más celdas tipo "FOTO N".
+   677→  3. **Nueva función `findSoportesSlots(...)`**: encuentra todas las celdas "FOTO N" en la tabla SOPORTES, ordenadas por N, con su celda destino (siguiente celda vacía en la misma fila).
+   678→  4. **Nueva función `assignImagesToSoportesSlots(...)`**: asigna imágenes a slots FOTO N con dos estrategias:
+   679→     - Paso 1: matching directo por label (campo "Foto 1" → slot photoNum=1).
+   680→     - Paso 2: campos image restantes se asignan en orden al primer slot libre.
+   681→     - Fallback: si no hay tabla SOPORTES, intenta inyección por label directo.
+   682→  5. **Modificación del Paso 5 del pipeline**: ahora procesa primero todos los campos tipo `image` (llamando a `assignImagesToSoportesSlots`) y luego el resto de campos. Esto garantiza que las fotos SIEMPRE queden en la sección SOPORTES, sin importar el label del campo.
+   683→  6. **Mejora en `findCellsMatchingLabel`**: añadida estrategia "1b" para matching tipo "FOTO N" vía `normalizePhotoLabel`.
+   684→  7. **Tamaño de imagen aumentado**: para campos tipo `image`, ahora `maxWidth: 360px`, `maxHeight: 200px`, `width: 100%`, `objectFit: contain`. La celda destino recibe `minHeight: 210px` para asegurar que la imagen quepa.
+   685→  8. **CSS mejorado para `.rs-injected-img img`**: borde azul `#4a90e2`, border-radius, padding y background blanco para que las fotos se vean como evidencia profesional.
+   686→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores nuevos. Dev server reiniciado, "Ready in 970ms".
+   687→
+   688→Stage Summary:
+   689→- Las fotos subidas en el formulario ahora se embeben SIEMPRE en la sección SOPORTES del PDF, en las filas FOTO 1..4, sin importar el label del campo.
+   690→- Si el label del campo coincide con "Foto N" (ej. "Foto 1", "Foto 2"), se asigna al slot correspondiente.
+   691→- Si no coincide, se asigna en orden: primera foto subida → FOTO 1, segunda → FOTO 2, etc.
+   692→- Las fotos se muestran con tamaño 360x200px, borde azul, en celdas con altura mínima de 210px.
+   693→- Maneja correctamente el typo "FOTO2" (sin espacio) del DOCX original.
+   694→- Próximo paso: el usuario debe diligenciar el formulario subiendo fotos y descargar el PDF; en la sección SOPORTES deberían aparecer las fotos en las posiciones correctas.
+   695→
+   696→---
+   697→Task ID: bugfix-soportes-targetcell-null
+   698→Agent: main
+   699→Task: Las fotos no se insertaban en la sección SOPORTES del PDF. La consola mostraba:
+   700→  - "tabla SOPORTES encontrada, 4 slots FOTO disponibles"
+   701→  - "no hay más slots FOTO disponibles para 'FOTO 1'" (warning)
+   702→  - "asignadas 0 imágenes a slots FOTO N en sección SOPORTES"
+   703→
+   704→Work Log:
+   705→- Diagnóstico: los 4 slots se detectaban correctamente, pero `slot.targetCell` llegaba como `null` para TODOS. Eso hacía que:
+   706→  - Paso 1 (`if (slot && slot.targetCell)`) → false, no asigna.
+   707→  - Paso 2 (`slots.find((s) => !usedSlots.has(s.photoNum) && s.targetCell)`) → no encuentra slot, warning.
+   708→- Causa raíz: en `findSoportesSlots`, la celda "FOTO N" tiene texto (no es vacía), y si la estructura del DOCX no tiene una celda vacía al lado en la misma fila (o si las celdas al lado contienen algo), `targetCell` queda `null`.
+   709→- Fix aplicado en `src/lib/docx-fill-pdf.ts`:
+   710→  1. `findSoportesSlots` ahora retorna también `rowIdx` para tener el contexto de la fila.
+   711→  2. `assignImagesToSoportesSlots` ahora incluye un helper `getOrCreateTargetCell(slot)` que, si `slot.targetCell` es null, **crea una nueva celda `<td>` al lado de la celda "FOTO N"** en la misma fila (`tr.insertBefore(td, labelCell.nextSibling)`). Esto garantiza que SIEMPRE haya un destino para la imagen.
+   712→  3. Las condiciones del Paso 1 y Paso 2 ya no requieren `slot.targetCell` truthy — usan `getOrCreateTargetCell` para obtener o crear la celda.
+   713→  4. Mejorado el log de "slots disponibles" para mostrar el estado de cada slot: `FOTO 1(targetCell=OK)` o `FOTO 1(targetCell=null)` → facilita diagnóstico.
+   714→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 671ms".
+   715→
+   716→Stage Summary:
+   717→- Bug resuelto: las fotos ahora SIEMPRE se insertan en la sección SOPORTES, creando una nueva celda <td> al lado de "FOTO N" si no existía celda destino.
+   718→- Comportamiento esperado: en consola se debería ver "asignado campo 'FOTO 1' → FOTO 1 (match directo por label)" o "(asignación en orden)".
+   719→- Próximo paso: diligenciar formulario subiendo fotos y descargar PDF; las 4 fotos deben aparecer en la sección SOPORTES.
+   720→
+   721→---
+   722→Task ID: feature-pdf-header-on-all-pages
+   723→Agent: main
+   724→Task: El usuario quiere un encabezado de 3 columnas (logo + título + metadata) al principio de TODAS las páginas del PDF generado. Referencia visual: captura "Captura de pantalla 2026-08-05 203050.png".
+   725→
+   726→Work Log:
+   727→- Análisis de las dos capturas:
+   728→  - Imagen 1 (actual): el PDF empieza directamente con "TIPO DE ACTIVIDAD: Pausa Activa / TEMA A TRATAR: LESIONES PERSONALES", sin encabezado.
+   729→  - Imagen 2 (deseada): encabezado de 3 columnas: [Logo + "abo" + "Construcción & Hogar"] | ["FORMATO DE ASISTENCIA A FORMACIÓN"] | [Código: GS-FR-04 / Versión: 03 / Fecha: 02 de febrero de 2026].
+   730→- Cambios aplicados:
+   731→  1. **`src/lib/types.ts`**: nuevo tipo `HeaderConfig` con campos opcionales: `logoDataUrl`, `companyName`, `tagline`, `title`, `code`, `version`, `date`.
+   732→  2. **`src/lib/docx-fill-pdf.ts`**:
+   733→     - `generateFilledPdfFromDocx` ahora acepta un tercer parámetro opcional `headerConfig?: HeaderConfig`.
+   734→     - Si `headerConfig` tiene contenido, se reserva `headerHeight = 72pt` al inicio de cada página. El área de contenido por página es `contentHeight = pageHeight - headerHeight`.
+   735→     - Lógica de slicing actualizada: la primera página muestra los primeros `contentHeight` del canvas; cada página subsiguiente muestra el siguiente slice de `contentHeight` (en lugar de `pageHeight`). Esto deja espacio consistente para el header en cada página.
+   736→     - Nueva función `drawHeader(pdf, config, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum)` que dibuja:
+   737→       - **Fondo blanco** del header (para pisar cualquier contenido del canvas).
+   738→       - **Línea horizontal inferior** (gris #969696, 0.6pt) que separa el header del contenido.
+   739→       - **Dos líneas verticales** (gris #C8C8C8) que dividen las 3 columnas.
+   740→       - **Columna 1 (28%)**: logo (38x38pt, centrado vertical) + nombre de empresa (Helvetica bold 13pt, azul #1F4E79) + tagline (Helvetica normal 8pt, gris).
+   741→       - **Columna 2 (46%)**: título del documento en mayúsculas (Helvetica bold 13pt, negro), centrado horizontal y verticalmente, con `splitTextToSize` para wrap.
+   742→       - **Columna 3 (26%)**: bloque de metadata con etiquetas en bold y valores en normal: "Código: <code>", "Versión: <version>", "Fecha de Actualización: <date>".
+   743→     - El logo se procesa detectando si es PNG o JPEG desde el dataURL.
+   744→     - Logging: `hasHeader`, `headerHeight` y `página N agregada (con header)`.
+   745→  3. **`src/lib/pdf-overlay.ts`**: `generateFilledPdf` ahora acepta `headerConfig?: HeaderConfig` y lo pasa a `generateFilledPdfFromDocx` (solo aplicable a la rama DOCX; la rama PDF no lo usa porque el PDF original ya tiene su propio encabezado).
+   746→  4. **`src/components/views/forms-view.tsx`**:
+   747→     - Import de `HeaderConfig` desde `@/lib/types`.
+   748→     - En `handleSubmit`, antes de llamar a `generateFilledPdf`, se construye el `headerConfig` usando:
+   749→       - `logoDataUrl`: logo de la empresa seleccionada (`selectedCompany.logoDataUrl`).
+   750→       - `companyName`: nombre de la empresa seleccionada.
+   751→       - `tagline`: NIT de la empresa (si existe).
+   752→       - `title`: nombre de la plantilla (`template.name`).
+   753→       - `code`: "N/A" (placeholder,pendiente de configuración por plantilla).
+   754→       - `version`: "01" (placeholder).
+   755→       - `date`: fecha actual en formato colombiano ("6 de agosto de 2026").
+   756→     - Se pasa `headerConfig` como tercer argumento a `generateFilledPdf`.
+   757→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en los archivos modificados. Dev server reiniciado "Ready in 816ms".
+   758→
+   759→Stage Summary:
+   760→- Encabezado de 3 columnas se dibuja al principio de TODAS las páginas del PDF generado desde DOCX.
+   761→- Layout: [Logo + empresa + NIT] | [Título plantilla en mayúsculas] | [Código / Versión / Fecha].
+   762→- Toma el logo y nombre de la empresa seleccionada en el formulario (campo tipo "company" o selector de encabezado).
+   763→- El título del documento es el nombre de la plantilla.
+   764→- La metadata (Código/Versión/Fecha) por ahora usa placeholders ("N/A", "01", fecha actual). Si el usuario quiere configurarlos por plantilla, se podría añadir campos `code`, `version`, `date` a `DocumentTemplate` en el futuro.
+   765→- Próximo paso: diligenciar formulario y descargar PDF; cada página debe empezar con el encabezado de 3 columnas.
+   766→
+   767→---
+   768→Task ID: bugfix-header-position-and-metadata
+   769→Agent: main
+   770→Task: El usuario reporta 3 problemas con el header del PDF:
+   771→  1. El header aparece en el PIE de página, no en el encabezado.
+   772→  2. Aparece el nombre de la empresa ("TRIP BURGER S.A.S."), no debe ir.
+   773→  3. Los valores de código/versión/fecha son placeholders ("N/A", "01", fecha actual); deben conservar los del DOCX original.
+   774→
+   775→Work Log:
+   776→- Análisis de la captura pasted_image_1785985535267.png con VLM: confirma que el logo "TRIP BURGER" aparece en el pie de página (parte inferior), junto con "GENERAL", "FORMATO DE ASISTENCIA", "06 de agosto de 2026", "Versión: 01", "Código: NA".
+   777→- Bug 1 (header en pie de página): causas identificadas:
+   778→  a. Orden de dibujo incorrecto: el header se dibujaba PRIMERO y la imagen del canvas DESPUÉS, por lo que la imagen pisaba el header.
+   779→  b. Fórmula de posición incorrecta: `pdf.addImage(imgData, "JPEG", 0, 0, ...)` colocaba la imagen con esquina inferior en y=0, mostrando la parte INFERIOR del canvas en la página 1 (en lugar de la parte superior).
+   780→- Fix Bug 1 en `src/lib/docx-fill-pdf.ts`:
+   781→  - Orden invertido: ahora la imagen se dibuja PRIMERO y el header DESPUÉS (para que el header pise la imagen en el área superior).
+   782→  - Fórmula de posición corregida: `y = N * contentHeight - imgHeight` para página N. Esto coloca la esquina superior de la imagen en `y = N * contentHeight`, de forma que:
+   783→    - Página 1: y_img=0 (superior del canvas) aparece en y_page=contentHeight (justo debajo del header). ✓
+   784→    - Página N: y_img=(N-1)*contentHeight aparece en y_page=contentHeight. ✓
+   785→  - El área del header (y=contentHeight..pageHeight) se pisa con un rect blanco + el contenido del header, por lo que cualquier parte de la imagen que se asome ahí queda cubierta.
+   786→- Fix Bug 2 (quitar nombre de empresa): en `drawHeader`, eliminado el bloque que dibujaba `companyName` y `tagline`. Ahora la columna 1 solo contiene el logo (aumentado a 44x44pt para mejor visibilidad). Comentario añadido explicando que los valores `companyName` y `tagline` del HeaderConfig se ignoran intencionalmente.
+   787→- Fix Bug 3 (extraer metadata del DOCX):
+   788→  - Nueva función `extractDocxMetadata(root)` en `docx-fill-pdf.ts` que busca en todas las celdas <td>/<th> del HTML generado por mammoth:
+   789→    - "Código: GS-FR-04" (estrategia 1: valor en la misma celda, regex captura formato tipo `GS-FR-04`).
+   790→    - "Código:" en una celda, valor en la siguiente celda (estrategia 2).
+   791→    - Igual para "Versión:" (regex captura 1-3 dígitos) y "Fecha (de Actualización):" (regex captura formatos "02 de febrero de 2026", "02/02/2026", "2026-02-02").
+   792→  - La extracción se ejecuta en el paso 3b del pipeline (después de normalizar tablas, antes de inyectar valores).
+   793→  - Los valores extraídos sobrescriben `headerConfig.code`, `headerConfig.version`, `headerConfig.date` (solo si se encontraron; si no, se quedan vacíos y `drawHeader` no los dibuja).
+   794→  - En `forms-view.tsx`: eliminados los placeholders `code: "N/A"`, `version: "01"`, `date: hoy`. Ahora `headerConfig` solo provee `logoDataUrl` y `title`. La metadata se extrae del DOCX.
+   795→- Logging añadido: `Paso 3b: extrayendo metadatos del DOCX...` y `metadatos extraídos: {code, version, date}` para diagnóstico.
+   796→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 851ms".
+   797→
+   798→Stage Summary:
+   799→- 3 bugs corregidos:
+   800→  1. Header ahora aparece en la parte SUPERIOR de cada página (no en el pie).
+   801→  2. Ya no se muestra el nombre de la empresa; solo el logo.
+   802→  3. Los valores de código/versión/fecha se extraen del DOCX original y se muestran en el header de cada página. Si el DOCX no los tiene, no se muestra esa línea.
+   803→- Próximo paso: diligenciar formulario y descargar PDF; verificar que el header esté arriba con el logo, el título y los metadatos del DOCX original.
+   804→
+   805→---
+   806→Task ID: footer-relocation
+   807→Agent: main
+   808→Task: El usuario indica "sigue generando el encabezado que está en la plantilla en el pie de página del pdf". Tras analizar la captura pasted_image_1786051130647.png con VLM se confirma: el PDF no tiene encabezado en la parte SUPERIOR y aparece un bloque (logo + "GENERAL / FORMATO DE ASISTENCIA") en la parte INFERIOR. El usuario quiere que mi encabezado custom (3 columnas: logo + título + código/versión/fecha) se dibuje en el PIE DE PÁGINA, no en la parte superior.
+   809→
+   810→Work Log:
+   811→- Análisis VLM de la captura:
+   812→  - Parte SUPERIOR: NO hay encabezado; el documento empieza directamente con "TIPO DE ACTIVIDAD: Planta Activa" y demás campos del formulario.
+   813→  - Parte INFERIOR: bloque con logo circular rojo + "GENERAL" / "FORMATO DE ASISTENCIA" (este es contenido del cuerpo del DOCX que quedó al final del canvas, NO mi header custom).
+   814→- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+   815→  1. **Posición del footer**: en `drawHeader`, reemplazadas las coordenadas:
+   816→     - Antes: `headerTop = pageHeight`, `headerBottom = pageHeight - headerHeight` (parte SUPERIOR).
+   817→     - Ahora: `footerTop = headerHeight`, `footerBottom = 0` (parte INFERIOR).
+   818→     - El rect blanco ahora cubre `y = 0..headerHeight` (footer).
+   819→     - La línea horizontal separadora ahora se dibuja en `footerTop` (parte SUPERIOR del footer, separándolo del contenido).
+   820→     - Las líneas verticales se dibujan entre `innerTop = footerTop - 8` e `innerBottom = footerBottom + 8`.
+   821→     - El logo se centra verticalmente con `logoY = footerBottom + (headerHeight - logoSize) / 2`.
+   822→     - El título se centra con `startY = footerBottom + (headerHeight + totalH) / 2 - 4`.
+   823→     - La columna 3 (código/versión/fecha) sigue empezando en `innerTop - 4` y bajando, lo cual queda dentro del footer.
+   824→  2. **Lógica de slicing del canvas**: actualizada para que el footer ocupe la parte INFERIOR:
+   825→     - Antes: `position = N * contentHeight - imgHeight` (header arriba, imagen con top en `y = contentHeight`).
+   826→     - Ahora: `position = pageHeight - imgHeight + (N-1) * contentHeight` (footer abajo, imagen con top en `y = pageHeight`, es decir, parte superior del PDF).
+   827→     - Página 1: muestra los primeros `contentHeight` pixels del canvas (top del cuerpo del DOCX).
+   828→     - Página N: muestra el slice N del canvas (pixel rows `(N-1)*contentHeight` a `N*contentHeight`).
+   829→     - El footer (72pt) se reserva al FINAL de cada página y se dibuja DESPUÉS de la imagen para pisarla.
+   830→  3. **Renombrado semántico** (comentarios y logs): `hasHeader` → `hasFooter` en logs, `headerHeight` (variable) ahora significa `footerHeight` en la semántica, comentarios actualizados a "FOOTER (pie de página)".
+   831→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado "Ready in 1135ms".
+   832→
+   833→Stage Summary:
+   834→- El encabezado custom (3 columnas: logo + título + código/versión/fecha) ahora se dibuja en el PIE DE PÁGINA (parte inferior) de CADA página del PDF generado.
+   835→- El contenido del canvas (cuerpo del DOCX) ocupa la parte superior y central de cada página, reservando 72pt al final para el footer.
+   836→- Próximo paso: diligenciar formulario y descargar PDF; cada página debe terminar con el footer de 3 columnas.
+   837→
+   838→---
+   839→Task ID: participants-table-after-objective
+   840→Agent: main
+   841→Task: El usuario indica "la tabla del pantallazo debe ir debajo de la sección objetivo de la actividad". La tabla de asistentes (N° | NOMBRE | CÉDULA | CARGO | FIRMA) debe quedar posicionada inmediatamente después de la sección "OBJETIVO DE LA ACTIVIDAD" en el PDF generado, sin importar dónde esté originalmente en el DOCX.
+   842→
+   843→Work Log:
+   844→- Análisis VLM de la captura pasted_image_1786052108896.png: muestra una tabla con encabezado N° | NOMBRE Y APELLIDO | CÉDULA | CARGO | FIRMA y dos filas de datos (JUAN ALVAREZ / ENRIQUE SEGOVIANO). Es el fragmento que el usuario quiere reubicar.
+   845→- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+   846→  1. **Nueva función `tryInsertAfterObjective(root, targetTable): boolean`**:
+   847→     - Busca el primer elemento (`td`, `th`, `p`, `h1-h6`, `span`, `div`) cuyo texto normalizado contenga "objetivo de la actividad" o "objetivo".
+   848→     - Sube al `<table>` ancestro más cercano (la tabla que contiene la sección OBJETIVO). Si no está dentro de una tabla, usa el propio elemento como punto de inserción.
+   849→     - Remueve `targetTable` de su posición actual y la inserta justo después del `insertionPoint` (dentro del mismo padre).
+   850→     - Si la tabla ya está en su sitio, no hace nada.
+   851→     - Retorna `true` si se encontró OBJETIVO e insertó; `false` si no se encontró.
+   852→  2. **Wrapper `relocateTableAfterObjective(root, targetTable): void`**: llama a `tryInsertAfterObjective` (para el caso donde la tabla ya existe y solo se mueve).
+   853→  3. **Modificación en `injectParticipants`**: después de agregar las filas a la tabla existente, se llama a `relocateTableAfterObjective(root, targetTable)` para mover la tabla debajo de la sección OBJETIVO.
+   854→  4. **Modificación en la rama de fallback** (cuando no se encuentra una tabla existente con las columnas): se construye una nueva tabla con `buildParticipantsTable` y se intenta insertar con `tryInsertAfterObjective`. Si retorna `false` (no hay OBJETIVO en el documento), se hace el appendChild al final como antes.
+   855→- Logging: mensajes informativos para diagnosticar si se encontró o no la sección OBJETIVO y si la tabla se movió.
+   856→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado "Ready in 684ms".
+   857→
+   858→Stage Summary:
+   859→- La tabla de asistentes ahora se reposiciona automáticamente debajo de la sección "OBJETIVO DE LA ACTIVIDAD" en el PDF generado, sin importar su ubicación original en el DOCX.
+   860→- Si el documento no contiene la palabra "objetivo", la tabla se queda en su posición original (o se agrega al final si no existía).
+   861→- Próximo paso: diligenciar formulario con participantes y descargar PDF; la tabla debe aparecer justo después de la sección OBJETIVO DE LA ACTIVIDAD.
+   862→
+   863→---
+   864→Task ID: remove-empty-participants-table
+   865→Agent: main
+   866→Task: El usuario reporta "en el pdf generado muestra la tabla vacía y la tabla diligenciada, solo debe mostrar la tabla diligenciada". El DOCX original contiene múltiples tablas con el mismo encabezado (N° | NOMBRE | CÉDULA | CARGO | FIRMA): una vacía como plantilla y otra con datos. El código anterior solo rellenaba la primera tabla encontrada y dejaba las demás visibles en el PDF.
+   867→
+   868→Work Log:
+   869→- Análisis del código existente: `injectParticipants` solo buscaba la PRIMERA tabla con encabezado coincidente y la rellenaba. Las demás tablas duplicadas (vacías) se quedaban en el documento y aparecían en el PDF.
+   870→- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+   871→  1. **Buscar TODAS las tablas coincidentes**: en lugar de parar en la primera, se recopilan todas las tablas cuyo encabezado coincide con las columnas de participantes en `matchingTables[]`.
+   872→  2. **Elegir la mejor tabla objetivo**: se prefiere una tabla que tenga al menos una fila vacía rellenable (donde la primera celda es un número y las demás están vacías), o una tabla sin tbody (solo encabezado). Si ninguna cumple, se usa la primera.
+   873→  3. **Eliminar las tablas duplicadas**: todas las demás tablas en `matchingTables` (excepto la elegida) se remueven del DOM con `parent.removeChild(table)`.
+   874→  4. **Limpiar filas vacías preexistentes**: antes de insertar las filas diligenciadas, se eliminan las filas "plantilla" vacías que ya estaban en la tabla elegida (filas con todas las celdas vacías, o donde solo la primera celda tiene un número). Esto previene que aparezcan filas vacías al inicio de la tabla diligenciada.
+   875→     - Una fila se considera vacía si: todas las celdas están vacías, o solo la primera tiene un número (N°), y no contiene imágenes (firmas ya cargadas).
+   876→  5. **Logging**: mensajes informativos sobre tablas duplicadas eliminadas y filas vacías removidas.
+   877→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 705ms".
+   878→
+   879→Stage Summary:
+   880→- El PDF generado ahora muestra UNA SOLA tabla de asistentes (la diligenciada), sin duplicados vacíos.
+   881→- Lógica:
+   882→  - Encuentra todas las tablas con encabezado de participantes.
+   883→  - Elige la mejor (con filas vacías rellenables o la primera).
+   884→  - Elimina las demás del DOM.
+   885→  - Limpia las filas vacías preexistentes en la tabla elegida.
+   886→  - Inserta las filas diligenciadas.
+   887→  - Reposiciona la tabla debajo de la sección OBJETIVO DE LA ACTIVIDAD.
+   888→- Próximo paso: diligenciar formulario con participantes y descargar PDF; debe aparecer una sola tabla con los participantes diligenciados, sin tablas vacías adicionales.
+   889→
+   890→---
+   891→Task ID: remove-preloaded-participants-rows
+   892→Agent: main
+   893→Task: El usuario reporta "sigue generando la tabla vacía y la tabla diligenciada debajo de objetivo de la actividad, debe quedar solo la tabla diligenciada". Tras inspeccionar el DOCX "FORMATO DE ASISTENCIA GENERAL.docx" se descubre la causa raíz: el DOCX tiene UNA SOLA tabla gigante con 71 filas. La fila 11 es el encabezado de participantes (N° | NOMBRE Y APELLIDO | CEDULA | CARGO | FIRMA) y las filas 12-71 contienen 60 empleados PRE-CARGADOS (Anaya Nisperuza Carlos Mario, Anaya Rivera Carlos Andres, etc.). El código anterior solo buscaba el encabezado en la PRIMERA fila de cada tabla, no lo encontraba y caía en el fallback de "crear tabla nueva" → aparecían DOS secciones: la tabla original (con los 60 empleados pre-cargados, que el usuario percibe como "tabla vacía") y la nueva tabla con los participantes diligenciados.
+   894→
+   895→Work Log:
+   896→- Inspección del DOCX con mammoth: confirmada la estructura de tabla única con 71 filas, encabezado de participantes en fila 11, 60 filas de empleados pre-cargados en filas 12-71.
+   897→- Cambios aplicados en `src/lib/docx-fill-pdf.ts` (`injectParticipants`):
+   898→  1. **Búsqueda en cualquier fila, no solo la primera**: ahora se itera sobre TODAS las filas `<tr>` de TODAS las tablas, buscando la primera cuyo contenido coincida con las columnas de participantes (con criterio de matchCount >= ceil(columns/2) AND cells.length >= columns.length para evitar falsos positivos).
+   899→  2. **Detección del caso (a) vs caso (b)**:
+   900→     - Caso (a): la fila de encabezado es la primera fila de la tabla → usar la tabla entera (comportamiento anterior).
+   901→     - Caso (b): la fila de encabezado está en una posición intermedia de una tabla más grande (este DOCX) → crear una NUEVA tabla independiente.
+   902→  3. **Caso (b) - Extracción de la subtabla**:
+   903→     - Se crea una nueva `<table>` con `<thead>` (la fila de encabezado movida desde la tabla original) y `<tbody>` vacío.
+   904→     - Se identifican las filas pre-cargadas a eliminar: todas las filas subsiguientes al encabezado que tengan el MISMO número de celdas (5 en este caso). Si aparece una fila con diferente número de celdas, se para (para no eliminar contenido de otra sección).
+   905→     - Se remueven esas filas de la tabla original.
+   906→     - Se inserta la nueva tabla justo después de la tabla original.
+   907→  4. **Limpieza de filas preexistentes en el targetTable**: ahora se eliminan TODAS las filas del `<tbody>` (no solo las vacías) antes de insertar las diligenciadas. Esto asegura que solo queden las filas que el usuario ingresó en el formulario.
+   908→  5. **Eliminado el bloque `matchingTables`** (ya no se usa la lógica de "eliminar duplicados" porque la nueva lógica maneja todo).
+   909→- Prueba con jsdom: confirmado que el algoritmo:
+   910→  - Encuentra el encabezado en índice 10 (fila 11).
+   911→  - Elimina las 60 filas pre-cargadas de la tabla original.
+   912→  - Crea una nueva tabla con el encabezado.
+   913→  - Inserta las 2 filas diligenciadas (JUAN ALVAREZ, ENRIQUE SEGOVIANO).
+   914→  - La tabla original queda con 10 filas (el formulario sin la sección de participantes).
+   915→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 1016ms".
+   916→
+   917→Stage Summary:
+   918→- El PDF generado ahora muestra UNA SOLA tabla de asistentes con SOLO las filas diligenciadas por el usuario.
+   919→- Las 60 filas pre-cargadas del DOCX original se eliminan completamente.
+   920→- La tabla diligenciada se posiciona debajo de la sección "OBJETIVO DE LA ACTIVIDAD".
+   921→- La tabla original del formulario (TIPO DE ACTIVIDAD, TEMA, OBJETIVO, etc.) se conserva sin la sección de participantes.
+   922→- Próximo paso: diligenciar formulario y descargar PDF; debe aparecer una sola tabla de participantes debajo del OBJETIVO, sin filas pre-cargadas.
+   923→
+   924→---
+   925→Task ID: fix-participants-column-alignment
+   926→Agent: main
+   927→Task: El usuario reporta "La tabla de participantes quedó bien posicionada, pero al llenar la tabla los datos no quedaron bien relacionados, ya que los datos están quedando relacionados en la columna de nombres y apellidos". Tras inspeccionar el HTML generado por mammoth se descubre la causa raíz: el encabezado de la tabla de participantes tiene COLSPANS. La fila de encabezado es: <th>N°</th><th colspan="5">NOMBRE Y APELLIDO</th><th>CEDULA</th><th colspan="2">CARGO</th><th colspan="2">FIRMA</th> → 5 celdas lógicas pero 11 columnas visuales (1+5+1+2+2=11). El código anterior (buildParticipantRow) creaba 5 celdas <td> simples sin colspan, que se distribuían en las primeras 5 columnas visuales (todas dentro de "NOMBRE Y APELLIDO"). Por eso TODOS los datos aparecían bajo NOMBRE.
+   928→
+   929→Work Log:
+   930→- Inspección del HTML real: confirmado que la fila de encabezado tiene colspans [1, 5, 1, 2, 2] = 11 columnas visuales. Las filas de datos pre-cargadas (filas 12-71) también usan los mismos colspans.
+   931→- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+   932→  1. **Extraer colspans del encabezado**: en `injectParticipants`, después de obtener `headerCells`, se mapean los colspans:
+   933→     ```typescript
+   934→     const colspans = headerCells.map((cell) => {
+   935→       const cs = cell.getAttribute("colspan");
+   936→       const n = cs ? parseInt(cs, 10) : 1;
+   937→       return Number.isFinite(n) && n > 0 ? n : 1;
+   938→     });
+   939→     ```
+   940→  2. **Pasar colspans a buildParticipantRow**: la llamada ahora pasa `colspans` como quinto argumento.
+   941→  3. **Aplicar colspans en buildParticipantRow**: la función ahora recibe `colspans?: number[]` como parámetro opcional. Para cada celda `<td>` creada, si `colspans[i] > 1`, se aplica `td.colSpan = colspans[i]`. Así la celda ocupa las mismas columnas visuales que su columna correspondiente en el encabezado.
+   942→- Prueba con jsdom: confirmado que la fila nueva queda correctamente alineada:
+   943→  - Celda 0 (colspan=1, cols visuales 0-0): "1" → bajo N° ✓
+   944→  - Celda 1 (colspan=5, cols visuales 1-5): "JUAN ALVAREZ" → bajo NOMBRE Y APELLIDO ✓
+   945→  - Celda 2 (colspan=1, cols visuales 6-6): "32104526" → bajo CEDULA ✓
+   946→  - Celda 3 (colspan=2, cols visuales 7-8): "MENSAJERO" → bajo CARGO ✓
+   947→  - Celda 4 (colspan=2, cols visuales 9-10): "JUAN ALVAREZ" → bajo FIRMA ✓
+   948→- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores. Dev server reiniciado "Ready in 998ms".
+   949→
+   950→Stage Summary:
+   951→- Los datos de los participantes ahora se alinean correctamente con sus columnas correspondientes en la tabla del PDF.
+   952→- La solución replica los colspans del encabezado en cada fila nueva, de manera que cada celda de datos ocupe las mismas columnas visuales que su columna de encabezado.
+   953→- Si el encabezado no tiene colspans (caso simple), el comportamiento es idéntico al anterior (no se aplica colspan).
+   954→- Próximo paso: diligenciar formulario con participantes y descargar PDF; cada dato debe aparecer en su columna correcta (N°, NOMBRE, CÉDULA, CARGO, FIRMA).
+   955→

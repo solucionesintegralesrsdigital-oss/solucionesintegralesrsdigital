@@ -952,3 +952,50 @@ Stage Summary:
 - La solución replica los colspans del encabezado en cada fila nueva, de manera que cada celda de datos ocupe las mismas columnas visuales que su columna de encabezado.
 - Si el encabezado no tiene colspans (caso simple), el comportamiento es idéntico al anterior (no se aplica colspan).
 - Próximo paso: diligenciar formulario con participantes y descargar PDF; cada dato debe aparecer en su columna correcta (N°, NOMBRE, CÉDULA, CARGO, FIRMA).
+
+---
+Task ID: header-to-top-and-center-tables
+Agent: main
+Task: El usuario reporta "en el pdf generado está quedando mucho espacio entre la zona donde queda el logo y la tabla donde comienza los datos de tipo de actividad, además toda la información en las tablas debe quedar centrada". El layout anterior tenía el header custom (logo + título + código/versión/fecha) en el PIE de página (parte inferior), mientras que la tabla del formulario (TIPO DE ACTIVIDAD, etc.) comenzaba en la parte SUPERIOR. Como el formulario es corto, quedaba mucho espacio vacío entre el contenido y el footer con el logo. Además, el contenido de las celdas <td> estaba alineado a la izquierda por defecto.
+
+Work Log:
+- Inspección del DOCX "FORMATO DE ASISTENCIA GENERAL.docx" con mammoth: confirmado que NO hay imágenes ni texto fuera de la única tabla de 71 filas. El HTML antes/después de la tabla está vacío (length 0). El formulario comienza en la fila 1 ("TIPO DE ACTIVIDAD:").
+- Análisis del layout actual: el header custom estaba siendo dibujado como FOOTER en la parte INFERIOR de cada página (y = 0..headerHeight), mientras que el contenido del canvas se renderizaba en la parte SUPERIOR (y = headerHeight..pageHeight). Como el formulario es corto, esto creaba un espacio vacío grande entre el contenido (arriba) y el footer con logo (abajo).
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+
+  1. **`drawHeader` movida de FOOTER (parte inferior) a HEADER (parte superior)**:
+     - Antes: `footerTop = headerHeight`, `footerBottom = 0` (parte inferior).
+     - Ahora: `headerTop = pageHeight` (top of page), `headerBottom = pageHeight - headerHeight` (donde empieza el contenido).
+     - El rect blanco ahora cubre `y = headerBottom..headerTop` (header en la parte superior).
+     - La línea horizontal separadora ahora se dibuja en `headerBottom` (separa el header del contenido que está debajo).
+     - Las líneas verticales se dibujan entre `innerTop = headerTop - 8` e `innerBottom = headerBottom + 8`.
+     - El logo se centra verticalmente con `logoY = headerBottom + (headerHeight - logoSize) / 2`.
+     - El título se centra con `startY = headerBottom + (headerHeight + totalH) / 2 - 4`.
+     - La columna 3 (código/versión/fecha) empieza en `innerTop - 4` (cerca del top de la página) y va bajando.
+
+  2. **Lógica de paginación actualizada para que el canvas empiece DEBAJO del header**:
+     - Antes: `position1 = pageHeight - imgHeight` (top del canvas en y = pageHeight, parte superior del PDF). El footer reservaba los últimos 72pt.
+     - Ahora: `position1 = pageHeight - headerHeight - imgHeight` (top del canvas en y = pageHeight - headerHeight, justo debajo del header).
+     - Página N: `position = pageHeight - headerHeight - imgHeight + (N-1) * contentHeight`.
+     - El header (72pt) se reserva al INICIO de cada página y se dibuja DESPUÉS de la imagen para pisarla.
+
+  3. **Padding superior del contenedor reducido**:
+     - Antes: `padding: "28px 36px"` (28px arriba y abajo).
+     - Ahora: `padding: "6px 36px 28px 36px"` (6px arriba, 28px abajo). Esto acerca la tabla al header inmediatamente después de la línea separadora.
+
+  4. **Margen superior de la tabla reducido**:
+     - Antes: `margin: 8px 0 12px 0`.
+     - Ahora: `margin: 0 0 8px 0`. Elimina el espacio extra entre el header y la primera tabla.
+
+  5. **Centrado de TODO el contenido de las celdas**:
+     - Antes: `td, th` no tenía `text-align` (los `td` quedaban alineados a la izquierda por defecto).
+     - Ahora: `td, th { text-align: center; }` centra TODO el contenido de las celdas (encabezados y datos).
+
+- Renombrado semántico en comentarios: "FOOTER (pie de página)" → "HEADER (encabezado) — parte SUPERIOR de cada página". Las variables `footerTop`/`footerBottom` se renombraron a `headerTop`/`headerBottom`. Logs actualizados: "hasFooter" → "hasHeader", "página 1 agregada (con footer)" → "página 1 agregada (con header)".
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado "Ready in 699ms".
+
+Stage Summary:
+- El header custom (3 columnas: logo + título + código/versión/fecha) ahora se dibuja en la parte SUPERIOR de cada página, inmediatamente arriba de la tabla del formulario (TIPO DE ACTIVIDAD).
+- Se redujo el espacio vertical entre el header y la tabla: padding superior del contenedor bajó de 28px a 6px, y margen superior de la tabla bajó de 8px a 0.
+- TODO el contenido de las tablas (encabezados y datos) ahora está centrado horizontalmente con `text-align: center` en `td, th`.
+- Próximo paso: diligenciar formulario y descargar PDF; el logo debe quedar en la parte superior, la tabla TIPO DE ACTIVIDAD justo debajo, y todo el contenido de las tablas centrado.
