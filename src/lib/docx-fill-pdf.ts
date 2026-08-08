@@ -1972,17 +1972,28 @@ async function extractDocxMetadataFromHeaders(
     return { code: "", version: "", date: "", title: "" };
   }
 
-  // Concatenar el texto de todos los headers
+  // Concatenar el texto de todos los headers.
+  // IMPORTANTE: hay que separar por PÁRRAFOS (<w:p>), no solo concatenar
+  // todos los <w:t>. En un DOCX, cada etiqueta "Código:", "Versión:",
+  // "Fecha de Actualización:" y el título "FORMATO DE ..." están en
+  // párrafos separados. Si se concatenan los <w:t> sin separador, los
+  // valores se pegan con el siguiente campo (p.ej. "GS-FR-04Versión:")
+  // y las regex capturan mal ("GS-FR-04Versi" en vez de "GS-FR-04").
   let allText = "";
   for (const fname of headerFiles) {
     const xml = await zip.files[fname].async("string");
-    // Extraer texto plano del XML: cada <w:t> contiene un fragmento de texto
-    // Concatenar sin separadores y luego normalizar espacios.
-    const textMatches = xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [];
-    const text = textMatches
-      .map((m: string) => m.replace(/<w:t[^>]*>/, "").replace(/<\/w:t>/, ""))
-      .join("");
-    allText += " " + text;
+    // Dividir el XML por cierres de párrafo (</w:p>), extraer los <w:t>
+    // de cada párrafo y unirlos con un espacio entre párrafos.
+    const paragraphs = xml.split(/<\/w:p>/i);
+    const paragraphTexts: string[] = [];
+    for (const p of paragraphs) {
+      const textMatches = p.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [];
+      const t = textMatches
+        .map((m: string) => m.replace(/<w:t[^>]*>/, "").replace(/<\/w:t>/, ""))
+        .join("");
+      if (t.trim().length > 0) paragraphTexts.push(t);
+    }
+    allText += " " + paragraphTexts.join(" ");
   }
 
   // Normalizar espacios
@@ -2002,8 +2013,12 @@ function parseMetadataFromText(text: string): DocxMetadata {
   if (!text) return result;
 
   // Código: captura tokens tipo "GS-FR-04", "FR-001", etc.
+  // Cada segmento después del inicial DEBE empezar con - o _ y tener 1-4
+  // caracteres alfanuméricos. Esto evita capturar letras pegadas al
+  // código cuando el DOCX trae "GS-FR-04Versión:" o "GS-FR-06ACTA DE..."
+  // (la regex anterior `[A-Z0-9]+` era greedy y capturaba "GS-FR-04Versi").
   const codeMatch = text.match(
-    /c[oó]digo\s*:\s*([A-Z]{1,6}(?:[-_]\d{0,3})*(?:[-_]?[A-Z0-9]+)*)/i
+    /c[oó]digo\s*:\s*([A-Z]{1,6}(?:[-_][A-Z0-9]{1,4}){0,4})/i
   );
   if (codeMatch && codeMatch[1]) {
     result.code = codeMatch[1].trim();
@@ -2015,25 +2030,40 @@ function parseMetadataFromText(text: string): DocxMetadata {
     result.version = versionMatch[1].trim();
   }
 
-  // Fecha de Actualización: soporta varios formatos
-  //   - "02 de febrero de 2026"
-  //   - "02/02/2026" o "02-02-2026"
-  //   - "2026-02-02"
+  // Fecha de Actualización: soporta varios formatos de etiqueta y de valor.
+  //   Etiquetas aceptadas (case-insensitive):
+  //     - "Fecha:"
+  //     - "Fecha de Actualización:"
+  //     - "Fecha actualización:"        (sin "de")
+  //     - "Fecha de Vigencia:"
+  //     - "Fecha de Emisión:" / "Creación:" / "Elaboración:"
+  //   Valores aceptados:
+  //     - "02 de febrero de 2026"
+  //     - "02/02/2026" o "02-02-2026"
+  //     - "2026-02-02"
+  //   El lookahead detiene la captura al encontrar el final del texto ($)
+  //   o un espacio seguido de otro campo conocido (versión, código,
+  //   formato, acta). El `acta` se añadió porque en "ACTA DE REUNIÓN"
+  //   el título sigue inmediatamente a la fecha en algunos DOCX.
   const dateMatch = text.match(
-    /fecha\s*(?:de\s*actualizaci[oó]n)?\s*:\s*([^\n]{4,40}?)(?=\s+(?:versi[oó]n|c[oó]digo|formato)\b|$)/i
+    /fecha(?:\s+de)?(?:\s+(?:actualizaci[oó]n|vigencia|emisi[oó]n|creaci[oó]n|elaboraci[oó]n))?\s*:\s*([^\n]{4,40}?)(?=\s+(?:versi[oó]n|c[oó]digo|formato|acta)\b|$)/i
   );
   if (dateMatch && dateMatch[1]) {
     result.date = dateMatch[1].trim();
   }
 
-  // Título: busca "FORMATO DE <algo>" o "FORMATO <algo>"
-  // La estrategia: tomar desde "FORMATO" hasta el final del texto o
-  // hasta que aparezca otro campo conocido.
+  // Título: busca "FORMATO DE <algo>" o "ACTA DE <algo>"
+  // La estrategia: tomar desde "FORMATO"/"ACTA" hasta que aparezca otro
+  // campo conocido (versión, código, fecha). Se permiten letras, espacios,
+  // barras (para "Y/O") y guiones en el título.
   const titleMatch = text.match(
-    /(formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s]{2,60})/i
+    /(formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s\/\-]{2,80}|acta\s+de\s+[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s\/\-]{2,80})/i
   );
   if (titleMatch && titleMatch[1]) {
-    result.title = titleMatch[1].trim();
+    // Recortar al primer keyword de campo conocido que aparezca dentro del título
+    let t = titleMatch[1].trim();
+    t = t.replace(/\s+(?:versi[oó]n|c[oó]digo|fecha)\b.*$/i, "").trim();
+    result.title = t;
   }
 
   return result;

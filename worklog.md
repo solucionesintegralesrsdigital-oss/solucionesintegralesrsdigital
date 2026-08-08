@@ -1093,3 +1093,50 @@ Stage Summary:
 - La columna "N°" sigue recibiendo el número de fila correctamente.
 - Solo columnas llamadas exactamente "N°", "N", "Num" o "Número" (case-insensitive, con o sin acentos) reciben el número de fila; las demás reciben el valor del formulario.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar Miembros del Comité con sus cargos y descargar el PDF; la columna "Cargo en el comité" debe mostrar el cargo diligenciado.
+
+---
+Task ID: fix-codigo-and-fecha-actualizacion
+Agent: main
+Task: El usuario reporta dos problemas en el header del PDF: (1) falta que se capture la "fecha de actualización" de la plantilla; (2) en el código, al lado del código, está apareciendo la palabra "acta" o "versión" pegada.
+
+Work Log:
+- Script de diagnóstico `scripts/test-metadata-extract.mjs` revela la causa raíz:
+  - El texto del header del DOCX se extraía concatenando todos los `<w:t>` SIN separador, lo que pegaba los párrafos: `Código: GS-FR-04Versión: 03Fecha...`, `Código: GS-FR-06ACTA DE REUNIÓNVersión: 03...`, `Código: GS-FR-13FORMATO DE INDUCCIÓN...`.
+  - Regex de código greedy: `[A-Z]{1,6}(?:[-_]\d{0,3})*(?:[-_]?[A-Z0-9]+)*` capturaba las letras pegadas sin guión → `GS-FR-04Versi`, `GS-FR-06ACTA`, `GS-FR-13FORMATO`.
+  - Regex de fecha exigía `\s+` antes del siguiente keyword, pero al estar los párrafos pegados no había espacio → no capturaba "02 de febrero de 2026".
+  - Regex de fecha además requería "fecha de actualización:" o "fecha:" exactos; no hacía match con "Fecha actualización:" (sin "de") ni "Fecha de Vigencia:".
+
+- Cambios aplicados en `src/lib/docx-fill-pdf.ts`:
+
+  1. **Extracción de texto por párrafos** (`extractDocxMetadataFromHeaders`):
+     - Antes: `xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g).join("")` (todo pegado).
+     - Ahora: split por `</w:p>` (cierre de párrafo Word), extrae los `<w:t>` de cada párrafo y los une con un espacio. Así "Código: GS-FR-04" y "Versión: 03" quedan separados por un espacio.
+
+  2. **Regex de código** (`parseMetadataFromText`):
+     - Antes: `[A-Z]{1,6}(?:[-_]\d{0,3})*(?:[-_]?[A-Z0-9]+)*` (permitía letras sin `-` o `_` delante).
+     - Ahora: `[A-Z]{1,6}(?:[-_][A-Z0-9]{1,4}){0,4}` (cada segmento después del inicial debe empezar con `-` o `_` y tener 1-4 alfanuméricos). Así "GS-FR-04" se captura correctamente y no se pega con "Versi"/"Acta"/"Formato".
+
+  3. **Regex de fecha** (`parseMetadataFromText`):
+     - Antes: `fecha\s*(?:de\s*actualizaci[oó]n)?\s*:\s*` (solo "fecha:" o "fecha de actualización:").
+     - Ahora: `fecha(?:\s+de)?(?:\s+(?:actualizaci[oó]n|vigencia|emisi[oó]n|creaci[oó]n|elaboraci[oó]n))?\s*:\s*` (acepta "Fecha:", "Fecha actualización:", "Fecha de Actualización:", "Fecha de Vigencia:", "Fecha de Emisión:", etc.).
+     - Lookahead: `(?=\s+(?:versi[oó]n|c[oó]digo|formato|acta)\b|$)` — añade "acta" como keyword de stop (porque en "ACTA DE REUNIÓN" el título sigue a la fecha).
+
+  4. **Regex de título** (`parseMetadataFromText`):
+     - Antes: `formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s]{2,60}` (se detenía en "/" → capturaba "FORMATO DE INDUCCIÓN Y").
+     - Ahora: `formato\s+...|acta\s+de\s+...` con character class `[A-ZÁÉÍÓÚÑ\s\/\-]{2,80}` (acepta "/" para "Y/O" y guiones) y post-procesado que recorta al primer keyword de campo conocido ("versión", "código", "fecha").
+     - Ahora también detecta "ACTA DE REUNIÓN" como título (no solo "FORMATO DE ...").
+
+- Verificación con `scripts/test-metadata-extract.mjs` (los 3 DOCX de upload/):
+  - ASISTENCIA GENERAL: code="GS-FR-04", version="03", date="02 de febrero de 2026", title="FORMATO DE ASISTENCIA A FORMACIÓN" ✓
+  - INDUCCION: code="GS-FR-13", version="07", date="02 de Febrero de 2026", title="FORMATO DE INDUCCIÓN Y/O REINDUCCIÓN AL SG-SST" ✓
+  - ACTA REUNIÓN: code="GS-FR-06", version="03", date="02 de febrero de 2026", title="ACTA DE REUNIÓN" ✓
+- TypeScript: sin errores en docx-fill-pdf.ts. Dev server reiniciado, HTTP 200.
+
+Stage Summary:
+- El header del PDF ahora muestra correctamente:
+  - Código: GS-FR-04 (sin "Versi" pegado) / GS-FR-13 (sin "Formato") / GS-FR-06 (sin "Acta")
+  - Versión: 03 / 07 / 03
+  - Fecha de Actualización: 02 de febrero de 2026 / 02 de Febrero de 2026 / 02 de febrero de 2026 (ahora se captura, antes estaba vacía)
+  - Título: FORMATO DE ASISTENCIA A FORMACIÓN / FORMATO DE INDUCCIÓN Y/O REINDUCCIÓN AL SG-SST / ACTA DE REUNIÓN (ahora se captura completo)
+- Acepta variantes de etiqueta de fecha: "Fecha:", "Fecha actualización:", "Fecha de Actualización:", "Fecha de Vigencia:", "Fecha de Emisión:", etc.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R) y descargar el PDF; el header debe mostrar código limpio (sin "acta"/"versión" pegados) y la fecha de actualización.
