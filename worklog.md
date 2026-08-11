@@ -1212,3 +1212,40 @@ Stage Summary:
 - Una fila de tabla tampoco quedará cortada: el corte se moverá al borde de la fila.
 - Si un elemento es más alto que una página completa (caso extremo), el corte se hace forzado (no hay opción).
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
+
+---
+Task ID: fix-deploy-package-size
+Agent: main
+Task: El usuario reporta errores persistentes al desplegar la app: "PreconditionFailed: function is pending state" y "Sorry, there was a problem deploying the code. You can return to the generation page to try again." El código compila correctamente (npm run build OK), el dev server corre bien, pero la plataforma de despliegue falla repetidamente.
+
+Work Log:
+- Diagnóstico inicial: verifiqué que `npm run build` compila sin errores en 22.7s, genera `.next/standalone/server.js` correctamente, y el dev server responde HTTP 200. El código de la app está bien.
+
+- Ejecuté el script de build real (`bash .zscripts/build.sh`) para reproducir el proceso de despliegue end-to-end. El build completa pero genera un paquete tar.gz de **55MB**.
+
+- Análisis del tamaño del paquete con `du -sh`:
+  - `.next/standalone/node_modules/@prisma/client/runtime` = **58MB** — Prisma empaqueta los runtimes wasm-base64 para TODOS los motores de BD (postgresql, mysql, sqlserver, cockroachdb, mongodb) aunque el proyecto solo usa sqlite.
+  - `.next/standalone/node_modules/@img/sharp-libvips-linuxmusl-x64` = **17MB** — Binario musl redundante (ya está el linux-x64 glibc).
+  - `.next/standalone/node_modules/@img/sharp-libvips-linux-x64` = **16MB** — Necesario.
+  - `.next/standalone/node_modules/typescript` = **20MB** — TypeScript no se necesita en runtime (solo en build).
+  - `.next/standalone/node_modules/next` = **18MB** — Necesario.
+
+- Hipótesis: el paquete de 55MB excede el límite de tamaño o timeout de la plataforma de serverless (FC = Function Compute). Al subir 55MB, la función entra en estado "pending" mientras se inicializa y eventualmente falla con `PreconditionFailed` / `FunctionNotStarted`.
+
+- Solución: añadí una etapa de poda en `.zscripts/build.sh` (antes de empaquetar el tar.gz):
+  1. **Prisma runtime pruning**: elimina solo los archivos con nombres que contienen `cockroachdb|mysql|postgresql|sqlserver|mongodb` del directorio `runtime/`. Conserva `library.js`, `client.js`, `binary.js`, `edge.js`, `wasm-compiler-edge.js`, etc. — son la API compartida que Prisma Client importa dinámicamente.
+  2. **Sharp musl pruning**: elimina `@img/sharp-libvips-linuxmusl-x64` y `@img/sharp-linuxmusl-x64` (redundantes en entornos glibc).
+  3. **TypeScript pruning**: elimina `node_modules/typescript` del paquete de producción.
+
+- Verificación post-poda:
+  - Tamaño final del tar.gz: **55MB → 27MB** (reducción 51%).
+  - Prisma runtime: 58MB → 14MB (reducción 76%).
+  - Test de Prisma Client con `node -e`: `PRISMA OK` (conecta, consulta sqlite_master, lista tablas correctamente).
+  - Test de servidor standalone con `bun server.js` en puerto 4567: HTTP 200 en `/`.
+  - Test de endpoint `/api/auth/login` con credenciales reales: devuelve HTTP 401 "Contraseña incorrecta" (lo que prueba que la BD se abre, la tabla `DocflowUser` existe y el query funciona — si la BD estuviera vacía devolvería "Usuario no encontrado").
+
+Stage Summary:
+- El paquete de despliegue se redujo de 55MB a 27MB eliminando runtimes de BD no utilizados de Prisma (postgres/mysql/sqlserver/cockroachdb/mongodb) y binarios sharp redundantes.
+- El runtime de Prisma funciona correctamente con solo los archivos sqlite conservados.
+- El servidor standalone arranca, responde HTTP 200, y los endpoints de API funcionan con la BD real.
+- Próximo paso: el usuario debe reintentar el despliegue (la plataforma debería aceptar el paquete más liviano). Si aún falla, reiniciar la sesión con el botón restart.

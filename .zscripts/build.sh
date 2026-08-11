@@ -155,6 +155,48 @@ else
     exit 1
 fi
 
+# 优化：删除 Prisma Client 中未使用的数据库引擎运行时（仅保留 sqlite）。
+# Prisma 默认会把 postgresql、mysql、sqlserver、cockroachdb、mongodb 的
+# wasm-base64 运行时全部打包进 standalone 产物，导致部署包膨胀约 50MB
+# 并可能触发部署平台的超时/失败。本项目只用 sqlite，可安全删除其他引擎。
+# IMPORTANTE: solo eliminar los archivos .wasm-base64.* y los .js/.mjs
+# específicos de cada motor. Conservar library.js, client.js, binary.js,
+# edge.js, etc. — son la API compartida que Prisma Client importa.
+PRISMA_RUNTIME_DIR="$BUILD_DIR/next-service-dist/node_modules/@prisma/client/runtime"
+if [ -d "$PRISMA_RUNTIME_DIR" ]; then
+    echo "🧹 Limpiando runtimes de Prisma no utilizados (solo se conserva sqlite)..."
+    BEFORE_SIZE=$(du -sk "$PRISMA_RUNTIME_DIR" | cut -f1)
+    for f in "$PRISMA_RUNTIME_DIR"/*; do
+        base=$(basename "$f")
+        case "$base" in
+            *cockroachdb*|*mysql*|*postgresql*|*sqlserver*|*mongodb*)
+                rm -rf "$f" ;;
+            esac
+    done
+    AFTER_SIZE=$(du -sk "$PRISMA_RUNTIME_DIR" | cut -f1)
+    echo "  - Antes: ${BEFORE_SIZE}K  Después: ${AFTER_SIZE}K"
+fi
+
+# 优化：删除 @img/sharp-libvips-* 中冗余的二进制库（保留一个即可）。
+# Next.js standalone 会同时打包 linux-x64 和 linuxmusl-x64 两个版本的
+# libvips (≈ 33MB 总计)。部署环境一般是 glibc，删除 musl 版本。
+SHARP_MUSL_DIR="$BUILD_DIR/next-service-dist/node_modules/@img/sharp-libvips-linuxmusl-x64"
+if [ -d "$SHARP_MUSL_DIR" ]; then
+    echo "🧹 Eliminando binarios redundantes de sharp-libvips-linuxmusl-x64..."
+    rm -rf "$SHARP_MUSL_DIR"
+fi
+SHARP_MUSL_MAIN_DIR="$BUILD_DIR/next-service-dist/node_modules/@img/sharp-linuxmusl-x64"
+if [ -d "$SHARP_MUSL_MAIN_DIR" ]; then
+    rm -rf "$SHARP_MUSL_MAIN_DIR"
+fi
+
+# 优化：删除 TypeScript 编译器（standalone 误打包进生产产物，仅用于构建）。
+TS_DIR="$BUILD_DIR/next-service-dist/node_modules/typescript"
+if [ -d "$TS_DIR" ]; then
+    echo "🧹 Eliminando typescript del paquete de producción..."
+    rm -rf "$TS_DIR"
+fi
+
 # 复制 Caddyfile（如果存在）
 if [ -f "Caddyfile" ]; then
     echo "  - 复制 Caddyfile"
