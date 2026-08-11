@@ -1174,3 +1174,41 @@ Stage Summary:
 - Si el usuario cancela el Picker, la subida se aborta sin error (toast informativo) y el envío queda "saved-locally".
 - Ya no es obligatorio pre-configurar una carpeta en Ajustes — solo se necesitan Client ID y API Key. El banner de estado refleja esto.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario y hacer clic en "Guardar en Drive"; deberá aparecer el cuadro de diálogo de Google Picker para elegir la carpeta.
+
+---
+Task ID: smart-page-breaks
+Agent: main
+Task: El usuario reporta "al generar el pdf que ocupe de 2 páginas en adelante la información ya sea de fotos u otros datos queda dividida entre la página anterior y la página siguiente". El problema: el PDF se genera renderizando todo el HTML a un canvas gigante y luego dividiéndolo en slices verticales de altura fija (contentHeight). Si una foto, fila de tabla o bloque de texto cae justo en un límite de slice, queda cortado entre dos páginas.
+
+Work Log:
+- Causa raíz: el algoritmo de paginación anterior cortaba el canvas a posiciones FIJAS (N * contentHeight en pt = N * pageContentCanvasPx en px), sin considerar qué elemento del DOM caía en esa posición. Un corte a mitad de una foto, una fila de tabla, o un párrafo dejaba el elemento dividido entre dos páginas.
+
+- Solución implementada: **Smart Page Breaks**.
+
+  1. **Nueva función `collectElementBreakPoints(container, canvas)`** (en `src/lib/docx-fill-pdf.ts`):
+     - Define `UNBREAKABLE_SELECTORS = ["tr", "img", "p", "h1".."h6", ".rs-participants-section", ".rs-injected-img", "table", "hr"]` — elementos que NO deben quedar cortados entre páginas.
+     - Para cada elemento del contenedor que matchee uno de esos selectores, obtiene su `getBoundingClientRect()` y registra los bordes top y bottom como breakpoints (posiciones Y en px de canvas).
+     - Convierte posiciones DOM → px de canvas usando `domToCanvasScale = canvas.height / containerRect.height` (normalmente ≈ 2 porque html2canvas usa scale: 2).
+     - Devuelve un array ordenado (ascendente) de breakpoints únicos.
+
+  2. **Algoritmo de paginación reescrito**:
+     - Calcula `scaleFactor = imgWidth / canvas.width` (pt por px de canvas) y `pageContentCanvasPx = contentHeight / scaleFactor` (px de canvas por página).
+     - Recopila breakpoints con `collectElementBreakPoints`.
+     - Bucle principal: empieza en `yStart = 0`, calcula `theoreticalEnd = yStart + pageContentCanvasPx`, busca el mejor breakpoint con esta estrategia:
+       - **Paso 1**: el breakpoint más grande que sea `<= theoreticalEnd` y `>= yStart + minAdvance` (100px). Prefiere cortar ANTES del teórico para no partir ningún elemento.
+       - **Paso 2**: si no hay ninguno, el breakpoint más pequeño que sea `> theoreticalEnd` y `<= theoreticalEnd + tolerance` (200px). Acepta un poco de overflow para no partir elemento.
+       - **Paso 3**: si tampoco hay, usa `theoreticalEnd` (corte forzado — no queda opción).
+     - Dibuja la imagen en `position = headerHeight - yStart * scaleFactor` (top del canvas en pt) y el header encima.
+     - Avanza `yStart = yEnd` y repite hasta terminar el canvas.
+     - Safety counter `MAX_PAGES = 200` para evitar bucle infinito.
+
+  3. **Log detallado**: cada página registra `yStart`, `yEnd`, `theoretical` y `ajuste` para depuración.
+
+- Verificación: `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts. Dev server reiniciado, HTTP 200.
+
+Stage Summary:
+- Al generar un PDF de varias páginas, los cortes ya no se hacen a posiciones fijas. El algoritmo detecta los bordes de filas de tabla, imágenes, párrafos, títulos y contenedores de participantes, y ajusta cada corte al borde más cercano.
+- Una foto ya no quedará dividida entre dos páginas: el corte se moverá al borde superior o inferior de la foto.
+- Una fila de tabla tampoco quedará cortada: el corte se moverá al borde de la fila.
+- Si un elemento es más alto que una página completa (caso extremo), el corte se hace forzado (no hay opción).
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
