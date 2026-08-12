@@ -19,6 +19,10 @@ has_python_sources() {
         -o -name 'mini-services' \
         -o -name 'upload' \
         -o -name 'download' \
+        -o -name 'skills' \
+        -o -name 'tool-results' \
+        -o -name 'tests' \
+        -o -name 'examples' \
         \) -prune \) \
         -o -type f \( -name '*.py' -o -name '*.pyi' \) -print -quit | grep -q .
 }
