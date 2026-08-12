@@ -177,19 +177,6 @@ if [ -d "$PRISMA_RUNTIME_DIR" ]; then
     echo "  - Antes: ${BEFORE_SIZE}K  Después: ${AFTER_SIZE}K"
 fi
 
-# 优化：删除 @img/sharp-libvips-* 中冗余的二进制库（保留一个即可）。
-# Next.js standalone 会同时打包 linux-x64 和 linuxmusl-x64 两个版本的
-# libvips (≈ 33MB 总计)。部署环境一般是 glibc，删除 musl 版本。
-SHARP_MUSL_DIR="$BUILD_DIR/next-service-dist/node_modules/@img/sharp-libvips-linuxmusl-x64"
-if [ -d "$SHARP_MUSL_DIR" ]; then
-    echo "🧹 Eliminando binarios redundantes de sharp-libvips-linuxmusl-x64..."
-    rm -rf "$SHARP_MUSL_DIR"
-fi
-SHARP_MUSL_MAIN_DIR="$BUILD_DIR/next-service-dist/node_modules/@img/sharp-linuxmusl-x64"
-if [ -d "$SHARP_MUSL_MAIN_DIR" ]; then
-    rm -rf "$SHARP_MUSL_MAIN_DIR"
-fi
-
 # 优化：删除 TypeScript 编译器（standalone 误打包进生产产物，仅用于构建）。
 TS_DIR="$BUILD_DIR/next-service-dist/node_modules/typescript"
 if [ -d "$TS_DIR" ]; then
