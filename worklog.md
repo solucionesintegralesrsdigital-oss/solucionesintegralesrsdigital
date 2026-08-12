@@ -1284,3 +1284,40 @@ Stage Summary:
 - Se revirtió el pruning de sharp-libvips-linuxmusl-x64 (arriesgado, podría romper sharp en sistemas musl).
 - El build ahora completa correctamente sin activar el paso de Python runtime innecesario.
 - Próximo paso: el usuario debe reintentar el despliegue. Si aún falla, reiniciar la sesión con el botón restart.
+
+---
+Task ID: revert-smart-page-breaks
+Agent: main
+Task: El usuario pide reversar los cambios en la aplicación hasta antes de la instrucción "al generar el pdf que ocupe de 2 páginas en adelante la información ya sea de fotos u otros datos queda dividida entre la página anterior y la página siguiente". Es decir, deshacer el algoritmo de smart page breaks.
+
+Work Log:
+- Análisis del historial de git: identifiqué que el commit c8d4633 (2925184e-08ef-4f65-8320-aceffb9da770, Aug 11 20:52) fue el que introdujo el algoritmo de "smart page breaks" con la función `collectElementBreakPoints()` y la lógica de paginación variable.
+
+- El commit anterior (3f69170, Aug 11 20:30) tenía la versión previa de `docx-fill-pdf.ts` con el algoritmo de paginación a altura fija (cortes a N * contentHeight).
+
+- Procedimiento:
+  1. Extraje la versión de `src/lib/docx-fill-pdf.ts` del commit 3f69170 con `git show 3f69170:src/lib/docx-fill-pdf.ts > /tmp/docx-fill-pdf-before-smartbreaks.ts`.
+  2. Reemplacé el archivo actual con esa versión: 2466 líneas → 2316 líneas (-150 líneas netas, -177/+27 en el diff).
+  3. Verifiqué que el código de smart page breaks ya no está presente: no se encuentran `collectElementBreakPoints`, `SMART PAGE BREAKS`, `pageContentCanvasPx`, `theoreticalEnd`, ni `yStart` en el archivo.
+  4. Verifiqué que la paginación a altura fija está restaurada: el comentario `// Paginación con HEADER en cada página` vuelve a estar presente sin la coletilla "+ SMART PAGE BREAKS".
+  5. `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts ni forms-view.tsx.
+  6. `npx next build` → compila correctamente.
+  7. Reinicié el dev server (limpié .next/dev y .next/cache para evitar caché turbopack) → HTTP 200.
+
+- Verificación de que los demás arreglos previos siguen presentes:
+  - Cargo en el comité (regex anclado `/^(n°?|num|n[uú]mero)$/i`): ✅ conservado.
+  - Header del PDF (split por `</w:p>` para separar párrafos, regex de código `[A-Z]{1,6}(?:[-_][A-Z0-9]{1,4}){0,4}`, regex de fecha flexible): ✅ conservado.
+  - Google Picker para elegir carpeta de Drive en `forms-view.tsx`: ✅ conservado (no se tocó).
+
+- Commits en orden cronológico descendente:
+  - 0fa1c28 revert: rollback smart page breaks (este commit)
+  - ced59ca (anterior, sin cambios en la app)
+  - 7fae49c fix: exclude skills/... from Python runtime detection
+  - f72a337 fix: remove unused Python script and optimize build.sh pruning
+  - f053134 (commit base antes de smart page breaks)
+
+Stage Summary:
+- El algoritmo de smart page breaks fue completamente revertido. El PDF vuelve a usar paginación a altura fija (cortes a posiciones N * contentHeight).
+- Los demás arreglos (cargo en el comité, header del PDF, Google Picker) siguen intactos.
+- El dev server está corriendo (HTTP 200), el build compila correctamente.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R) y validar el comportamiento del PDF. Reintentar el despliegue si era esto lo que lo estaba rompiendo.
