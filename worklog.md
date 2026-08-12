@@ -1321,3 +1321,47 @@ Stage Summary:
 - Los demás arreglos (cargo en el comité, header del PDF, Google Picker) siguen intactos.
 - El dev server está corriendo (HTTP 200), el build compila correctamente.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R) y validar el comportamiento del PDF. Reintentar el despliegue si era esto lo que lo estaba rompiendo.
+
+---
+Task ID: smart-page-breaks-v2
+Agent: main
+Task: El usuario vuelve a reportar "al generar el pdf que ocupe de 2 páginas en adelante la información ya sea de fotos u otros datos queda dividida entre la página anterior y la página siguiente". Reimplementar el algoritmo de smart page breaks (que se había revertido en el commit 0fa1c28).
+
+Work Log:
+- Análisis del código actual: el algoritmo de paginación a altura fija corta el canvas a posiciones N * contentHeight en pt = N * pageContentCanvasPx en px. Si una foto, fila de tabla o bloque de texto cae justo en un límite de slice, queda cortado entre dos páginas.
+
+- Solución reimplementada en `src/lib/docx-fill-pdf.ts` (sección "Paginación con HEADER en cada página + SMART PAGE BREAKS"):
+
+  1. **Cálculo de scaleFactor**: `scaleFactor = imgWidth / canvas.width` (pt por px de canvas), `pageContentCanvasPx = contentHeight / scaleFactor` (px de canvas por página).
+
+  2. **Recopilación de breakpoints**:
+     - Define `UNBREAKABLE_SELECTORS = ["tr", "img", "p", "h1".."h6", ".rs-participants-section", ".rs-injected-img", "table", "hr"]` — elementos que NO deben quedar cortados entre páginas.
+     - `containerRect = container.getBoundingClientRect()`
+     - `domToCanvasScale = canvas.height / containerRect.height` (normalmente ≈ 2 porque html2canvas usa scale: 2)
+     - Para cada elemento que matchee un selector, obtiene su `getBoundingClientRect()` y registra los bordes top y bottom como breakpoints (posiciones Y en px de canvas) en un Set.
+     - Devuelve un array ordenado (ascendente) de breakpoints únicos, incluyendo 0 y canvas.height.
+
+  3. **Bucle principal de paginación**:
+     - `MIN_ADVANCE = 100` px (avance mínimo por página para evitar bucle infinito).
+     - `TOLERANCE = 200` px (overflow aceptable para no partir elemento).
+     - `MAX_PAGES = 200` (safety counter).
+     - Para cada página, calcula `theoreticalEnd = yStart + pageContentCanvasPx` y busca el mejor corte con esta estrategia:
+       - **Estrategia 1**: el breakpoint más grande que sea `<= theoreticalEnd` y `> yStart + MIN_ADVANCE`. Prefiere cortar ANTES del teórico para no partir ningún elemento.
+       - **Estrategia 2**: si no hay ninguno, el breakpoint más pequeño que sea `> theoreticalEnd` y `<= theoreticalEnd + TOLERANCE`. Acepta un poco de overflow para no partir elemento.
+       - **Estrategia 3**: si tampoco hay, usa `theoreticalEnd` (corte forzado — no queda opción).
+     - Dibuja la imagen en `position = headerHeight - yStart * scaleFactor` (top del canvas en pt) y el header encima.
+     - Avanza `yStart = yEnd` y repite hasta terminar el canvas.
+
+  4. **Log detallado**: cada página registra `yStart`, `yEnd`, `theoretical` para depuración.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts.
+  - `npx next build` → compila correctamente (Compiled successfully in 22.7s).
+  - Dev server reiniciado (limpié .next completo para evitar cache corrupto de Turbopack) → HTTP 200.
+
+Stage Summary:
+- Al generar un PDF de varias páginas, los cortes ya no se hacen a posiciones fijas. El algoritmo detecta los bordes de filas de tabla, imágenes, párrafos, títulos y contenedores de participantes, y ajusta cada corte al borde más cercano.
+- Una foto ya no quedará dividida entre dos páginas: el corte se moverá al borde superior o inferior de la foto.
+- Una fila de tabla tampoco quedará cortada: el corte se moverá al borde de la fila.
+- Si un elemento es más alto que una página completa (caso extremo), el corte se hace forzado (no hay opción).
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
