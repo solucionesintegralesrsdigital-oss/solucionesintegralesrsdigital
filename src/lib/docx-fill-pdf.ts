@@ -324,16 +324,21 @@ export async function generateFilledPdfFromDocx(
       // El HEADER se dibuja en y = 0..headerHeight (parte SUPERIOR).
       // El área de contenido visible es y = headerHeight..pageHeight.
       //
-      // addImage(imageData, format, x, y, w, h) coloca la esquina
-      // SUPERIOR izquierda de la imagen en (x, y). La imagen se
-      // extiende hacia ABAJO por h.
+      // SMART PAGE BREAKS (con slicing de canvas):
+      // Cada página muestra EXACTAMENTE el contenido entre [yStart, yEnd]
+      // del canvas, recortando un slice con un canvas temporal. Así:
+      //   - Si cortamos ANTES del teórico (yEnd < theoreticalEnd), el
+      //     espacio sobrante queda como blanco al final de la página
+      //     y NINGÚN elemento se divide entre dos páginas.
+      //   - Si un elemento es más alto que una página completa, no hay
+      //     breakpoint disponible y se corta forzadamente en el teórico
+      //     (única opción, caso extremo).
       //
-      // SMART PAGE BREAKS:
-      // En vez de cortar el canvas a posiciones fijas (N * contentHeight),
-      // detectamos los bordes de los elementos "insecables" (filas de
-      // tabla, imágenes, párrafos, títulos, contenedores de participantes)
-      // y ajustamos cada corte al borde más cercano. Así evitamos que
-      // una foto o una fila de tabla quede dividida entre dos páginas.
+      // IMPORTANTE: el approach previo de "dibujar el canvas completo
+      // a diferentes offsets" NO funciona para smart page breaks, porque
+      // el contenido visible por página siempre es [yStart, yStart +
+      // pageContentCanvasPx] sin importar el yEnd. Eso causa duplicación
+      // o pérdida de contenido. El slicing es la única forma correcta.
 
       const scaleFactor = imgWidth / canvas.width; // pt por px de canvas
       const pageContentCanvasPx = contentHeight / scaleFactor; // px de canvas por página
@@ -389,11 +394,31 @@ export async function generateFilledPdfFromDocx(
       );
 
       // ------------------------------------------------------------
-      // Bucle principal de paginación con cortes inteligentes
+      // Bucle principal de paginación con cortes inteligentes + slicing
       // ------------------------------------------------------------
+      // Estrategia: para cada página, buscamos el breakpoint más grande
+      // en (yStart + MIN_ADVANCE, theoreticalEnd]. Si lo encontramos,
+      // cortamos ahí — el contenido entre el corte y el final teórico
+      // queda como espacio en blanco al final de la página, pero
+      // NINGÚN elemento queda dividido entre dos páginas.
+      //
+      // Si no encontramos ningún breakpoint antes del corte teórico
+      // (caso raro: un elemento más alto que la página), cortamos
+      // forzadamente en el teórico.
+      //
+      // Con slicing, NUNCA usamos yEnd > theoreticalEnd porque el
+      // contenido más allá del área visible de la página se perdería.
+
       const MIN_ADVANCE = 100; // px mínimo por página (evita bucle infinito)
-      const TOLERANCE = 200; // px de overflow aceptable para no partir elemento
       const MAX_PAGES = 200; // safety counter
+
+      // Pre-crear un canvas reutilizable para los slices (mejor performance)
+      const sliceCanvas = document.createElement("canvas");
+      sliceCanvas.width = canvas.width;
+      const sliceCtx = sliceCanvas.getContext("2d");
+      if (!sliceCtx) {
+        throw new Error("No se pudo obtener contexto 2D para slice de página");
+      }
 
       let yStart = 0;
       let pageNum = 0;
@@ -404,46 +429,47 @@ export async function generateFilledPdfFromDocx(
         const theoreticalEnd = yStart + pageContentCanvasPx;
         let yEnd: number;
 
-        // Estrategia 1: buscar el breakpoint más grande <= theoreticalEnd
-        // que avance al menos MIN_ADVANCE px (cortar ANTES del teórico).
+        // Buscar el breakpoint más grande en (yStart + MIN_ADVANCE, theoreticalEnd]
+        // para cortar ANTES del límite teórico y no partir ningún elemento.
         let best = -1;
         for (const bp of breakPoints) {
           if (bp <= yStart + MIN_ADVANCE) continue;
           if (bp > theoreticalEnd) break;
           if (bp > best) best = bp;
         }
+
         if (best > 0) {
           yEnd = best;
         } else {
-          // Estrategia 2: aceptar un poco de overflow si hay breakpoint cercano
-          // hacia adelante (cortar DESPUÉS del teórico para no partir elemento).
-          let bestFwd = -1;
-          for (const bp of breakPoints) {
-            if (bp <= theoreticalEnd) continue;
-            if (bp > theoreticalEnd + TOLERANCE) break;
-            if (bestFwd < 0 || bp < bestFwd) bestFwd = bp;
-          }
-          if (bestFwd > 0) {
-            yEnd = bestFwd;
-          } else {
-            // Estrategia 3: corte forzado en el teórico (no hay opción).
-            yEnd = theoreticalEnd;
-          }
+          // No hay breakpoint antes del teórico (elemento más alto que la
+          // página, o gap muy grande entre elementos). Corte forzado.
+          yEnd = theoreticalEnd;
         }
 
         if (yEnd > canvas.height) yEnd = canvas.height;
 
-        // Dibujar el slice [yStart, yEnd] del canvas en esta página.
-        // Posición Y en pt: headerHeight - (yStart * scaleFactor).
-        // La imagen completa se dibuja; el header cubre la parte superior
-        // que no corresponde a esta página.
-        const position = headerHeight - yStart * scaleFactor;
-        pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+        // Recortar el slice [yStart, yEnd] del canvas original.
+        const sliceHeightPx = Math.max(1, Math.round(yEnd - yStart));
+        sliceCanvas.height = sliceHeightPx;
+        // Fondo blanco (por si hay transparencia)
+        sliceCtx.fillStyle = "#ffffff";
+        sliceCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+        // Dibujar la porción correspondiente del canvas original
+        sliceCtx.drawImage(
+          canvas,
+          0, yStart, canvas.width, sliceHeightPx,
+          0, 0, sliceCanvas.width, sliceCanvas.height
+        );
+
+        const sliceData = sliceCanvas.toDataURL("image/jpeg", 0.92);
+        const sliceHeightPt = sliceHeightPx * scaleFactor;
+        // Colocar el slice en el área de contenido (debajo del header).
+        pdf.addImage(sliceData, "JPEG", 0, headerHeight, imgWidth, sliceHeightPt);
         drawHeaderOnCurrentPage(pageNum);
 
         console.log(
           LOG_PREFIX,
-          `  página ${pageNum}: yStart=${yStart.toFixed(0)} yEnd=${yEnd.toFixed(0)} (teórico=${theoreticalEnd.toFixed(0)})`
+          `  página ${pageNum}: yStart=${yStart.toFixed(0)} yEnd=${yEnd.toFixed(0)} (teórico=${theoreticalEnd.toFixed(0)}, slice=${sliceHeightPx}px)`
         );
 
         yStart = yEnd;

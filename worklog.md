@@ -1365,3 +1365,50 @@ Stage Summary:
 - Una fila de tabla tampoco quedará cortada: el corte se moverá al borde de la fila.
 - Si un elemento es más alto que una página completa (caso extremo), el corte se hace forzado (no hay opción).
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
+
+---
+Task ID: smart-page-breaks-v3
+Agent: main
+Task: El usuario sigue reportando "al generar el pdf que ocupe de 2 páginas en adelante la información ya sea de fotos u otros datos queda dividida entre la página anterior y la página siguiente". La implementación v2 de smart page breaks no funcionaba por un bug fundamental.
+
+Work Log:
+- Análisis del bug en la implementación v2 (commit c8d4633, reinstaurada después):
+  La v2 usaba el approach "dibujar el canvas COMPLETO a diferentes offsets en cada página". Con este approach, el contenido visible por página siempre es [yStart, yStart + pageContentCanvasPx] SIN IMPORTAR el yEnd. El yEnd solo determina dónde empieza la siguiente página.
+  Por lo tanto:
+    - Si yEnd < theoreticalEnd → el contenido entre yEnd y theoreticalEnd aparece en AMBAS páginas (duplicado).
+    - Si yEnd > theoreticalEnd → el contenido entre theoreticalEnd y yEnd aparece en NINGUNA página (perdido).
+  Es decir, el algoritmo "smart" NUNCA podía funcionar con ese approach. Era matemáticamente imposible.
+
+- Solución implementada (v3): SLICING de canvas.
+  En vez de dibujar el canvas completo a diferentes offsets, recortamos un slice [yStart, yEnd] del canvas original usando un canvas temporal, y dibujamos SOLO ese slice en la página. Así cada página muestra EXACTAMENTE el contenido que le corresponde, sin duplicados ni pérdidas.
+
+  Cambios en `src/lib/docx-fill-pdf.ts` (sección "Paginación con HEADER en cada página + SMART PAGE BREAKS"):
+
+  1. **Pre-crear canvas reutilizable para slices**: Un solo canvas temporal que se redimensiona por página (mejor performance que crear uno nuevo por página).
+
+  2. **Bucle de paginación rediseñado**:
+     - `MIN_ADVANCE = 100` px (avance mínimo por página, evita bucle infinito).
+     - `MAX_PAGES = 200` (safety counter).
+     - Para cada página:
+       a. Calcular `theoreticalEnd = yStart + pageContentCanvasPx`.
+       b. Buscar el breakpoint más grande en `(yStart + MIN_ADVANCE, theoreticalEnd]` — cortar ANTES del teórico para no partir ningún elemento.
+       c. Si no hay breakpoint antes del teórico (elemento más alto que la página, caso extremo), corte forzado en `theoreticalEnd`.
+       d. NUNCA usar `yEnd > theoreticalEnd` (con slicing, eso perdería contenido más allá del área visible de la página).
+     - Recortar el slice [yStart, yEnd] del canvas original con `sliceCtx.drawImage(canvas, 0, yStart, canvas.width, sliceHeightPx, 0, 0, sliceCanvas.width, sliceCanvas.height)`.
+     - Llenar fondo blanco antes de dibujar (por si hay transparencia).
+     - Convertir slice a dataURL JPEG 0.92 y agregar al PDF en posición (0, headerHeight) con tamaño (imgWidth, sliceHeightPt).
+     - Dibujar el header encima.
+     - Avanzar `yStart = yEnd`.
+
+  3. **Estrategia 2 eliminada**: La v2 tenía una "Estrategia 2" que aceptaba overflow (yEnd > theoreticalEnd) hasta TOLERANCE=200px. Esto causaba pérdida de contenido con el approach de "draw whole image at offset". En v3 se eliminó completamente porque con slicing, cualquier yEnd > theoreticalEnd pierde contenido.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores en docx-fill-pdf.ts.
+  - `npx next build` → Compiled successfully in 20.8s.
+  - Dev server reiniciado (limpié .next completo) → HTTP 200 en /.
+
+Stage Summary:
+- El bug fundamental de la v2 está corregido: ahora se hace SLICING real del canvas por página, no "draw whole image at offset".
+- Cuando una foto, fila de tabla, párrafo o título cae cerca del límite de página, el corte se mueve al borde del elemento (con whitespace al final de la página) en vez de cortarlo.
+- Ya no hay duplicación ni pérdida de contenido entre páginas.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
