@@ -313,7 +313,7 @@ export async function generateFilledPdfFromDocx(
       };
 
       // ============================================================
-      // Paginación con HEADER en cada página
+      // Paginación con HEADER en cada página + SMART PAGE BREAKS
       // ============================================================
       // SISTEMA DE COORDENADAS de jsPDF:
       //   (0, 0) = esquina SUPERIOR izquierda.
@@ -328,37 +328,125 @@ export async function generateFilledPdfFromDocx(
       // SUPERIOR izquierda de la imagen en (x, y). La imagen se
       // extiende hacia ABAJO por h.
       //
-      // Para que la página N muestre el slice N del canvas:
-      //   y = headerHeight - (N-1) * contentHeight
-      //
-      // Esto hace que:
-      //   - Página 1: top del canvas (pixel row 0) en y = headerHeight
-      //     (justo debajo del header). Visible: y = headerHeight..pageHeight
-      //     = primer slice del canvas (pixel rows 0..contentHeight). ✓
-      //   - Página N: top del slice N en y = headerHeight. La parte que
-      //     cae bajo el header (y = 0..headerHeight) la cubre el header. ✓
-      //
-      // IMPORTANTE: la imagen se dibuja PRIMERO, y el header DESPUÉS,
-      // para que el header pise cualquier parte de la imagen que se
-      // asome en el área del header.
+      // SMART PAGE BREAKS:
+      // En vez de cortar el canvas a posiciones fijas (N * contentHeight),
+      // detectamos los bordes de los elementos "insecables" (filas de
+      // tabla, imágenes, párrafos, títulos, contenedores de participantes)
+      // y ajustamos cada corte al borde más cercano. Así evitamos que
+      // una foto o una fila de tabla quede dividida entre dos páginas.
 
-      // Página 1: imagen primero, luego header
-      const position1 = headerHeight - 0 * contentHeight; // = headerHeight
-      pdf.addImage(imgData, "JPEG", 0, position1, imgWidth, imgHeight);
-      drawHeaderOnCurrentPage(1);
-      let heightLeft = imgHeight - contentHeight;
-      console.log(LOG_PREFIX, "  página 1 agregada (con header)");
+      const scaleFactor = imgWidth / canvas.width; // pt por px de canvas
+      const pageContentCanvasPx = contentHeight / scaleFactor; // px de canvas por página
+      console.log(
+        LOG_PREFIX,
+        "  scaleFactor (pt/px):",
+        scaleFactor,
+        "pageContentCanvasPx:",
+        pageContentCanvasPx
+      );
 
-      let pageNum = 1;
-      while (heightLeft > 0) {
+      // ------------------------------------------------------------
+      // Recopilar breakpoints (bordes Y en px de canvas) de elementos
+      // que NO deberían quedar cortados entre páginas.
+      // ------------------------------------------------------------
+      const UNBREAKABLE_SELECTORS = [
+        "tr",
+        "img",
+        "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        ".rs-participants-section",
+        ".rs-injected-img",
+        "table",
+        "hr",
+      ];
+      const containerRect = container.getBoundingClientRect();
+      const domToCanvasScale = canvas.height / containerRect.height;
+      const breakPointsSet = new Set<number>();
+      breakPointsSet.add(0);
+      breakPointsSet.add(canvas.height);
+      for (const sel of UNBREAKABLE_SELECTORS) {
+        const els = container.querySelectorAll(sel);
+        els.forEach((el) => {
+          const r = (el as HTMLElement).getBoundingClientRect();
+          if (r.height === 0) return;
+          const top = (r.top - containerRect.top) * domToCanvasScale;
+          const bottom = (r.bottom - containerRect.top) * domToCanvasScale;
+          if (top >= 0 && top <= canvas.height) breakPointsSet.add(top);
+          if (bottom >= 0 && bottom <= canvas.height) breakPointsSet.add(bottom);
+        });
+      }
+      const breakPoints = Array.from(breakPointsSet).sort((a, b) => a - b);
+      console.log(
+        LOG_PREFIX,
+        "  breakpoints recolectados:",
+        breakPoints.length,
+        "elementos insecables"
+      );
+
+      // ------------------------------------------------------------
+      // Bucle principal de paginación con cortes inteligentes
+      // ------------------------------------------------------------
+      const MIN_ADVANCE = 100; // px mínimo por página (evita bucle infinito)
+      const TOLERANCE = 200; // px de overflow aceptable para no partir elemento
+      const MAX_PAGES = 200; // safety counter
+
+      let yStart = 0;
+      let pageNum = 0;
+      while (yStart < canvas.height && pageNum < MAX_PAGES) {
         pageNum++;
-        pdf.addPage();
-        // Posición de la imagen en página N:
-        // y = headerHeight - (N-1) * contentHeight
-        const position = headerHeight - (pageNum - 1) * contentHeight;
+        if (pageNum > 1) pdf.addPage();
+
+        const theoreticalEnd = yStart + pageContentCanvasPx;
+        let yEnd: number;
+
+        // Estrategia 1: buscar el breakpoint más grande <= theoreticalEnd
+        // que avance al menos MIN_ADVANCE px (cortar ANTES del teórico).
+        let best = -1;
+        for (const bp of breakPoints) {
+          if (bp <= yStart + MIN_ADVANCE) continue;
+          if (bp > theoreticalEnd) break;
+          if (bp > best) best = bp;
+        }
+        if (best > 0) {
+          yEnd = best;
+        } else {
+          // Estrategia 2: aceptar un poco de overflow si hay breakpoint cercano
+          // hacia adelante (cortar DESPUÉS del teórico para no partir elemento).
+          let bestFwd = -1;
+          for (const bp of breakPoints) {
+            if (bp <= theoreticalEnd) continue;
+            if (bp > theoreticalEnd + TOLERANCE) break;
+            if (bestFwd < 0 || bp < bestFwd) bestFwd = bp;
+          }
+          if (bestFwd > 0) {
+            yEnd = bestFwd;
+          } else {
+            // Estrategia 3: corte forzado en el teórico (no hay opción).
+            yEnd = theoreticalEnd;
+          }
+        }
+
+        if (yEnd > canvas.height) yEnd = canvas.height;
+
+        // Dibujar el slice [yStart, yEnd] del canvas en esta página.
+        // Posición Y en pt: headerHeight - (yStart * scaleFactor).
+        // La imagen completa se dibuja; el header cubre la parte superior
+        // que no corresponde a esta página.
+        const position = headerHeight - yStart * scaleFactor;
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
         drawHeaderOnCurrentPage(pageNum);
-        heightLeft -= contentHeight;
+
+        console.log(
+          LOG_PREFIX,
+          `  página ${pageNum}: yStart=${yStart.toFixed(0)} yEnd=${yEnd.toFixed(0)} (teórico=${theoreticalEnd.toFixed(0)})`
+        );
+
+        yStart = yEnd;
       }
       console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
 
