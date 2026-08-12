@@ -1249,3 +1249,38 @@ Stage Summary:
 - El runtime de Prisma funciona correctamente con solo los archivos sqlite conservados.
 - El servidor standalone arranca, responde HTTP 200, y los endpoints de API funcionan con la BD real.
 - Próximo paso: el usuario debe reintentar el despliegue (la plataforma debería aceptar el paquete más liviano). Si aún falla, reiniciar la sesión con el botón restart.
+
+---
+Task ID: fix-deploy-python-runtime
+Agent: main
+Task: El usuario sigue viendo "Sorry, there was a problem deploying the code" en la URL de preview (https://t1e8g6f25b40-d.space-z.ai/). Esta es una página de error genérica de la plataforma Z.ai. Necesito encontrar la causa raíz del fallo de despliegue.
+
+Work Log:
+- Análisis profundo del script `.zscripts/python-runtime-build.sh`: la función `has_python_sources()` busca archivos `.py`/`.pyi` en el directorio del proyecto, excluyendo `.git`, `.next`, `.venv`, `node_modules`, `__pycache__`, `mini-services`, `upload`, `download`. PERO no excluía `skills/`, `tool-results/`, `tests/`, `examples/`.
+
+- El directorio `/home/z/my-project/skills/` contiene 71 subdirectorios con scripts Python (skill-creator, pdf, resume-builder, etc.). Estos archivos NO son parte de la aplicación del usuario — son parte del workspace de Z.ai.
+
+- Cuando el build.sh ejecuta `python-runtime-build.sh`, detecta estos archivos Python en `skills/` y:
+  1. Activa el paso de Python runtime build (innecesario para esta app Next.js)
+  2. Si la plataforma de despliegue NO tiene `uv` instalado → el build FALLA con error "检测到 Python 项目，但构建环境中没有 uv" y exit 1
+  3. Incluso si `uv` está presente, copia archivos Python innecesarios al paquete de despliegue
+
+- Adicionalmente, `scripts/extract_colors.py` era un script Python de un solo uso (extrae colores de un logo) que estaba siendo detectado. Lo eliminé del repo.
+
+- Solución aplicada en `.zscripts/python-runtime-build.sh`:
+  Añadí `skills`, `tool-results`, `tests`, `examples` a la lista de directorios excluidos en `has_python_sources()`. Ahora solo los archivos Python reales de la aplicación disparan el paso de Python runtime.
+
+- Verificación:
+  - Antes: `🐍 检测到 Python runtime... ✅ Python runtime 已固化到部署产物`
+  - Después: `ℹ️ 未检测到 Python 源码或依赖清单，跳过 Python runtime 构建`
+  - Tamaño del paquete: 35MB → 34MB (ligera reducción adicional)
+  - Servidor standalone arranca correctamente: HTTP 200 en `/`, `/api/auth/me`, y `/api/auth/login`
+
+- También revertí el pruning de sharp-libvips-linuxmusl-x64 que había añadido antes — era arriesgado porque si la plataforma usa musl libc (Alpine Linux), sharp fallaría. Mantuve el pruning de Prisma (seguro, solo usamos sqlite) y el pruning de typescript (seguro, no se necesita en runtime).
+
+Stage Summary:
+- Se excluyeron `skills/`, `tool-results/`, `tests/`, `examples/` de la detección de Python sources en el build.
+- Se eliminó `scripts/extract_colors.py` (script Python de un solo uso no parte de la app).
+- Se revirtió el pruning de sharp-libvips-linuxmusl-x64 (arriesgado, podría romper sharp en sistemas musl).
+- El build ahora completa correctamente sin activar el paso de Python runtime innecesario.
+- Próximo paso: el usuario debe reintentar el despliegue. Si aún falla, reiniciar la sesión con el botón restart.
