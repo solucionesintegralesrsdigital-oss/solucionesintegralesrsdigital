@@ -38,6 +38,11 @@ export function isQuizTemplate(name: string): boolean {
 const QUESTION_RE = /^\s*(\d{1,3})\s*[.):,\-]\s+(.+)$/i;
 // Opción: "a. ...", "a) ...", "a- ...", "a, ...", "a)" (letra sola a-z)
 const OPTION_RE = /^\s*([a-zA-Z])\s*[.):,\-]\s+(.+)$/i;
+// Opción inline: detectar "a) ..." o "a. ..." dentro de una línea de texto
+// (para PDFs que extraen todo en una sola línea). Captura la letra y el texto
+// hasta la siguiente opción o el final de la línea.
+// Usamos (.+?) en lugar de [^a-j] para permitir mayúsculas iniciales.
+const INLINE_OPTION_RE = /(?:^|\s)([a-j])\s*[.):\-]\s+(.+?)(?=\s+[a-j]\s*[.):\-]|$)/gi;
 
 /**
  * Extrae preguntas y opciones de un texto plano.
@@ -48,6 +53,8 @@ const OPTION_RE = /^\s*([a-zA-Z])\s*[.):,\-]\s+(.+)$/i;
  *   - Las líneas subsiguientes sin marcador se concatenan al texto de la
  *     pregunta u opción anterior (p. ej. preguntas largas que ocupan 2 líneas).
  *   - Si una pregunta no tiene opciones, se omite.
+ *   - Si una línea de pregunta contiene opciones inline (ej: "1. ¿...? a) ... b) ..."),
+ *     se separan automáticamente.
  *   - La respuesta correcta por defecto es la primera opción (índice 0);
  *     el administrador puede cambiarla en el editor.
  */
@@ -62,7 +69,7 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
     if (currentQ && currentQ.options.length > 0) {
       questions.push({
         prompt: currentQ.prompt.trim(),
-        options: currentQ.options.map((o) => o.trim()),
+        options: currentQ.options.map((o) => o.trim()).filter(Boolean),
         correctIndex: 0, // por defecto la primera opción
       });
     }
@@ -82,12 +89,33 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
     if (qm) {
       // nueva pregunta
       flushCurrent();
-      currentQ = { prompt: qm[2].trim(), options: [] };
-      lastTarget = {
-        append: (s: string) => {
-          if (currentQ) currentQ.prompt += " " + s;
-        },
-      };
+      let promptText = qm[2].trim();
+      const inlineOptions: string[] = [];
+
+      // Detectar opciones inline en la misma línea de la pregunta
+      // (ej: "1. ¿Pregunta? a) Opción A b) Opción B")
+      const inlineMatches = [...promptText.matchAll(INLINE_OPTION_RE)];
+      if (inlineMatches.length >= 2) {
+        // La pregunta es el texto antes de la primera opción inline.
+        // Usamos el índice del primer match (que incluye el espacio inicial)
+        // para cortar el prompt.
+        const firstMatchIdx = inlineMatches[0].index ?? -1;
+        if (firstMatchIdx >= 0) {
+          promptText = promptText.substring(0, firstMatchIdx).trim();
+        }
+        for (const m of inlineMatches) {
+          inlineOptions.push(m[2].trim());
+        }
+      }
+
+      currentQ = { prompt: promptText, options: inlineOptions };
+      lastTarget = inlineOptions.length === 0
+        ? {
+            append: (s: string) => {
+              if (currentQ) currentQ.prompt += " " + s;
+            },
+          }
+        : null;
       continue;
     }
 

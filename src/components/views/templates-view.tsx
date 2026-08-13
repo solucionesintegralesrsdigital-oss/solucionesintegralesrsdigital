@@ -405,34 +405,40 @@ function TemplateDialog({
             `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s). ` +
             `Marca la respuesta correcta en cada una.`
           );
+          // NO añadimos los campos detectados por el parser general,
+          // porque serían las mismas preguntas/opciones duplicadas como
+          // campos de texto individuales. Solo añadimos los campos del
+          // parser que NO sean preguntas numeradas ni opciones con letra.
+          // En la práctica, si el quiz se detectó bien, ignoramos todo
+          // lo del parser para evitar ruido.
         } else {
           toast.info(
             "Plantilla marcada como cuestionario, pero no se detectaron preguntas numeradas. " +
             "Puedes agregarlas manualmente abajo."
           );
-        }
-        // También conservamos los campos detectados por el parser (si los hay)
-        if (result.fields.length > 0) {
-          setFields((prev) => {
-            const existing = new Set(
-              prev.map((f) =>
-                f.label
+          // Si no se detectó el quiz, sí añadimos los campos del parser
+          if (result.fields.length > 0) {
+            setFields((prev) => {
+              const existing = new Set(
+                prev.map((f) =>
+                  f.label
+                    .toLowerCase()
+                    .normalize("NFD")
+                    .replace(/[\u0300-\u036f]/g, "")
+                    .trim()
+                )
+              );
+              const nuevos = result.fields.filter((f) => {
+                const k = f.label
                   .toLowerCase()
                   .normalize("NFD")
                   .replace(/[\u0300-\u036f]/g, "")
-                  .trim()
-              )
-            );
-            const nuevos = result.fields.filter((f) => {
-              const k = f.label
-                .toLowerCase()
-                .normalize("NFD")
-                .replace(/[\u0300-\u036f]/g, "")
-                .trim();
-              return !existing.has(k);
+                  .trim();
+                return !existing.has(k);
+              });
+              return [...prev, ...nuevos];
             });
-            return [...prev, ...nuevos];
-          });
+          }
         }
       } else if (result.fields.length > 0) {
         // Plantilla normal: usar el comportamiento estándar

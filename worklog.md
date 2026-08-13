@@ -1614,3 +1614,38 @@ Stage Summary:
 - PDF: el cuestionario se renderiza como texto con cada pregunta, la respuesta seleccionada, y marca [✓/✗] (o [CORRECTA/INCORRECTA] en DOCX). La calificación se muestra en su campo.
 - Sin migración de DB: todo el estado del quiz vive en el JSON de `fields` (columna `fields` ya existente). El flag "es quiz" se deriva del nombre en runtime.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Como admin: subir una plantilla cuyo nombre contenga "inducción" o "reinducción" (ej: "Formato de Inducción SST"). El sistema extraerá las preguntas automáticamente. Revisar/marcar las respuestas correctas en el editor. Guardar. Luego diligenciar el formulario y verificar que la calificación se calcula en vivo.
+
+---
+Task ID: quiz-format-pantallazo
+Agent: main
+Task: El usuario muestra el formato exacto de las preguntas en su plantilla (pantallazo). Las preguntas son: "1. ¿A quien debes reportar un accidente de trabajo?" con opciones "a. Al compañero / b. Al jefe inmediato, SST y ARL / c. No reporta". Verificar que el parser lo detecta correctamente y eliminar campos duplicados.
+
+Work Log:
+- Análisis del pantallazo (vía VLM): el formato es:
+  · Preguntas: número arábigo + punto + espacio + texto (ej: "1. ¿A quien debes reportar un accidente de trabajo?")
+  · Opciones: letra minúscula + punto + espacio + texto (ej: "a. Al compañero"), cada opción en línea separada, con sangría.
+- Test del parser con ese formato exacto (`scripts/test-quiz-parser.ts`): detectó correctamente las 5 preguntas con sus opciones. La primera opción se marca como correcta por defecto. ✓
+
+- Problema identificado: cuando `isQuiz` es true, mi código añadía el campo "quiz" Y también los campos auto-detectados por el parser general (`parseTemplateFields`). Estos campos adicionales eran las mismas preguntas/opciones parseadas como campos de texto individuales, creando duplicados en el editor de plantillas.
+
+- Fix en `src/components/views/templates-view.tsx` (`runAutoDetect`):
+  - Cuando `isQuiz` es true Y `buildQuizField()` devuelve un campo no nulo (preguntas detectadas): NO se añaden los campos del parser general. Solo se añaden: campo "quiz", campo "Calificación", campo "Participantes" con columnas por defecto.
+  - Cuando `isQuiz` es true PERO `buildQuizField()` devuelve null (no se detectaron preguntas): sí se añaden los campos del parser como fallback, con un toast informativo.
+
+- Mejora en `src/lib/quiz.ts` (`extractQuizFromText`):
+  - Añadido soporte para opciones inline (en la misma línea que la pregunta). Útil para PDFs que extraen todo el texto en una sola línea. Ej: "1. ¿Pregunta? a) Opción A b) Opción B" → se separa en prompt "¿Pregunta?" + opciones ["Opción A", "Opción B"].
+  - Nuevo regex `INLINE_OPTION_RE = /(?:^|\s)([a-j])\s*[.):\-]\s+(.+?)(?=\s+[a-j]\s*[.):\-]|$)/gi`.
+  - Bug corregido: el regex original usaba `[^a-j]+?` que con flag `i` excluía también mayúsculas A-J, fallando en opciones como "Al compañero". Cambiado a `(.+?)` con lookahead.
+  - Bug corregido: el cálculo del índice del primer match inline usaba `indexOf(letter)` que encontraba la primera ocurrencia de la letra "a" en cualquier palabra (ej: "A quien"). Ahora se usa `inlineMatches[0].index` que es la posición real del match.
+
+- Test re-ejecutado: ambos formatos (separado e inline) funcionan correctamente.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- El parser detecta correctamente el formato del pantallazo: "1. ¿Pregunta?" + "a. Opción" (una por línea).
+- También detecta el formato inline (todo en una línea) por si el PDF se extrae sin saltos de línea.
+- Fix de duplicados: cuando se detecta el quiz exitosamente, ya NO se añaden campos adicionales del parser general. El editor de plantillas solo muestra: 1 campo "Cuestionario" (con todas las preguntas), 1 campo "Calificación" (auto), 1 campo "Participantes" (Nombre, Cédula, Firma).
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir la plantilla de inducción/reinducción, y verificar que solo aparezcan los 3 campos esperados (Cuestionario, Calificación, Participantes) sin duplicados.
