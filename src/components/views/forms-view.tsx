@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,6 +81,41 @@ function parseParticipantsValue(value: string): Record<string, string>[] {
 /** Serializa un array de participantes a JSON string (para almacenar en FormSubmission.data). */
 function serializeParticipants(rows: Record<string, string>[]): string {
   return JSON.stringify(rows);
+}
+
+/**
+ * Detecta si una columna de la tabla de participantes es una columna de
+ * numeración automática (ej: "N°", "N", "No", "No.", "Número", "Núm",
+ * "Ítem", "Item", "#", "Num"). Estas columnas se rellenan automáticamente
+ * con el número de fila (1, 2, 3...) y NO deben ser editables.
+ */
+function isAutoNumberColumn(col: string): boolean {
+  const c = col.trim().toLowerCase();
+  if (!c) return false;
+  // Coincidencias exactas
+  const exact = ["n°", "n", "no", "no.", "núm", "num", "número", "numero", "ítem", "item", "#", "nro", "nro."];
+  if (exact.includes(c)) return true;
+  // Que empiece con "n°" o "nro" o "num" seguido de espacios/símbolos
+  if (/^(n°|nro|núm|num)[\s._-]*$/.test(c)) return true;
+  return false;
+}
+
+/**
+ * Dado un array de filas y la lista de columnas, devuelve una copia donde
+ * todas las columnas tipo "N°" contienen el número de la fila (1-indexed).
+ * Si ninguna columna es de numeración, devuelve las filas sin cambios.
+ */
+function normalizeAutoNumberColumns(
+  rows: Record<string, string>[],
+  columns: string[]
+): Record<string, string>[] {
+  const numCols = columns.filter(isAutoNumberColumn);
+  if (numCols.length === 0) return rows;
+  return rows.map((r, i) => {
+    const next = { ...r };
+    for (const col of numCols) next[col] = String(i + 1);
+    return next;
+  });
 }
 
 export function FormsView() {
@@ -815,13 +850,32 @@ function ParticipantsEditor({
 }) {
   const rows = parseParticipantsValue(value);
 
+  // Si las filas cargadas tienen columnas "N°" desactualizadas (por ejemplo
+  // datos viejos o filas eliminadas), las normalizamos una sola vez para que
+  // coincidan con su posición actual.
+  useEffect(() => {
+    const normalized = normalizeAutoNumberColumns(rows, columns);
+    const asJson = JSON.stringify(normalized);
+    if (asJson !== value) {
+      onChange(asJson);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, columns]);
+
   function commit(newRows: Record<string, string>[]) {
-    onChange(serializeParticipants(newRows));
+    // Re-numera SIEMPRE las columnas tipo "N°" antes de guardar, así el
+    // número de cada participante refleja su posición real en la lista.
+    const normalized = normalizeAutoNumberColumns(newRows, columns);
+    onChange(serializeParticipants(normalized));
   }
 
   function addRow() {
     const newRow: Record<string, string> = {};
-    for (const col of columns) newRow[col] = "";
+    for (const col of columns) {
+      // Las columnas "N°" las inicializa commit() con el número correcto;
+      // el resto arranca vacía.
+      newRow[col] = "";
+    }
     commit([...rows, newRow]);
   }
 
@@ -830,6 +884,9 @@ function ParticipantsEditor({
   }
 
   function setCell(idx: number, col: string, cellValue: string) {
+    // Las columnas "N°" no son editables: ignoramos cualquier intento
+    // de modificarlas manualmente.
+    if (isAutoNumberColumn(col)) return;
     const next = rows.map((r, i) =>
       i === idx ? { ...r, [col]: cellValue } : r
     );
@@ -879,13 +936,27 @@ function ParticipantsEditor({
             {columns.map((col) => {
               const isSignature =
                 /firma|rubrica|rúbrica|signature/i.test(col);
+              const isNumberCol = isAutoNumberColumn(col);
               const cellVal = row[col] ?? "";
               return (
                 <div key={col} className="space-y-0.5">
                   <Label className="text-[11px] text-muted-foreground">
                     {col}
+                    {isNumberCol && (
+                      <span className="ml-1 text-[10px] font-normal text-muted-foreground/70">
+                        (automático)
+                      </span>
+                    )}
                   </Label>
-                  {isSignature ? (
+                  {isNumberCol ? (
+                    <Input
+                      value={String(idx + 1)}
+                      readOnly
+                      disabled
+                      aria-readonly="true"
+                      className="h-8 text-xs bg-muted/60 text-muted-foreground font-semibold cursor-not-allowed border-dashed"
+                    />
+                  ) : isSignature ? (
                     <SignaturePad
                       value={cellVal}
                       onChange={(v) => setCell(idx, col, v)}

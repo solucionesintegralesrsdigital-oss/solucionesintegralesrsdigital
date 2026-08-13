@@ -1510,3 +1510,38 @@ Stage Summary:
 - La carpeta configurada en Ajustes queda como "carpeta preferida" (solo referencia visual) — no bloquea el guardado si no está configurada.
 - Las credenciales (Client ID, API Key) siguen siendo globales y solo el admin las puede modificar (POST/DELETE admin-only en `/api/data/drive-config`).
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), entrar como admin para configurar Client ID + API Key en Ajustes, y luego cualquiera (admin o gestor) puede diligenciar un formulario y elegir la carpeta al guardar.
+
+---
+Task ID: participants-auto-number
+Agent: main
+Task: En las tablas de participantes, cada vez que se agregue un participante se enumere automáticamente el campo "N°" y no permita modificar esa enumeración al diligenciar el formulario.
+
+Work Log:
+- Análisis de `src/components/views/forms-view.tsx`:
+  - La tabla de participantes se renderiza con el componente `ParticipantsEditor` (línea ~840).
+  - Las filas se guardan como JSON string en `FormSubmission.data`, parseadas por `parseParticipantsValue`.
+  - El usuario define las columnas en la plantilla (campo `field.columns`). El "N°" es solo una columna más, hasta ahora editable como cualquier otra.
+  - Funciones internas: `addRow()`, `removeRow(idx)`, `setCell(idx, col, val)`, `commit(newRows)`.
+- Cambios en `src/components/views/forms-view.tsx`:
+  1. Import añadido: `useEffect` (junto a `useMemo`, `useState`).
+  2. Nueva función helper `isAutoNumberColumn(col)`: detecta columnas tipo "N°", "N", "No", "No.", "Núm", "Num", "Número", "Numero", "Ítem", "Item", "#", "Nro", "Nro." (case-insensitive, con trim). Devuelve `true` si la columna corresponde a numeración automática.
+  3. Nueva función helper `normalizeAutoNumberColumns(rows, columns)`: devuelve una copia de las filas con todas las columnas tipo "N°" rellenas con `String(i+1)` según la posición. Si no hay columnas tipo "N°", devuelve las filas sin cambios.
+  4. `ParticipantsEditor` modificado:
+     - `useEffect` nuevo: al cargar el componente o cambiar `value`/`columns`, normaliza las columnas "N°" y, si difieren del valor almacenado, llama `onChange(asJson)` para sincronizar (corrige datos viejos con números desactualizados).
+     - `commit()` reescrito: antes de serializar, siempre normaliza las columnas "N°" — así el número de cada participante refleja su posición real.
+     - `setCell()`: ahora ignora cualquier intento de modificar una columna tipo "N°" (defensivo — son read-only).
+     - Render: para columnas tipo "N°" se renderiza un `<Input value={String(idx+1)} readOnly disabled aria-readonly="true">` con estilos `bg-muted/60 text-muted-foreground font-semibold cursor-not-allowed border-dashed`. El label incluye "(automático)" como indicador visual.
+     - Para columnas no numéricas, comportamiento sin cambios (texto normal o SignaturePad para "Firma").
+  5. PDF: ninguna modificación necesaria — `pdf-overlay.ts` y `docx-fill-pdf.ts` leen el JSON ya normalizado que se guarda en `FormSubmission.data`, así que el PDF mostrará el "N°" correcto automáticamente.
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos (solo los preexistentes en `examples/`, `skills/` y `src/lib/auth.ts`).
+  - `npx next build` → "Compiled successfully in 22.7s".
+  - Dev server reiniciado (limpié .next + node_modules/.cache por un error de Turbopack cache corrupto) → HTTP 200 en `/`.
+
+Stage Summary:
+- Al tocar "Añadir participante", el campo "N°" (y cualquier variante: N, No, Núm, Número, Ítem, #, Nro) se rellena automáticamente con el número de fila (1, 2, 3...).
+- Si se elimina un participante intermedio, los demás se renumeran automáticamente (porque `commit()` recalcula siempre la posición).
+- El input del "N°" aparece deshabilitado (gris, cursor not-allowed, borde punteado) con etiqueta "(automático)" — el usuario NO puede editarlo manualmente.
+- Datos antiguos (filas guardadas con "N°" desactualizado) se corrigen automáticamente al abrir el formulario gracias al `useEffect` de normalización.
+- El PDF generado refleja el "N°" correcto sin cambios adicionales en las librerías de PDF.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Al diligenciar un formulario con tabla de participantes, tocar "Añadir participante" y verificar que (a) el campo "N°" se rellena solo y (b) no es editable. También verificar que eliminar un participante intermedio renumera los demás.
