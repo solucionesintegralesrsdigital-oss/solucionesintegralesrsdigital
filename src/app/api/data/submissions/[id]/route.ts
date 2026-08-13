@@ -6,6 +6,9 @@ import type { FormSubmission } from "@/lib/types";
 // ============================================================
 // PATCH /api/data/submissions/[id]  → actualizar envío global
 // DELETE /api/data/submissions/[id] → eliminar envío global
+// PATCH: cualquier usuario autenticado (necesario para que el
+//        gestor pueda crear/actualizar sus envíos).
+// DELETE: solo ADMINISTRADOR (preserva datos compartidos).
 // ============================================================
 
 export async function PATCH(
@@ -81,6 +84,12 @@ export async function DELETE(
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
+  }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden eliminar envíos" },
+      { status: 403 }
+    );
   }
   const { id } = await params;
 

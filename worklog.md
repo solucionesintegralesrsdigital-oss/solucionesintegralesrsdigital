@@ -1412,3 +1412,60 @@ Stage Summary:
 - Cuando una foto, fila de tabla, párrafo o título cae cerca del límite de página, el corte se mueve al borde del elemento (con whitespace al final de la página) en vez de cortarlo.
 - Ya no hay duplicación ni pérdida de contenido entre páginas.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), diligenciar un formulario largo con varias fotos y descargar el PDF; las fotos y filas de tabla deben aparecer completas en cada página, no divididas.
+
+---
+Task ID: roles-and-shared-drive
+Agent: main
+Task: Modificar el menú para que el administrador vea todas las opciones y el gestor solo vea el formulario generado. Conservar empresas, actividades, plantillas, formularios y credenciales (solo el admin los puede eliminar). Compartir credenciales y configuración de Drive para todos los usuarios. Todos los PDFs generados van al mismo Drive folder.
+
+Work Log:
+- Exploración del sistema actual (vía subagente Explore):
+  - Roles: solo 2 (`ADMINISTRADOR` y `GESTOR`), asignados en registro.
+  - Menú: `src/components/mobile-shell.tsx` con bottom nav de 6 tabs (solo `users` era adminOnly).
+  - Persistencia: Prisma/SQLite (`db/custom.db`). Datos GLOBALES compartidos ya (empresas, actividades, plantillas, envíos). DriveSetting era por usuario (PK = userId).
+  - PDFs: en `forms-view.tsx`, cada guardado llamaba `pickDriveFolder()` para elegir carpeta al momento. La carpeta configurada en Ajustes no se usaba automáticamente.
+
+- Cambios en `prisma/schema.prisma`:
+  - Añadido modelo `AppConfig` con `id @id @default("singleton")` — una sola fila global con `driveClientId`, `driveApiKey`, `driveFolderId`, `driveFolderName`, `driveUserEmail`.
+  - `DriveSetting` marcado como LEGACY (no se usa más, se mantiene solo para no romper migraciones).
+
+- `bun run db:push` ejecutado: esquema sincronizado, Prisma Client regenerado.
+
+- Cambios en API routes:
+  - `src/app/api/data/route.ts` GET: lee `appConfig` en vez de `driveSetting` (del usuario).
+  - `src/app/api/data/route.ts` DELETE: ahora borra `appConfig` (global) además de los demás datos.
+  - `src/app/api/data/drive-config/route.ts`: reescrito. GET accesible a cualquier autenticado. POST y DELETE requieren rol ADMINISTRADOR (devuelven 403 si no). Lee/escribe en `AppConfig` singleton.
+  - `src/app/api/data/companies/[id]/route.ts` DELETE: ahora requiere ADMIN (403 si no).
+  - `src/app/api/data/activities/[id]/route.ts` DELETE: ahora requiere ADMIN.
+  - `src/app/api/data/templates/[id]/route.ts` DELETE: ahora requiere ADMIN.
+  - `src/app/api/data/submissions/[id]/route.ts` DELETE: ahora requiere ADMIN. (PATCH sigue abierto — el gestor necesita crear/actualizar sus envíos.)
+  - `src/app/api/data/migrate-local/route.ts`: migración de driveConfig ahora escribe a `AppConfig` (solo si está vacío, ya que es global).
+
+- Cambios en `src/components/mobile-shell.tsx`:
+  - `ALL_TABS` actualizado: `companies`, `activities`, `templates`, `users`, `settings` son ahora `adminOnly: true`. Solo `forms` es visible para todos.
+  - Default tab: admin → `companies`, gestor → `forms`.
+  - Eliminada la declaración duplicada de `isAdmin` (movida arriba del `useState` que la necesita).
+
+- Cambios en `src/components/views/forms-view.tsx`:
+  - Removido el import de `pickDriveFolder` (no se usa más en esta vista).
+  - En `handleSave()`: ya no se llama al Picker. Se usa directamente `driveConfig.folderId` (la carpeta global configurada por el admin).
+  - Nuevas validaciones: si falta `clientId`, `apiKey` o `folderId`, lanza error indicando que se contacte al administrador.
+  - `DriveStatusBanner` actualizado: muestra estado "Drive configurado" solo si hay clientId + apiKey + folderId. Banner amarillo con mensaje "Pide al administrador…" cuando falta algo.
+
+- Cambios en `src/components/views/settings-view.tsx`:
+  - Texto del header actualizado: explica que las credenciales son GLOBALES y compartidas.
+  - Nuevo banner amarillo: "Configuración compartida por todos los usuarios".
+  - Footer actualizado a v1.3: "La configuración de Google Drive también es global".
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos en archivos del proyecto (los 2 errores preexistentes en `src/lib/auth.ts` son de Uint8Array/BufferSource y no están relacionados con este cambio).
+  - `npx next build` → Compiled successfully.
+  - Dev server reiniciado (limpié .next completo) → HTTP 200 en `/`.
+  - Endpoints `GET /api/data` y `GET /api/data/drive-config` devuelven 401 sin sesión (correcto).
+
+Stage Summary:
+- Menú: el administrador ve todas las pestañas (Empresas, Actividades, Plantillas, Formularios, Usuarios, Ajustes). El gestor SOLO ve Formularios.
+- Persistencia: empresas, actividades, plantillas, envíos y credenciales de Drive solo pueden ser ELIMINADOS por el administrador (403 en API routes si intenta un gestor). El gestor puede seguir CREANDO envíos (necesario para diligenciar formularios).
+- Drive: las credenciales (Client ID, API Key, carpeta, email de la cuenta) ahora son GLOBALES y se almacenan en `AppConfig` (singleton). Se comparten entre todos los usuarios. Solo el admin las puede modificar (POST/DELETE admin-only en `/api/data/drive-config`).
+- PDFs: ya no se pide al usuario elegir carpeta al guardar. Se usa automáticamente la carpeta global configurada por el admin. Todos los PDFs van a la misma carpeta.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Como admin: configurar Google Drive en Ajustes (Client ID, API Key, Carpeta). Luego cualquier usuario (admin o gestor) puede diligenciar formularios y los PDFs van a la misma carpeta. Verificar que el gestor solo vea la pestaña "Formularios".

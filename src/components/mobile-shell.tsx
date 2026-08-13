@@ -41,18 +41,19 @@ import { toast } from "sonner";
 
 // Todas las pestañas disponibles. Las marcadas como adminOnly solo
 // aparecen para usuarios con rol ADMINISTRADOR.
+// El GESTOR solo ve "Formularios" (donde diligencia y sube PDFs).
 const ALL_TABS: {
   key: TabKey;
   label: string;
   icon: React.ElementType;
   adminOnly?: boolean;
 }[] = [
-  { key: "companies", label: "Empresas", icon: Building2 },
-  { key: "activities", label: "Actividades", icon: ClipboardList },
-  { key: "templates", label: "Plantillas", icon: FileStack },
+  { key: "companies", label: "Empresas", icon: Building2, adminOnly: true },
+  { key: "activities", label: "Actividades", icon: ClipboardList, adminOnly: true },
+  { key: "templates", label: "Plantillas", icon: FileStack, adminOnly: true },
   { key: "forms", label: "Formularios", icon: FileText },
   { key: "users", label: "Usuarios", icon: Users, adminOnly: true },
-  { key: "settings", label: "Ajustes", icon: Settings },
+  { key: "settings", label: "Ajustes", icon: Settings, adminOnly: true },
 ];
 
 type AuthScreen = "login" | "register";
@@ -105,7 +106,10 @@ function AppShell({
   user: NonNullable<ReturnType<typeof useAuth>["user"]>;
   onLogout: () => void;
 }) {
-  const [tab, setTab] = useState<TabKey>("companies");
+  const isAdmin = user.role === "ADMINISTRADOR";
+  // El gestor solo ve la pestaña "Formularios".
+  // El administrador empieza en "Empresas" por defecto.
+  const [tab, setTab] = useState<TabKey>(isAdmin ? "companies" : "forms");
   const companies = useStore((s) => s.companies);
   const activities = useStore((s) => s.activities);
   const templates = useStore((s) => s.templates);
@@ -119,8 +123,6 @@ function AppShell({
   const syncAll = useStore((s) => s.syncAll);
   const migrateFromLocal = useStore((s) => s.migrateFromLocal);
   const resetLocal = useStore((s) => s.resetLocal);
-
-  const isAdmin = user.role === "ADMINISTRADOR";
 
   // Tick para refrescar el texto de "Actualizado hace Xs" cada 10s
   const [, setTick] = useState(0);

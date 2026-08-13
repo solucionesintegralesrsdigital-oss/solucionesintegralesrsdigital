@@ -21,8 +21,9 @@ import type {
 // por todos los usuarios, SOLO migramos si el backend está vacío.
 // Si ya hay datos (creados por otro usuario u otra sesión previa),
 // se ignoran los datos locales y se marca como migrado para no
-// reintentar. La configuración de Drive SÍ se migra siempre
-// (es por usuario).
+// reintentar. La configuración de Drive también es global ahora
+// (se guarda en AppConfig singleton) y se migra solo si AppConfig
+// está vacío.
 // ============================================================
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -54,25 +55,22 @@ export async function POST(req: Request) {
   const backendHasData =
     companyCount > 0 || activityCount > 0 || templateCount > 0 || submissionCount > 0;
 
-  // ---- Drive config: siempre se migra (es por usuario) ----
+  // ---- Drive config: migra solo si AppConfig está vacío (global) ----
   const driveConfig = body.driveConfig;
-  if (driveConfig && (driveConfig.clientId || driveConfig.apiKey || driveConfig.folderId)) {
-    await db.driveSetting.upsert({
-      where: { userId: user.id },
-      create: {
-        userId: user.id,
-        clientId: driveConfig.clientId ?? "",
-        apiKey: driveConfig.apiKey ?? "",
-        folderId: driveConfig.folderId ?? null,
-        folderName: driveConfig.folderName ?? null,
-        userEmail: driveConfig.userEmail ?? null,
-      },
-      update: {
-        clientId: driveConfig.clientId ?? "",
-        apiKey: driveConfig.apiKey ?? "",
-        folderId: driveConfig.folderId ?? null,
-        folderName: driveConfig.folderName ?? null,
-        userEmail: driveConfig.userEmail ?? null,
+  const existingAppConfig = await db.appConfig.findUnique({ where: { id: "singleton" } });
+  if (
+    !existingAppConfig &&
+    driveConfig &&
+    (driveConfig.clientId || driveConfig.apiKey || driveConfig.folderId)
+  ) {
+    await db.appConfig.create({
+      data: {
+        id: "singleton",
+        driveClientId: driveConfig.clientId ?? "",
+        driveApiKey: driveConfig.apiKey ?? "",
+        driveFolderId: driveConfig.folderId ?? null,
+        driveFolderName: driveConfig.folderName ?? null,
+        driveUserEmail: driveConfig.userEmail ?? null,
       },
     });
   }

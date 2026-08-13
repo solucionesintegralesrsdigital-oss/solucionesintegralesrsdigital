@@ -156,8 +156,10 @@ export function SettingsView() {
       <header className="px-1">
         <h2 className="text-xl font-bold text-brand-ink">Ajustes</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Configura Google Drive para guardar automáticamente los formularios
-          diligenciados.
+          Configura <b>Google Drive</b> para guardar automáticamente los
+          formularios diligenciados por todos los usuarios. Las credenciales
+          y la carpeta son <b>globales y compartidas</b>: todo PDF generado
+          por cualquier usuario se guardará en la misma carpeta.
         </p>
       </header>
 
@@ -196,6 +198,22 @@ export function SettingsView() {
               <li>Crea también una <b>API Key</b> y restríngela a Drive API</li>
               <li>Copia aquí el <b>Client ID</b> y el <b>API Key</b></li>
             </ol>
+          </div>
+        </div>
+      </Card>
+
+      {/* Aviso de configuración global */}
+      <Card className="p-4 bg-amber-50 border-amber-300">
+        <div className="flex items-start gap-2">
+          <AlertTriangle className="size-5 text-amber-700 shrink-0 mt-0.5" />
+          <div className="text-sm text-amber-900">
+            <p className="font-semibold">Configuración compartida por todos los usuarios</p>
+            <p className="text-xs mt-1">
+              Estas credenciales y la carpeta de destino las usan{" "}
+              <b>todos los usuarios</b> (administradores y gestores) para
+              subir los PDFs. Al cambiarlas, afectas a todos. Los gestores
+              no pueden modificarlas, solo usarlas.
+            </p>
           </div>
         </div>
       </Card>
@@ -392,9 +410,10 @@ export function SettingsView() {
       )}
 
       <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
-        R&S DIGITAL · v1.2 · Empresas, actividades, plantillas y formularios
-        son compartidos por todos los usuarios. La conexión de Google Drive
-        es privada de cada usuario.
+        R&S DIGITAL · v1.3 · Empresas, actividades, plantillas y formularios
+        son compartidos por todos los usuarios. La configuración de Google
+        Drive también es global: todos los PDFs se guardan en la misma
+        carpeta configurada por el administrador.
       </p>
     </div>
   );

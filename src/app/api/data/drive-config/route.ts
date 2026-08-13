@@ -4,10 +4,23 @@ import { db } from "@/lib/db";
 import type { DriveConfig } from "@/lib/types";
 
 // ============================================================
-// GET  /api/data/drive-config  → obtener config
-// POST /api/data/drive-config  → upsert (guardar/actualizar)
-// DELETE /api/data/drive-config → limpiar
+// Configuración GLOBAL de Google Drive (compartida por todos
+// los usuarios). Se almacena en `AppConfig` (singleton).
+//
+// GET    → cualquier usuario autenticado (admin o gestor).
+// POST   → solo ADMINISTRADOR.
+// DELETE → solo ADMINISTRADOR.
 // ============================================================
+
+function readConfig(appConfig: any): DriveConfig {
+  return {
+    clientId: appConfig?.driveClientId ?? "",
+    apiKey: appConfig?.driveApiKey ?? "",
+    folderId: appConfig?.driveFolderId ?? null,
+    folderName: appConfig?.driveFolderName ?? null,
+    userEmail: appConfig?.driveUserEmail ?? null,
+  };
+}
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -15,23 +28,20 @@ export async function GET() {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
   }
 
-  const setting = await db.driveSetting.findUnique({ where: { userId: user.id } });
-
-  const config: DriveConfig = {
-    clientId: setting?.clientId ?? "",
-    apiKey: setting?.apiKey ?? "",
-    folderId: setting?.folderId ?? null,
-    folderName: setting?.folderName ?? null,
-    userEmail: setting?.userEmail ?? null,
-  };
-
-  return NextResponse.json({ ok: true, data: config });
+  const appConfig = await db.appConfig.findUnique({ where: { id: "singleton" } });
+  return NextResponse.json({ ok: true, data: readConfig(appConfig) });
 }
 
 export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
+  }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden modificar la configuración de Drive" },
+      { status: 403 }
+    );
   }
 
   let body: Partial<DriveConfig>;
@@ -41,35 +51,27 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, message: "JSON inválido" }, { status: 400 });
   }
 
-  // Upsert: si existe actualiza, si no crea
-  const updated = await db.driveSetting.upsert({
-    where: { userId: user.id },
+  // Upsert del singleton global de AppConfig
+  const updated = await db.appConfig.upsert({
+    where: { id: "singleton" },
     create: {
-      userId: user.id,
-      clientId: body.clientId ?? "",
-      apiKey: body.apiKey ?? "",
-      folderId: body.folderId ?? null,
-      folderName: body.folderName ?? null,
-      userEmail: body.userEmail ?? null,
+      id: "singleton",
+      driveClientId: body.clientId ?? "",
+      driveApiKey: body.apiKey ?? "",
+      driveFolderId: body.folderId ?? null,
+      driveFolderName: body.folderName ?? null,
+      driveUserEmail: body.userEmail ?? null,
     },
     update: {
-      ...(body.clientId !== undefined ? { clientId: body.clientId } : {}),
-      ...(body.apiKey !== undefined ? { apiKey: body.apiKey } : {}),
-      ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
-      ...(body.folderName !== undefined ? { folderName: body.folderName } : {}),
-      ...(body.userEmail !== undefined ? { userEmail: body.userEmail } : {}),
+      ...(body.clientId !== undefined ? { driveClientId: body.clientId } : {}),
+      ...(body.apiKey !== undefined ? { driveApiKey: body.apiKey } : {}),
+      ...(body.folderId !== undefined ? { driveFolderId: body.folderId } : {}),
+      ...(body.folderName !== undefined ? { driveFolderName: body.folderName } : {}),
+      ...(body.userEmail !== undefined ? { driveUserEmail: body.userEmail } : {}),
     },
   });
 
-  const config: DriveConfig = {
-    clientId: updated.clientId,
-    apiKey: updated.apiKey,
-    folderId: updated.folderId,
-    folderName: updated.folderName,
-    userEmail: updated.userEmail,
-  };
-
-  return NextResponse.json({ ok: true, data: config });
+  return NextResponse.json({ ok: true, data: readConfig(updated) });
 }
 
 export async function DELETE() {
@@ -77,18 +79,15 @@ export async function DELETE() {
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
   }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden borrar la configuración de Drive" },
+      { status: 403 }
+    );
+  }
 
-  // Mantener el row pero vaciar campos (o eliminar). Eliminamos.
-  await db.driveSetting.deleteMany({ where: { userId: user.id } });
+  // Eliminar el singleton global
+  await db.appConfig.deleteMany({ where: { id: "singleton" } });
 
-  return NextResponse.json({
-    ok: true,
-    data: {
-      clientId: "",
-      apiKey: "",
-      folderId: null,
-      folderName: null,
-      userEmail: null,
-    } satisfies DriveConfig,
-  });
+  return NextResponse.json({ ok: true, data: readConfig(null) });
 }

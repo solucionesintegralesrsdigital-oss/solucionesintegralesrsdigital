@@ -6,6 +6,8 @@ import type { TemplateField } from "@/lib/types";
 // ============================================================
 // PATCH /api/data/templates/[id]  → actualizar plantilla global
 // DELETE /api/data/templates/[id] → eliminar (cascade borra submissions)
+// PATCH: cualquier usuario autenticado.
+// DELETE: solo ADMINISTRADOR (preserva datos compartidos).
 // ============================================================
 
 export async function PATCH(
@@ -83,6 +85,12 @@ export async function DELETE(
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
+  }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden eliminar plantillas" },
+      { status: 403 }
+    );
   }
   const { id } = await params;
 

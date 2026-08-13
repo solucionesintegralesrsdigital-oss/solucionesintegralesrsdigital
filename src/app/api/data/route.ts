@@ -24,12 +24,12 @@ export async function GET() {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
   }
 
-  const [companies, activities, templates, submissions, driveSetting] = await Promise.all([
+  const [companies, activities, templates, submissions, appConfig] = await Promise.all([
     db.company.findMany({ orderBy: { createdAt: "desc" } }),
     db.activity.findMany({ orderBy: { createdAt: "desc" } }),
     db.template.findMany({ orderBy: { createdAt: "desc" } }),
     db.submission.findMany({ orderBy: { createdAt: "desc" } }),
-    db.driveSetting.findUnique({ where: { userId: user.id } }),
+    db.appConfig.findUnique({ where: { id: "singleton" } }),
   ]);
 
   const companiesTyped: Company[] = companies.map((c) => ({
@@ -76,11 +76,11 @@ export async function GET() {
   }));
 
   const driveConfig: DriveConfig = {
-    clientId: driveSetting?.clientId ?? "",
-    apiKey: driveSetting?.apiKey ?? "",
-    folderId: driveSetting?.folderId ?? null,
-    folderName: driveSetting?.folderName ?? null,
-    userEmail: driveSetting?.userEmail ?? null,
+    clientId: appConfig?.driveClientId ?? "",
+    apiKey: appConfig?.driveApiKey ?? "",
+    folderId: appConfig?.driveFolderId ?? null,
+    folderName: appConfig?.driveFolderName ?? null,
+    userEmail: appConfig?.driveUserEmail ?? null,
   };
 
   return NextResponse.json({
@@ -134,7 +134,8 @@ export async function DELETE() {
     db.template.deleteMany(),
     db.activity.deleteMany(),
     db.company.deleteMany(),
-    db.driveSetting.deleteMany({ where: { userId: user.id } }),
+    // Limpiar también la configuración global de Drive
+    db.appConfig.deleteMany({ where: { id: "singleton" } }),
   ]);
 
   return NextResponse.json({ ok: true });

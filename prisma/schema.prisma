@@ -117,8 +117,30 @@ model Submission {
 }
 
 // ============================================================
-// Configuración de Drive — PRIVADA por usuario
-// (cada usuario conecta su propia cuenta de Google)
+// Configuración GLOBAL de la aplicación — compartida por TODOS
+// los usuarios (admin y gestores). Contiene las credenciales y
+// la carpeta de Google Drive donde se guardan TODOS los PDF
+// generados por cualquier usuario.
+//
+// Solo el ADMINISTRADOR puede modificar estos valores (a través
+// de la pestaña Ajustes). Los gestores solo los consumen.
+// ============================================================
+
+model AppConfig {
+  id              String   @id @default("singleton") // siempre "singleton" — una sola fila
+  driveClientId   String   @default("")
+  driveApiKey     String   @default("")
+  driveFolderId   String?
+  driveFolderName String?
+  driveUserEmail  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ============================================================
+// Configuración de Drive — LEGACY (ya no se usa).
+// Se mantiene el modelo para no romper migraciones existentes
+// pero toda la lógica nueva lee/escribe en `AppConfig` (global).
 // ============================================================
 model DriveSetting {
   userId     String   @id

@@ -5,6 +5,8 @@ import { db } from "@/lib/db";
 // ============================================================
 // PATCH /api/data/activities/[id]  → actualizar actividad global
 // DELETE /api/data/activities/[id] → eliminar actividad global
+// PATCH: cualquier usuario autenticado.
+// DELETE: solo ADMINISTRADOR (preserva datos compartidos).
 // ============================================================
 
 export async function PATCH(
@@ -58,6 +60,12 @@ export async function DELETE(
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ ok: false, message: "No autenticado" }, { status: 401 });
+  }
+  if (user.role !== "ADMINISTRADOR") {
+    return NextResponse.json(
+      { ok: false, message: "Solo los administradores pueden eliminar actividades" },
+      { status: 403 }
+    );
   }
   const { id } = await params;
 
