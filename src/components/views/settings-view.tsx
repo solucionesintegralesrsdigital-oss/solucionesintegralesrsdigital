@@ -156,10 +156,10 @@ export function SettingsView() {
       <header className="px-1">
         <h2 className="text-xl font-bold text-brand-ink">Ajustes</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Configura <b>Google Drive</b> para guardar automáticamente los
-          formularios diligenciados por todos los usuarios. Las credenciales
-          y la carpeta son <b>globales y compartidas</b>: todo PDF generado
-          por cualquier usuario se guardará en la misma carpeta.
+          Configura <b>Google Drive</b> con las credenciales que usarán
+          todos los usuarios (admin y gestores) para subir los PDFs. La
+          carpeta de destino la elige el usuario al guardar cada formulario
+          mediante el selector de Drive.
         </p>
       </header>
 
@@ -207,12 +207,13 @@ export function SettingsView() {
         <div className="flex items-start gap-2">
           <AlertTriangle className="size-5 text-amber-700 shrink-0 mt-0.5" />
           <div className="text-sm text-amber-900">
-            <p className="font-semibold">Configuración compartida por todos los usuarios</p>
+            <p className="font-semibold">Credenciales compartidas por todos los usuarios</p>
             <p className="text-xs mt-1">
-              Estas credenciales y la carpeta de destino las usan{" "}
-              <b>todos los usuarios</b> (administradores y gestores) para
-              subir los PDFs. Al cambiarlas, afectas a todos. Los gestores
-              no pueden modificarlas, solo usarlas.
+              El <b>Client ID</b> y la <b>API Key</b> configurados aquí los
+              usan <b>todos los usuarios</b> (administradores y gestores)
+              para subir los PDFs a Drive. Al cambiarlos, afectas a todos.
+              Los gestores no pueden modificarlos, solo usarlos. La carpeta
+              de destino se elige al guardar cada formulario.
             </p>
           </div>
         </div>
@@ -305,27 +306,33 @@ export function SettingsView() {
         </div>
       </Card>
 
-      {/* Carpeta destino */}
+      {/* Carpeta destino (opcional — el usuario elige la carpeta al guardar) */}
       <Card className="p-4 space-y-3">
         <div className="flex items-center gap-2">
           <FolderOpen className="size-4 text-[#105090]" />
-          <h3 className="font-semibold">Carpeta de destino</h3>
+          <h3 className="font-semibold">Carpeta de destino (opcional)</h3>
         </div>
+
+        <p className="text-xs text-muted-foreground">
+          Esta carpeta es solo una <b>referencia visual</b>. Al guardar un
+          formulario, el sistema abre el selector de Google Drive para que
+          el usuario (admin o gestor) elija en qué carpeta guardar el PDF.
+        </p>
 
         {driveConfig.folderName ? (
           <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
             <FolderCheck className="size-4 text-green-700 shrink-0 mt-0.5" />
             <div className="text-xs">
-              <p className="font-semibold text-green-900">Carpeta elegida</p>
+              <p className="font-semibold text-green-900">Carpeta preferida</p>
               <p className="text-green-800 truncate">{driveConfig.folderName}</p>
             </div>
           </div>
         ) : (
-          <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
-            <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-900">
-              No has seleccionado una carpeta. Los formularios se guardarán en
-              esta carpeta de Drive.
+          <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 flex items-start gap-2">
+            <Info className="size-4 text-blue-700 shrink-0 mt-0.5" />
+            <p className="text-xs text-blue-900">
+              No hay carpeta preferida. Al guardar un formulario, el usuario
+              elegirá la carpeta en el momento.
             </p>
           </div>
         )}
@@ -345,7 +352,7 @@ export function SettingsView() {
           ) : (
             <FolderOpen className="size-4" />
           )}
-          {driveConfig.folderName ? "Cambiar carpeta" : "Elegir carpeta"}
+          {driveConfig.folderName ? "Cambiar carpeta preferida" : "Elegir carpeta preferida"}
         </Button>
       </Card>
 
@@ -410,10 +417,10 @@ export function SettingsView() {
       )}
 
       <p className="text-center text-xs text-muted-foreground pt-2 pb-4">
-        R&S DIGITAL · v1.3 · Empresas, actividades, plantillas y formularios
-        son compartidos por todos los usuarios. La configuración de Google
-        Drive también es global: todos los PDFs se guardan en la misma
-        carpeta configurada por el administrador.
+        R&S DIGITAL · v1.4 · Empresas, actividades, plantillas y formularios
+        son compartidos por todos los usuarios. Las credenciales de Google
+        Drive también son globales (solo el admin las modifica). Al guardar
+        un PDF, el usuario elige la carpeta de destino.
       </p>
     </div>
   );

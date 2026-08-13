@@ -1469,3 +1469,44 @@ Stage Summary:
 - Drive: las credenciales (Client ID, API Key, carpeta, email de la cuenta) ahora son GLOBALES y se almacenan en `AppConfig` (singleton). Se comparten entre todos los usuarios. Solo el admin las puede modificar (POST/DELETE admin-only en `/api/data/drive-config`).
 - PDFs: ya no se pide al usuario elegir carpeta al guardar. Se usa automáticamente la carpeta global configurada por el admin. Todos los PDFs van a la misma carpeta.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Como admin: configurar Google Drive en Ajustes (Client ID, API Key, Carpeta). Luego cualquier usuario (admin o gestor) puede diligenciar formularios y los PDFs van a la misma carpeta. Verificar que el gestor solo vea la pestaña "Formularios".
+
+---
+Task ID: roles-and-picker-restore
+Agent: main
+Task: El usuario pide que ambos roles (admin y gestor) puedan seleccionar en qué carpeta del Drive guardar el PDF generado. Revertir la restricción de carpeta fija.
+
+Work Log:
+- Re-análisis: en la tarea anterior (roles-and-shared-drive) había configurado el sistema para usar automáticamente la carpeta global configurada por el admin, sin picker. El usuario ahora pide que el picker vuelva a aparecer al guardar, para que tanto admin como gestor elijan la carpeta en el momento.
+
+- Cambios en `src/components/views/forms-view.tsx`:
+  - Re-importado `pickDriveFolder` desde `@/lib/drive`.
+  - En `handleSave()`, restaurada la llamada al Picker entre el OAuth y la subida. El flujo es:
+    1. Validar clientId y apiKey (credenciales globales del admin).
+    2. Solicitar token OAuth con `requestAccessToken(driveConfig.clientId, true)`.
+    3. Abrir `pickDriveFolder({...})` para que el usuario (admin o gestor) elija la carpeta.
+    4. Si cancela, marcar envío como `saved-locally` y salir sin error.
+    5. Si eligió, subir el PDF a esa carpeta con `uploadFileToDrive(...)`.
+  - Eliminada la validación estricta `if (!driveConfig.folderId)` que lanzaba error si no había carpeta preconfigurada.
+  - Eliminada la variable `targetFolder` que leía directamente `driveConfig.folderId`. Ahora se construye a partir de la carpeta que devuelve el Picker.
+  - Comentario de la subida actualizado: "Subir el PDF generado a la carpeta elegida por el usuario".
+  - `DriveStatusBanner` actualizado: ahora muestra "Drive configurado" cuando hay clientId + apiKey (sin requerir folderId). El banner amarillo dice "Pide al administrador que configure Google Drive (Client ID y API Key)".
+
+- Cambios en `src/components/views/settings-view.tsx`:
+  - Header: "La carpeta de destino la elige el usuario al guardar cada formulario mediante el selector de Drive."
+  - Banner amarillo de "Credenciales compartidas por todos los usuarios" actualizado: ahora especifica "El Client ID y la API Key configurados aquí los usan todos los usuarios" y "La carpeta de destino se elige al guardar cada formulario".
+  - Sección "Carpeta de destino" renombrada a "Carpeta de destino (opcional)" con texto explicativo: "Esta carpeta es solo una referencia visual. Al guardar un formulario, el sistema abre el selector de Google Drive para que el usuario (admin o gestor) elija en qué carpeta guardar el PDF."
+  - Cuando hay carpeta configurada, dice "Carpeta preferida" (no "Carpeta elegida").
+  - Cuando no hay, banner azul (info) en vez de ámbar (warning): "No hay carpeta preferida. Al guardar un formulario, el usuario elegirá la carpeta en el momento."
+  - Botón renombrado: "Elegir carpeta preferida" / "Cambiar carpeta preferida".
+  - Footer actualizado a v1.4: "Las credenciales de Google Drive también son globales (solo el admin las modifica). Al guardar un PDF, el usuario elige la carpeta de destino."
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos (solo los preexistentes de `src/lib/auth.ts` y `skills/`).
+  - `npx next build` → Compiled successfully.
+  - Dev server reiniciado (limpié .next completo) → HTTP 200 en `/`.
+
+Stage Summary:
+- Al guardar un formulario, el sistema abre el selector de Google Drive (Picker) para que el usuario (admin o gestor) elija la carpeta de destino en el momento. Funciona para ambos roles porque las credenciales globales (clientId, apiKey) están disponibles vía AppConfig.
+- La carpeta configurada en Ajustes queda como "carpeta preferida" (solo referencia visual) — no bloquea el guardado si no está configurada.
+- Las credenciales (Client ID, API Key) siguen siendo globales y solo el admin las puede modificar (POST/DELETE admin-only en `/api/data/drive-config`).
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R), entrar como admin para configurar Client ID + API Key en Ajustes, y luego cualquiera (admin o gestor) puede diligenciar un formulario y elegir la carpeta al guardar.

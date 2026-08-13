@@ -54,6 +54,7 @@ import { getIcon } from "@/lib/icons";
 import {
   requestAccessToken,
   uploadFileToDrive,
+  pickDriveFolder,
 } from "@/lib/drive";
 import { buildSubmissionFileName } from "@/lib/pdf-generator";
 import { generateFilledPdf } from "@/lib/pdf-overlay";
@@ -342,7 +343,7 @@ function FormFillSheet({
       setProgress(40);
       setProgressLabel("Conectando con Google…");
 
-      // Verificar configuración de Drive
+      // Verificar configuración de Drive (credenciales globales del admin)
       if (!driveConfig.clientId) {
         throw new Error(
           "Google Drive no está configurado. Pide al administrador que configure el Client ID en Ajustes."
@@ -353,13 +354,9 @@ function FormFillSheet({
           "Google Drive no tiene API Key. Pide al administrador que la configure en Ajustes."
         );
       }
-      if (!driveConfig.folderId) {
-        throw new Error(
-          "No hay carpeta de Drive configurada. Pide al administrador que elija una carpeta en Ajustes."
-        );
-      }
 
-      // Solicitar token OAuth (interactivo, primera vez pide consentimiento)
+      // Solicitar token OAuth (interactivo, primera vez pide consentimiento).
+      // Funciona para admin y gestor — ambos usan las credenciales globales.
       setProgress(50);
       setProgressLabel("Autenticando…");
       const accessToken = await requestAccessToken(
@@ -367,14 +364,36 @@ function FormFillSheet({
         true
       );
 
-      // Usar la carpeta GLOBAL configurada por el administrador en Ajustes.
-      // Todos los PDFs generados por cualquier usuario van a la misma carpeta.
+      // Permitir al usuario (admin o gestor) SELECCIONAR la carpeta de
+      // destino en Drive mediante el Google Picker. Se usa el Picker en
+      // cada guardado para que el usuario decida dónde organizar el PDF.
+      setProgress(60);
+      setProgressLabel("Selecciona la carpeta de destino…");
+      const pickedFolder = await pickDriveFolder({
+        apiKey: driveConfig.apiKey,
+        clientId: driveConfig.clientId,
+        accessToken,
+      });
+
+      // Si el usuario canceló el picker, abortar la subida sin error
+      // (no marcamos el envío como error, simplemente no se sube).
+      if (!pickedFolder) {
+        toast.info("Subida cancelada", {
+          description: "No se seleccionó ninguna carpeta de Drive.",
+        });
+        await updateSubmission(submission.id, {
+          status: "saved-locally",
+        });
+        return;
+      }
+
+      // Carpeta elegida por el usuario (admin o gestor) en el Picker.
       const targetFolder = {
-        id: driveConfig.folderId,
-        name: driveConfig.folderName ?? "Drive",
+        id: pickedFolder.id,
+        name: pickedFolder.name,
       };
 
-      // Subir el PDF generado a la carpeta GLOBAL configurada por el admin.
+      // Subir el PDF generado a la carpeta elegida por el usuario.
       setProgress(80);
       setProgressLabel("Subiendo formulario…");
       const fileName = buildSubmissionFileName(template);
@@ -569,17 +588,17 @@ function FormFillSheet({
 
 function DriveStatusBanner() {
   const driveConfig = useStore((s) => s.driveConfig);
-  // Para guardar en Drive se requiere: Client ID + API Key + folderId.
-  // La carpeta la configura el administrador en Ajustes (carpeta global
-  // compartida por todos los usuarios).
-  if (driveConfig.clientId && driveConfig.apiKey && driveConfig.folderId) {
+  // Para guardar en Drive se requiere: Client ID + API Key (credenciales
+  // globales configuradas por el admin). La carpeta de destino la elige
+  // el usuario (admin o gestor) AL MOMENTO DE GUARDAR mediante el Picker.
+  if (driveConfig.clientId && driveConfig.apiKey) {
     return (
       <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
         <CheckCircle2 className="size-4 text-green-700 shrink-0 mt-0.5" />
         <div className="flex-1 text-xs">
           <p className="font-semibold text-green-900">Drive configurado</p>
-          <p className="text-green-800 truncate">
-            Los PDF se guardarán en: <b>{driveConfig.folderName ?? "Drive"}</b>
+          <p className="text-green-800">
+            Al guardar, podrás elegir la carpeta de destino en Drive.
             {driveConfig.userEmail && (
               <> · Cuenta: {driveConfig.userEmail}</>
             )}
@@ -597,8 +616,8 @@ function DriveStatusBanner() {
         </p>
         <p className="text-amber-800">
           Pide al <b>administrador</b> que configure Google Drive en la
-          pestaña <b>Ajustes</b> (Client ID, API Key y carpeta de destino).
-          Mientras tanto, no se podrán guardar PDFs en Drive.
+          pestaña <b>Ajustes</b> (Client ID y API Key). Mientras tanto, no
+          se podrán guardar PDFs en Drive.
         </p>
       </div>
     </div>
