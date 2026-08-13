@@ -1545,3 +1545,72 @@ Stage Summary:
 - Datos antiguos (filas guardadas con "N°" desactualizado) se corrigen automáticamente al abrir el formulario gracias al `useEffect` de normalización.
 - El PDF generado refleja el "N°" correcto sin cambios adicionales en las librerías de PDF.
 - Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Al diligenciar un formulario con tabla de participantes, tocar "Añadir participante" y verificar que (a) el campo "N°" se rellena solo y (b) no es editable. También verificar que eliminar un participante intermedio renumera los demás.
+
+---
+Task ID: quiz-induccion-reinduccion
+Agent: main
+Task: Las plantillas cuyo nombre contenga "inducción" o "reinducción" deben convertirse en cuestionario: ítems numerados = preguntas, ítems con letras = opciones. Al marcar la opción correcta se acumula el porcentaje en el campo "Calificación". La zona de participantes permite Nombre completo, Cédula y Firma.
+
+Work Log:
+- Análisis (vía subagente Explore): exploración completa de types.ts, prisma/schema.prisma, template-parser.ts, templates-view.tsx, forms-view.tsx, pdf-overlay.ts, docx-fill-pdf.ts. No existía ningún concepto de quiz/cuestionario/calificación. Decidí NO tocar el esquema de Prisma: el flag `isQuiz` se deriva del nombre en runtime, y las preguntas se almacenan dentro del JSON de `fields` (campo tipo "quiz" con array `questions`).
+
+- `src/lib/types.ts`:
+  - Añadido `"quiz"` al union `FieldType`.
+  - Nuevo tipo `QuizQuestion = { prompt: string; options: string[]; correctIndex: number }`.
+  - Añadido `questions?: QuizQuestion[]` a `TemplateField`.
+
+- `src/lib/quiz.ts` (NUEVO):
+  - `isQuizTemplate(name)`: devuelve true si el nombre (sin tildes, lowercase) contiene "induccion" o "reinduccion".
+  - `extractQuizFromText(text)`: parsea líneas numeradas (1. 2. 3... o 1) 2)) como preguntas y líneas con letra sola (a. b. c... o a) b)) como opciones. Soporta preguntas multilínea (concatena al texto anterior). Filtra preguntas con <2 opciones.
+  - `buildQuizField(text, label)`: crea un `TemplateField` de tipo "quiz" con las preguntas extraídas.
+  - `buildCalificacionField()`: crea el campo "Calificación" (tipo text, no requerido, placeholder "Se calcula automáticamente").
+  - `defaultQuizParticipantColumns()`: devuelve `["Nombre completo", "Cédula", "Firma"]`.
+  - `computeQuizScore(questions, answers)`: devuelve `{ correct, total, percent }`.
+
+- `src/components/views/templates-view.tsx`:
+  - Imports: añadido `HelpCircle`, `CheckCircle2` de lucide; `QuizQuestion` type; helpers de `@/lib/quiz`.
+  - `FIELD_TYPE_LABELS`: añadido `quiz: "Cuestionario (quiz)"`.
+  - `FIELD_TYPE_ICONS`: añadido `quiz: HelpCircle`.
+  - Card de plantilla: badge "Cuestionario" (ámbar) cuando `isQuizTemplate(t.name)` es true.
+  - `runAutoDetect`: si el nombre coincide con inducción/reinducción, llama `buildQuizField()` con el texto extraído, añade el campo quiz, el campo "Calificación" y un campo "participants" con columnas por defecto `["Nombre completo", "Cédula", "Firma"]` (si no existe ya). Toast informativo con el número de preguntas detectadas.
+  - `handleSubmit`: validación de preguntas del quiz (mínimo 1 pregunta, cada pregunta con texto y ≥2 opciones no vacías). Serializa `questions` al guardar.
+  - Render del field editor: añadido bloque `field.type === "quiz"` → renderiza `<QuizQuestionsEditor>`.
+  - Nuevo componente `QuizQuestionsEditor`: editor visual donde cada pregunta muestra su texto (Textarea) + opciones con letra (a, b, c...), un botón circular verde para marcar la respuesta correcta, añadir/quitar opciones (mín 2, máx 10), añadir/quitar preguntas.
+
+- `src/components/views/forms-view.tsx`:
+  - Imports: `isQuizTemplate`, `computeQuizScore`, `defaultQuizParticipantColumns` de `@/lib/quiz`; tipo `QuizQuestion`.
+  - `FormFillerSheet`: detecta `isQuiz`, encuentra `quizField` y `calificacionField`.
+  - `setValue()`: cuando cambia una respuesta del quiz (clave `${quizField.id}__qN`), recalcula el score y lo escribe en `calificacionField.id` con formato `"75% (3/4)"`.
+  - `validate()`: para campos "quiz" verifica que cada pregunta tenga respuesta; salta la validación del campo "Calificación" (es auto-calculado).
+  - `handleSave()`: antes de guardar, serializa las respuestas del quiz como JSON en `data[quizField.id]` con estructura `[{ n, prompt, selected, correct }]` para que el PDF pueda renderizarlas.
+  - Render del formulario: para el campo "Calificación" renderiza `<CalificacionField>` (read-only, muestra el porcentaje con colores verde/ámbar/rojo según el score). Para el campo "quiz" renderiza `<QuizRenderer>`.
+  - Nuevo componente `QuizRenderer`: muestra cada pregunta con su número, las opciones como botones con letra (a-j) que se colorean de azul al seleccionarse, y un contador "X/Y respondidas".
+  - Nuevo componente `CalificacionField`: caja read-only con el porcentaje grande, badge "Automático", colores según el score (≥70% verde con ✓, 50-69% ámbar "En recuperación", <50% rojo "Reprobado").
+
+- `src/lib/pdf-overlay.ts`:
+  - Nuevo helper `formatQuizValueForPdf(value)`: parsea el JSON del quiz y lo convierte en texto `"1. pregunta → respuesta [✓/✗]"` multilínea.
+  - Switch principal (línea 183): añadido `case "quiz":` que dibuja cada línea con `drawTextWrapped`.
+  - Switch del renderer fallback (línea 545): añadido `else if (field.type === "quiz")` que dibuja las líneas con wrapping.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `injectFieldValue`: añadido `case "quiz"` que llama a `formatQuizValueForDocx(value)` (formato `"1. pregunta → respuesta [CORRECTA/INCORRECTA]"`) e inyecta en la celda con `injectTextIntoCell` (preserva saltos de línea con `<br>`).
+  - Nuevas funciones helper `formatQuizValueForDocx()` e `injectTextIntoCell()`.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos (solo los preexistentes en `src/lib/auth.ts`).
+  - `npx next build` → "Compiled successfully in 20.0s".
+  - Dev server reiniciado (limpié .next + node_modules/.cache) → HTTP 200 en `/`.
+
+Stage Summary:
+- Detección automática: cuando el nombre de la plantilla contiene "inducción" o "reinducción" (sin tildes), al subir el archivo el sistema extrae las preguntas (líneas numeradas 1. 2. 3...) y sus opciones (líneas con letra a) b) c...), y crea automáticamente:
+  · Un campo "Cuestionario" (tipo quiz) con todas las preguntas detectadas.
+  · Un campo "Calificación" (auto-calculado, read-only).
+  · Un campo "Participantes" con columnas por defecto: Nombre completo, Cédula, Firma.
+- Editor de plantilla: el admin puede editar las preguntas, añadir/quitar opciones, y marcar la respuesta correcta con un botón circular verde (✓).
+- Diligenciar formulario: cada pregunta muestra sus opciones como botones con letras (a, b, c...). Al seleccionar una opción, el campo "Calificación" se actualiza en vivo mostrando el porcentaje (formato "75% (3/4)") con colores:
+  · ≥70%: verde con ✓ (aprobado)
+  · 50-69%: ámbar "En recuperación"
+  · <50%: rojo "Reprobado"
+- PDF: el cuestionario se renderiza como texto con cada pregunta, la respuesta seleccionada, y marca [✓/✗] (o [CORRECTA/INCORRECTA] en DOCX). La calificación se muestra en su campo.
+- Sin migración de DB: todo el estado del quiz vive en el JSON de `fields` (columna `fields` ya existente). El flag "es quiz" se deriva del nombre en runtime.
+- Próximo paso: el usuario debe recargar la app (hard refresh Ctrl+Shift+R). Como admin: subir una plantilla cuyo nombre contenga "inducción" o "reinducción" (ej: "Formato de Inducción SST"). El sistema extraerá las preguntas automáticamente. Revisar/marcar las respuestas correctas en el editor. Guardar. Luego diligenciar el formulario y verificar que la calificación se calcula en vivo.

@@ -34,7 +34,16 @@ export type FieldType =
   | "activity" // lista desplegable de actividades
   | "signature" // firma (lápiz óptico o firma digital cargada)
   | "image" // foto / imagen subida por el usuario (cámara o galería)
-  | "participants"; // tabla de múltiples participantes (N filas)
+  | "participants" // tabla de múltiples participantes (N filas)
+  | "quiz"; // cuestionario: preguntas (numeradas) con opciones (letras) y respuesta correcta
+
+/** Pregunta de un cuestionario (campo tipo 'quiz') */
+export type QuizQuestion = {
+  prompt: string;
+  options: string[];
+  /** Índice (0-based) de la opción correcta dentro de `options` */
+  correctIndex: number;
+};
 
 /** Definición de un campo dentro de una plantilla */
 export type TemplateField = {
@@ -54,6 +63,11 @@ export type TemplateField = {
    * campo de firma al diligenciar.
    */
   columns?: string[];
+  /**
+   * Solo para tipo 'quiz': lista de preguntas con sus opciones y
+   * el índice de la respuesta correcta.
+   */
+  questions?: QuizQuestion[];
   /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento

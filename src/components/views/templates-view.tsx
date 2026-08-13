@@ -62,10 +62,18 @@ import {
   Sparkles,
   Users,
   Image as ImageIcon,
+  HelpCircle,
+  CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { DocumentTemplate, FieldType, TemplateField } from "@/lib/types";
+import type { DocumentTemplate, FieldType, TemplateField, QuizQuestion } from "@/lib/types";
 import { TEMPLATE_ICON_OPTIONS, getIcon } from "@/lib/icons";
+import {
+  isQuizTemplate,
+  buildQuizField,
+  buildCalificacionField,
+  defaultQuizParticipantColumns,
+} from "@/lib/quiz";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
@@ -81,6 +89,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   signature: "Firma (lápiz óptico o digital)",
   image: "Imagen / Foto (cámara o galería)",
   participants: "Tabla de participantes",
+  quiz: "Cuestionario (quiz)",
 };
 
 const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
@@ -97,6 +106,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   signature: Pen,
   image: ImageIcon,
   participants: Users,
+  quiz: HelpCircle,
 };
 
 export function TemplatesView() {
@@ -153,6 +163,15 @@ export function TemplatesView() {
                     <Badge variant="secondary" className="text-xs">
                       {t.fields.length} campos
                     </Badge>
+                    {isQuizTemplate(t.name) && (
+                      <Badge
+                        variant="secondary"
+                        className="text-xs bg-amber-100 text-amber-900 border border-amber-200 gap-1"
+                      >
+                        <HelpCircle className="size-3" />
+                        Cuestionario
+                      </Badge>
+                    )}
                   </div>
                   {t.description && (
                     <p className="text-sm text-muted-foreground line-clamp-2 mt-0.5">
@@ -345,9 +364,78 @@ function TemplateDialog({
       const result = await parseTemplateFields(file);
       setParseSource(result.source);
       setParseWarnings(result.warnings);
-      if (result.fields.length > 0) {
-        // Si ya había campos manuales, los conservamos y agregamos los nuevos
-        // evitando duplicados por etiqueta
+      // Si el nombre de la plantilla contiene "inducción" o "reinducción",
+      // extraemos las preguntas (numeradas) y opciones (letras) del texto
+      // y construimos un campo tipo "quiz". También añadimos un campo
+      // "Calificación" (auto-calculado) y, si no hay tabla de participantes,
+      // una con las columnas por defecto: Nombre, Cédula, Firma.
+      const isQuiz = isQuizTemplate(name || file.name);
+      if (isQuiz) {
+        const quizField = buildQuizField(result.extractedText, "Cuestionario");
+        setFields((prev) => {
+          const next = [...prev];
+          // Evitar duplicar el campo quiz si ya existe
+          if (!next.some((f) => f.type === "quiz") && quizField) {
+            next.push(quizField);
+          }
+          // Añadir "Calificación" si no existe ya
+          if (!next.some((f) => /calificacion/i.test(f.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "")))) {
+            next.push(buildCalificacionField());
+          }
+          // Asegurar tabla de participantes con columnas por defecto
+          if (!next.some((f) => f.type === "participants")) {
+            next.push({
+              id: crypto.randomUUID(),
+              label: "Participantes",
+              type: "participants",
+              required: true,
+              columns: defaultQuizParticipantColumns(),
+            });
+          } else {
+            // Si ya existe, asegurar que tenga las columnas por defecto
+            const pIdx = next.findIndex((f) => f.type === "participants");
+            if (pIdx !== -1 && (!next[pIdx].columns || next[pIdx].columns!.length === 0)) {
+              next[pIdx] = { ...next[pIdx], columns: defaultQuizParticipantColumns() };
+            }
+          }
+          return next;
+        });
+        if (quizField) {
+          toast.success(
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s). ` +
+            `Marca la respuesta correcta en cada una.`
+          );
+        } else {
+          toast.info(
+            "Plantilla marcada como cuestionario, pero no se detectaron preguntas numeradas. " +
+            "Puedes agregarlas manualmente abajo."
+          );
+        }
+        // También conservamos los campos detectados por el parser (si los hay)
+        if (result.fields.length > 0) {
+          setFields((prev) => {
+            const existing = new Set(
+              prev.map((f) =>
+                f.label
+                  .toLowerCase()
+                  .normalize("NFD")
+                  .replace(/[\u0300-\u036f]/g, "")
+                  .trim()
+              )
+            );
+            const nuevos = result.fields.filter((f) => {
+              const k = f.label
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .trim();
+              return !existing.has(k);
+            });
+            return [...prev, ...nuevos];
+          });
+        }
+      } else if (result.fields.length > 0) {
+        // Plantilla normal: usar el comportamiento estándar
         setFields((prev) => {
           const existing = new Set(
             prev.map((f) =>
@@ -472,6 +560,20 @@ function TemplateDialog({
       toast.error("Los campos tipo lista deben tener al menos una opción");
       return;
     }
+    // Validar preguntas del cuestionario
+    const quizField = fields.find((f) => f.type === "quiz");
+    if (quizField) {
+      const qs = quizField.questions ?? [];
+      if (qs.length === 0) {
+        toast.error("El cuestionario debe tener al menos una pregunta");
+        return;
+      }
+      const badQ = qs.find((q) => !q.prompt.trim() || q.options.length < 2 || q.options.some((o) => !o.trim()));
+      if (badQ) {
+        toast.error("Cada pregunta del cuestionario debe tener texto y al menos 2 opciones no vacías");
+        return;
+      }
+    }
     onSubmit({
       name: name.trim(),
       description: description.trim(),
@@ -486,6 +588,14 @@ function TemplateDialog({
         options:
           f.type === "select"
             ? (f.options ?? []).map((o) => o.trim()).filter(Boolean)
+            : undefined,
+        questions:
+          f.type === "quiz"
+            ? (f.questions ?? []).map((q) => ({
+                prompt: q.prompt.trim(),
+                options: q.options.map((o) => o.trim()).filter(Boolean),
+                correctIndex: Math.min(q.correctIndex, q.options.length - 1),
+              }))
             : undefined,
       })),
     });
@@ -884,6 +994,13 @@ function FieldEditor({
               onChange={(columns) => onChange({ columns })}
             />
           )}
+
+          {field.type === "quiz" && (
+            <QuizQuestionsEditor
+              questions={field.questions ?? []}
+              onChange={(questions) => onChange({ questions })}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -973,6 +1090,173 @@ function ParticipantsColumnsEditor({
           Sin columnas. Agrega al menos una (ej: &quot;Nombre&quot;).
         </p>
       )}
+    </div>
+  );
+}
+
+// ============================================================
+// Editor de preguntas para campo tipo "quiz"
+// ============================================================
+function QuizQuestionsEditor({
+  questions,
+  onChange,
+}: {
+  questions: QuizQuestion[];
+  onChange: (qs: QuizQuestion[]) => void;
+}) {
+  function updateQuestion(idx: number, patch: Partial<QuizQuestion>) {
+    const next = questions.map((q, i) => (i === idx ? { ...q, ...patch } : q));
+    onChange(next);
+  }
+
+  function addQuestion() {
+    onChange([
+      ...questions,
+      { prompt: "", options: ["", ""], correctIndex: 0 },
+    ]);
+  }
+
+  function removeQuestion(idx: number) {
+    onChange(questions.filter((_, i) => i !== idx));
+  }
+
+  function addOption(qIdx: number) {
+    const q = questions[qIdx];
+    if (!q) return;
+    const newOptions = [...q.options, ""];
+    updateQuestion(qIdx, { options: newOptions });
+  }
+
+  function updateOption(qIdx: number, optIdx: number, val: string) {
+    const q = questions[qIdx];
+    if (!q) return;
+    const newOptions = q.options.map((o, i) => (i === optIdx ? val : o));
+    updateQuestion(qIdx, { options: newOptions });
+  }
+
+  function removeOption(qIdx: number, optIdx: number) {
+    const q = questions[qIdx];
+    if (!q || q.options.length <= 2) return; // mínimo 2 opciones
+    const newOptions = q.options.filter((_, i) => i !== optIdx);
+    let newCorrect = q.correctIndex;
+    if (optIdx === q.correctIndex) newCorrect = 0;
+    else if (optIdx < q.correctIndex) newCorrect = q.correctIndex - 1;
+    updateQuestion(qIdx, { options: newOptions, correctIndex: newCorrect });
+  }
+
+  function setCorrect(qIdx: number, optIdx: number) {
+    updateQuestion(qIdx, { correctIndex: optIdx });
+  }
+
+  const LETTERS = "abcdefghij";
+
+  return (
+    <div className="space-y-2 rounded-md border border-[#C9D6E5] bg-brand-gradient-soft/40 p-2">
+      <p className="text-xs text-muted-foreground">
+        Preguntas del cuestionario. Marca con ✓ la opción correcta de cada
+        pregunta. Al diligenciar, el sistema calculará automáticamente el
+        porcentaje de aciertos en el campo &quot;Calificación&quot;.
+      </p>
+
+      {questions.length === 0 && (
+        <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-1">
+          Aún no hay preguntas. Toca &quot;Añadir pregunta&quot; para crear la
+          primera.
+        </p>
+      )}
+
+      {questions.map((q, qIdx) => (
+        <div
+          key={qIdx}
+          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5"
+        >
+          <div className="flex items-start gap-2">
+            <span className="text-xs font-bold text-[#105090] mt-1.5 shrink-0">
+              {qIdx + 1}.
+            </span>
+            <Textarea
+              value={q.prompt}
+              onChange={(e) => updateQuestion(qIdx, { prompt: e.target.value })}
+              placeholder="Escribe la pregunta…"
+              rows={2}
+              className="text-xs flex-1"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-destructive shrink-0"
+              onClick={() => removeQuestion(qIdx)}
+              aria-label={`Eliminar pregunta ${qIdx + 1}`}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+
+          <div className="space-y-1 pl-4">
+            {q.options.map((opt, optIdx) => {
+              const isCorrect = q.correctIndex === optIdx;
+              return (
+                <div key={optIdx} className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCorrect(qIdx, optIdx)}
+                    className={`shrink-0 size-6 rounded-full flex items-center justify-center text-[11px] font-bold border transition-colors ${
+                      isCorrect
+                        ? "bg-green-600 text-white border-green-600"
+                        : "bg-white text-muted-foreground border-[#C9D6E5] hover:border-green-500"
+                    }`}
+                    aria-label={`Marcar opción ${LETTERS[optIdx]} como correcta`}
+                    title={isCorrect ? "Respuesta correcta" : "Marcar como correcta"}
+                  >
+                    {isCorrect ? <CheckCircle2 className="size-3.5" /> : LETTERS[optIdx]}
+                  </button>
+                  <Input
+                    value={opt}
+                    onChange={(e) => updateOption(qIdx, optIdx, e.target.value)}
+                    placeholder={`Opción ${LETTERS[optIdx]}`}
+                    className="h-7 text-xs flex-1"
+                  />
+                  {q.options.length > 2 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-1.5 text-destructive shrink-0"
+                      onClick={() => removeOption(qIdx, optIdx)}
+                      aria-label={`Quitar opción ${LETTERS[optIdx]}`}
+                    >
+                      <X className="size-3" />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs text-[#105090]"
+              onClick={() => addOption(qIdx)}
+              disabled={q.options.length >= 10}
+            >
+              <Plus className="size-3" />
+              Añadir opción
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+        onClick={addQuestion}
+      >
+        <Plus className="size-3.5" />
+        Añadir pregunta
+      </Button>
     </div>
   );
 }

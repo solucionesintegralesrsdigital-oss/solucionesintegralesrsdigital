@@ -223,6 +223,27 @@ async function drawFieldValueOnPage(
       );
       break;
     }
+    case "quiz": {
+      // Dibujar cada pregunta con su respuesta y marca de correcto/incorrecto
+      const quizText = formatQuizValueForPdf(value);
+      const quizLines = quizText.split("\n");
+      let quizY = valueY + 8;
+      for (const ln of quizLines) {
+        if (quizY < 30) break; // límite inferior de la página
+        drawTextWrapped(
+          page,
+          ln,
+          valueX,
+          quizY,
+          maxWidth,
+          10,
+          font,
+          rgb(0, 0, 0)
+        );
+        quizY -= 14;
+      }
+      break;
+    }
     default: {
       // Texto: dibujar el valor con wrapping
       const displayValue = formatValueForPdf(value);
@@ -521,6 +542,24 @@ async function appendAdditionalInfoPage(
         }
         y -= 4;
       }
+    } else if (field.type === "quiz") {
+      // Renderizar el cuestionario: cada pregunta con su respuesta
+      const quizText = formatQuizValueForPdf(value);
+      const quizLines = quizText.split("\n");
+      for (const ln of quizLines) {
+        const wrapped = wrapText(ln, pageWidth - 2 * margin, 10, font);
+        for (const w of wrapped) {
+          if (y < margin) break;
+          page.drawText(w, {
+            x: margin,
+            y,
+            size: 10,
+            font,
+            color: rgb(0, 0, 0),
+          });
+          y -= 14;
+        }
+      }
     } else {
       const lines = wrapText(
         formatValueForPdf(value),
@@ -569,6 +608,33 @@ function formatValueForPdf(value: string): string {
   if (!value) return "";
   // Reemplazar saltos de línea por espacios para texto simple
   return value.replace(/\r?\n/g, " · ");
+}
+
+/**
+ * Formatea el valor de un campo tipo "quiz" para el PDF.
+ * El valor almacenado es un JSON string con la estructura:
+ *   [{ n, prompt, selected, correct }, ...]
+ * Lo convierte a texto legible: "1. pregunta → respuesta (✓/✗)".
+ */
+function formatQuizValueForPdf(value: string): string {
+  if (!value) return "";
+  try {
+    const answers = JSON.parse(value) as Array<{
+      n: number;
+      prompt: string;
+      selected: string;
+      correct: boolean;
+    }>;
+    if (!Array.isArray(answers) || answers.length === 0) return "";
+    return answers
+      .map(
+        (a) =>
+          `${a.n}. ${a.prompt} → ${a.selected} [${a.correct ? "✓" : "✗"}]`
+      )
+      .join("\n");
+  } catch {
+    return formatValueForPdf(value);
+  }
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

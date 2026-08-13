@@ -60,6 +60,12 @@ import { buildSubmissionFileName } from "@/lib/pdf-generator";
 import { generateFilledPdf } from "@/lib/pdf-overlay";
 import { SignaturePad } from "@/components/signature-pad";
 import { ImageUploader } from "@/components/image-uploader";
+import {
+  isQuizTemplate,
+  computeQuizScore,
+  defaultQuizParticipantColumns,
+} from "@/lib/quiz";
+import type { QuizQuestion } from "@/lib/types";
 
 /**
  * Parsea el valor de un campo "participants" (JSON string) a un array
@@ -287,8 +293,51 @@ function FormFillSheet({
 
   const Icon = getIcon(template.icon);
 
+  // ¿La plantilla es un cuestionario (inducción/reinducción)?
+  const isQuiz = isQuizTemplate(template.name);
+  // Campo de tipo quiz (si existe)
+  const quizField = template.fields.find((f) => f.type === "quiz");
+  // Campo "Calificación" (cualquier etiqueta que coincida)
+  const calificacionField = template.fields.find((f) =>
+    /calificacion/i.test(
+      f.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    )
+  );
+
+  /**
+   * Calcula el porcentaje de aciertos del cuestionario a partir de
+   * los valores actuales del formulario y lo escribe en el campo
+   * "Calificación" (si existe). Se llama cada vez que cambia una
+   * respuesta del quiz.
+   */
+  function recomputeScore(nextValues: Record<string, string>) {
+    if (!quizField || !calificacionField) return;
+    const questions: QuizQuestion[] = quizField.questions ?? [];
+    if (questions.length === 0) return;
+    const answers: Record<number, number> = {};
+    for (let i = 0; i < questions.length; i++) {
+      const raw = nextValues[`${quizField.id}__q${i}`];
+      if (raw !== undefined && raw !== "") {
+        answers[i] = parseInt(raw, 10);
+      }
+    }
+    const { correct, total, percent } = computeQuizScore(questions, answers);
+    const scoreText = `${percent}% (${correct}/${total})`;
+    return scoreText;
+  }
+
   function setValue(fieldId: string, value: string) {
-    setValues((v) => ({ ...v, [fieldId]: value }));
+    setValues((v) => {
+      const next = { ...v, [fieldId]: value };
+      // Si cambió una respuesta del quiz, recalcular la calificación
+      if (quizField && calificacionField && fieldId.startsWith(`${quizField.id}__q`)) {
+        const score = recomputeScore(next);
+        if (score !== undefined) {
+          next[calificacionField.id] = score;
+        }
+      }
+      return next;
+    });
   }
 
   function resetForm() {
@@ -307,6 +356,21 @@ function FormFillSheet({
         }
         continue;
       }
+      if (f.type === "quiz") {
+        const qs = f.questions ?? [];
+        if (qs.length === 0) {
+          return `El campo "${f.label}" no tiene preguntas definidas`;
+        }
+        for (let i = 0; i < qs.length; i++) {
+          const ans = values[`${f.id}__q${i}`];
+          if (ans === undefined || ans === "") {
+            return `Responde la pregunta ${i + 1} del cuestionario`;
+          }
+        }
+        continue;
+      }
+      // El campo "Calificación" es auto-calculado, no validar
+      if (calificacionField && f.id === calificacionField.id) continue;
       if (f.type === "image" || f.type === "signature") {
         // Para imágenes/firmas el valor es un data URL; basta con
         // comprobar que no esté vacío y empiece con "data:image".
@@ -329,10 +393,32 @@ function FormFillSheet({
       return;
     }
 
+    // Construir el payload de datos. Para los campos tipo "quiz",
+    // serializamos las respuestas como un JSON legible en values[fieldId]
+    // (además de las claves __q0, __q1 que usa el renderer).
+    const finalData: Record<string, string> = { ...values };
+    if (quizField) {
+      const qs = quizField.questions ?? [];
+      const answers: Array<{ n: number; prompt: string; selected: string; correct: boolean }> = [];
+      for (let i = 0; i < qs.length; i++) {
+        const ansIdx = values[`${quizField.id}__q${i}`];
+        if (ansIdx !== undefined && ansIdx !== "") {
+          const idx = parseInt(ansIdx, 10);
+          answers.push({
+            n: i + 1,
+            prompt: qs[i].prompt,
+            selected: qs[i].options[idx] ?? "",
+            correct: idx === qs[i].correctIndex,
+          });
+        }
+      }
+      finalData[quizField.id] = JSON.stringify(answers);
+    }
+
     const submission = await addSubmission({
       templateId: template.id,
       templateName: template.name,
-      data: values,
+      data: finalData,
     });
 
     if (!submission) {
@@ -576,16 +662,41 @@ function FormFillSheet({
               )}
           </div>
 
-          {template.fields.map((field) => (
-            <FieldRenderer
-              key={field.id}
-              field={field}
-              value={values[field.id] ?? ""}
-              onChange={(v) => setValue(field.id, v)}
-              companies={companies}
-              activities={activities}
-            />
-          ))}
+          {template.fields.map((field) => {
+            // El campo "Calificación" se renderiza como read-only
+            // con el porcentaje calculado en vivo.
+            if (calificacionField && field.id === calificacionField.id) {
+              return (
+                <CalificacionField
+                  key={field.id}
+                  field={field}
+                  value={values[field.id] ?? ""}
+                />
+              );
+            }
+            // El campo "quiz" tiene un renderer dedicado que maneja
+            // múltiples respuestas (una por pregunta).
+            if (field.type === "quiz") {
+              return (
+                <QuizRenderer
+                  key={field.id}
+                  field={field}
+                  values={values}
+                  setValue={setValue}
+                />
+              );
+            }
+            return (
+              <FieldRenderer
+                key={field.id}
+                field={field}
+                value={values[field.id] ?? ""}
+                onChange={(v) => setValue(field.id, v)}
+                companies={companies}
+                activities={activities}
+              />
+            );
+          })}
         </div>
 
         <div className="border-t border-[#C9D6E5] p-3 bg-white space-y-2">
@@ -992,6 +1103,171 @@ function ParticipantsEditor({
           Se requiere al menos un participante.
         </p>
       )}
+    </div>
+  );
+}
+
+// ============================================================
+// Renderer del cuestionario (campo tipo "quiz")
+// ============================================================
+function QuizRenderer({
+  field,
+  values,
+  setValue,
+}: {
+  field: TemplateField;
+  values: Record<string, string>;
+  setValue: (fieldId: string, value: string) => void;
+}) {
+  const questions = field.questions ?? [];
+  if (questions.length === 0) {
+    return (
+      <div className="space-y-1.5">
+        <Label className="text-sm font-medium">{field.label}</Label>
+        <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-2">
+          Este cuestionario no tiene preguntas definidas. Edita la plantilla
+          para agregarlas.
+        </p>
+      </div>
+    );
+  }
+
+  const LETTERS = "abcdefghij";
+  let answeredCount = 0;
+  for (let i = 0; i < questions.length; i++) {
+    if (values[`${field.id}__q${i}`] !== undefined && values[`${field.id}__q${i}`] !== "") {
+      answeredCount++;
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <Label className="text-sm font-medium flex items-center gap-1.5">
+          <Users className="size-4 text-[#105090]" />
+          {field.label}
+          {field.required && <span className="text-destructive">*</span>}
+        </Label>
+        <Badge variant="secondary" className="text-xs">
+          {answeredCount}/{questions.length} respondidas
+        </Badge>
+      </div>
+      <div className="space-y-2">
+        {questions.map((q, qIdx) => {
+          const answerKey = `${field.id}__q${qIdx}`;
+          const currentAns = values[answerKey];
+          const selectedIdx = currentAns !== undefined && currentAns !== "" ? parseInt(currentAns, 10) : -1;
+          return (
+            <div
+              key={qIdx}
+              className="rounded-md border border-[#C9D6E5] bg-white p-2.5 space-y-1.5"
+            >
+              <p className="text-sm font-medium flex items-start gap-1.5">
+                <span className="text-[#105090] font-bold shrink-0">
+                  {qIdx + 1}.
+                </span>
+                <span className="flex-1">{q.prompt}</span>
+              </p>
+              <div className="space-y-1 pl-5">
+                {q.options.map((opt, optIdx) => {
+                  const isSelected = selectedIdx === optIdx;
+                  return (
+                    <button
+                      key={optIdx}
+                      type="button"
+                      onClick={() => setValue(answerKey, String(optIdx))}
+                      className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
+                        isSelected
+                          ? "bg-[#105090] text-white border-[#105090]"
+                          : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
+                      }`}
+                    >
+                      <span
+                        className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                          isSelected
+                            ? "bg-white text-[#105090]"
+                            : "bg-brand-gradient-soft text-[#105090]"
+                        }`}
+                      >
+                        {LETTERS[optIdx]}
+                      </span>
+                      <span className="flex-1">{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Campo "Calificación" (read-only, auto-calculado)
+// ============================================================
+function CalificacionField({
+  field,
+  value,
+}: {
+  field: TemplateField;
+  value: string;
+}) {
+  // Extraer el porcentaje del valor (formato "75% (3/4)") si existe
+  const percentMatch = value.match(/^(\d+)%/);
+  const percent = percentMatch ? parseInt(percentMatch[1], 10) : 0;
+  const hasValue = value.trim().length > 0;
+
+  return (
+    <div className="space-y-1.5">
+      <Label className="text-sm font-medium flex items-center gap-1">
+        {field.label}
+        <Badge
+          variant="secondary"
+          className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 ml-1"
+        >
+          Automático
+        </Badge>
+      </Label>
+      <div
+        className={`rounded-md border-2 p-3 ${
+          hasValue
+            ? percent >= 70
+              ? "border-green-300 bg-green-50"
+              : percent >= 50
+              ? "border-amber-300 bg-amber-50"
+              : "border-red-300 bg-red-50"
+            : "border-[#C9D6E5] bg-muted/30"
+        }`}
+      >
+        {hasValue ? (
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-2xl font-bold text-brand-ink">
+                {percent}%
+              </p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {value.replace(/^\d+%\s*/, "")}
+              </p>
+            </div>
+            <div className="text-right">
+              {percent >= 70 ? (
+                <CheckCircle2 className="size-8 text-green-600" />
+              ) : (
+                <p className="text-xs font-medium text-muted-foreground">
+                  {percent >= 50 ? "En recuperación" : "Reprobado"}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground text-center">
+            Responde las preguntas del cuestionario para ver tu calificación
+          </p>
+        )}
+      </div>
+      <Input type="hidden" value={value} readOnly />
     </div>
   );
 }

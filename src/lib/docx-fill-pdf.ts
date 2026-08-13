@@ -623,6 +623,20 @@ function injectFieldValue(
     return;
   }
 
+  // Caso especial: quiz → inyectar como texto formateado (preguntas + respuestas + ✓/✗)
+  if (field.type === "quiz") {
+    const formatted = formatQuizValueForDocx(value);
+    const labelMatches = findCellsMatchingLabel(root, field.label);
+    if (labelMatches.length === 0) return;
+    for (const match of labelMatches) {
+      const targetCell = findTargetCellForLabel(root, tableModels, match);
+      if (!targetCell) continue;
+      injectTextIntoCell(targetCell, formatted);
+      break;
+    }
+    return;
+  }
+
   // Para "select": buscar la celda que contiene la opción
   // seleccionada y marcarla (✓ + resaltado)
   if (field.type === "select" && field.options && field.options.length > 0) {
@@ -644,6 +658,50 @@ function injectFieldValue(
     injectValueIntoCell(targetCell, field, value);
     // Solo inyectar en la primera coincidencia válida
     break;
+  }
+}
+
+/**
+ * Formatea el valor JSON de un campo "quiz" como texto legible
+ * para inyectar en el DOCX.
+ */
+function formatQuizValueForDocx(value: string): string {
+  if (!value) return "";
+  try {
+    const answers = JSON.parse(value) as Array<{
+      n: number;
+      prompt: string;
+      selected: string;
+      correct: boolean;
+    }>;
+    if (!Array.isArray(answers) || answers.length === 0) return "";
+    return answers
+      .map(
+        (a) =>
+          `${a.n}. ${a.prompt} → ${a.selected} [${a.correct ? "CORRECTA" : "INCORRECTA"}]`
+      )
+      .join("\n");
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Inyecta texto (posiblemente multilínea) en una celda, preservando
+ * el formato con saltos de línea.
+ */
+function injectTextIntoCell(
+  cell: HTMLTableCellElement,
+  text: string
+): void {
+  while (cell.firstChild) cell.removeChild(cell.firstChild);
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) cell.appendChild(document.createElement("br"));
+    const span = document.createElement("span");
+    span.className = "rs-filled-value";
+    span.textContent = lines[i];
+    cell.appendChild(span);
   }
 }
 
