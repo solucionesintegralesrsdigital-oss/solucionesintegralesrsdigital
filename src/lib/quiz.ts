@@ -7,10 +7,12 @@
 // contiene "inducción" o "reinducción" (case-insensitive,
 // ignorando tildes). En ese caso:
 //
-//   - Los ítems numerados (1., 2., 3... o 1), 2), ...) son
-//     las PREGUNTAS.
-//   - Los ítems con letras (a., b., c... o a), b), ...) son
-//     las OPCIONES de la pregunta inmediatamente anterior.
+//   - Las preguntas se detectan por líneas que terminan con "?"
+//     o ":" (formato típico de los DOCX de inducción colombianos).
+//     También se soporta el formato numerado (1., 2., 3...).
+//   - Las opciones son las líneas siguientes (no vacías, no
+//     preguntas, no encabezados de sección) hasta encontrar
+//     la siguiente pregunta o un separador.
 //   - La primera opción se marca como correcta por defecto;
 //     el administrador puede cambiarla en el editor.
 //   - En la zona de participantes, las columnas por defecto
@@ -33,33 +35,150 @@ export function isQuizTemplate(name: string): boolean {
   return /induccion|reinduccion/.test(normalized);
 }
 
-// Patrones para detectar preguntas y opciones
+// Patrones (fallback) para formato numerado/letrado clásico.
 // Pregunta: "1. ...", "1) ...", "1- ...", "1, ..."  (número seguido de puntuación)
 const QUESTION_RE = /^\s*(\d{1,3})\s*[.):,\-]\s+(.+)$/i;
 // Opción: "a. ...", "a) ...", "a- ...", "a, ...", "a)" (letra sola a-z)
 const OPTION_RE = /^\s*([a-zA-Z])\s*[.):,\-]\s+(.+)$/i;
 // Opción inline: detectar "a) ..." o "a. ..." dentro de una línea de texto
-// (para PDFs que extraen todo en una sola línea). Captura la letra y el texto
-// hasta la siguiente opción o el final de la línea.
-// Usamos (.+?) en lugar de [^a-j] para permitir mayúsculas iniciales.
 const INLINE_OPTION_RE = /(?:^|\s)([a-j])\s*[.):\-]\s+(.+?)(?=\s+[a-j]\s*[.):\-]|$)/gi;
+
+// ------------------------------------------------------------
+// Patrones para el FORMATO REAL de los DOCX de Inducción/Reinducción:
+// las preguntas NO llevan numeración, son líneas que terminan con
+// "?" o ":". Las opciones son las líneas siguientes.
+// ------------------------------------------------------------
+
+// Patrones de líneas que NO deben tratarse como pregunta ni como opción
+// (encabezados de sección, separadores, declaraciones, listas SI/NO...).
+const SKIP_PATTERNS: RegExp[] = [
+  /^marque con una x/i,
+  /^relaciona la letra/i,
+  /^doy constancia/i,
+  /^participantes/i,
+  /^talento humano/i,
+  /^\u00bfme fueron socializado/i, // "¿ME FUERON SOCIALIZADO..."
+  /^responsable de la actividad/i,
+  /^firma$/i,
+  /^fecha$/i,
+  /^calificaci[oó]n/i,
+  /^soluciones integrales/i,
+  /^si$/i,
+  /^no$/i,
+  /^nombres y apellidos$/i,
+  /^c[eé]dula$/i,
+];
+
+function isSkipLine(line: string): boolean {
+  return SKIP_PATTERNS.some((p) => p.test(line.trim()));
+}
+
+/**
+ * ¿Es una línea de pregunta en el formato "¿...?" o "statement:"?
+ * Requiere que termine con "?" o ":" y que no sea un patrón de salto.
+ */
+function isQuestionLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (isSkipLine(trimmed)) return false;
+  // Debe terminar con "?" o ":"
+  return /[?:]\s*$/.test(trimmed);
+}
+
+/**
+ * ¿Es una línea de opción válida? Cualquier línea no vacía que no sea
+ * pregunta, no sea patrón de salto, y no sea excesivamente larga
+ * (las opciones suelen ser frases cortas).
+ */
+function isOptionCandidate(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (isSkipLine(trimmed)) return false;
+  if (isQuestionLine(trimmed)) return false;
+  // Evitar capturar párrafos largos como opciones
+  if (trimmed.length > 200) return false;
+  return true;
+}
 
 /**
  * Extrae preguntas y opciones de un texto plano.
  *
- * Reglas:
- *   - Una línea que empieza con número → nueva pregunta.
- *   - Una línea que empieza con letra sola → opción de la pregunta actual.
- *   - Las líneas subsiguientes sin marcador se concatenan al texto de la
- *     pregunta u opción anterior (p. ej. preguntas largas que ocupan 2 líneas).
- *   - Si una pregunta no tiene opciones, se omite.
- *   - Si una línea de pregunta contiene opciones inline (ej: "1. ¿...? a) ... b) ..."),
- *     se separan automáticamente.
- *   - La respuesta correcta por defecto es la primera opción (índice 0);
- *     el administrador puede cambiarla en el editor.
+ * Estrategia:
+ *  1. Intenta primero el parser "formato libre" (preguntas terminadas en
+ *     "?" o ":", opciones = líneas siguientes). Es el formato real de los
+ *     DOCX de Inducción colombianos.
+ *  2. Si no encuentra nada, cae al parser "numerado/letrado" clásico
+ *     (1. 2. 3. / a. b. c.).
+ *
+ * Solo se conservan preguntas con ≥2 opciones.
+ * La respuesta correcta por defecto es la primera opción.
  */
 export function extractQuizFromText(text: string): QuizQuestion[] {
   if (!text) return [];
+
+  // 1) Intentar el parser de formato libre primero
+  const free = extractFreeFormat(text);
+  if (free.length > 0) return free;
+
+  // 2) Fallback: parser numerado/letrado clásico
+  return extractNumberedFormat(text);
+}
+
+/**
+ * Parser para el formato real de los DOCX de inducción:
+ *   - Pregunta: cualquier línea que termina con "?" o ":"
+ *   - Opciones: líneas siguientes (no vacías) hasta la siguiente pregunta
+ *     o un separador.
+ */
+function extractFreeFormat(text: string): QuizQuestion[] {
+  const questions: QuizQuestion[] = [];
+  // Normalizar y filtrar líneas vacías, pero conservar el orden.
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter((l) => l.length > 0);
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isQuestionLine(line)) {
+      const prompt = line;
+      const options: string[] = [];
+      let j = i + 1;
+      // Recoger opciones hasta la siguiente pregunta, separador, o límite
+      while (j < lines.length) {
+        const next = lines[j];
+        if (isQuestionLine(next)) break;
+        if (isSkipLine(next)) break;
+        if (!isOptionCandidate(next)) break;
+        options.push(next);
+        j++;
+        // Límite razonable: máximo 8 opciones por pregunta
+        if (options.length >= 8) break;
+      }
+      // Solo aceptar preguntas con ≥2 opciones
+      if (options.length >= 2) {
+        questions.push({
+          prompt,
+          options,
+          correctIndex: 0,
+        });
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  return questions;
+}
+
+/**
+ * Parser para el formato numerado/letrado clásico (fallback).
+ *   - Pregunta: "1. ...", "1) ...", etc.
+ *   - Opción:   "a. ...", "b) ...", etc.
+ *   - Opciones inline: "1. ¿Pregunta? a) ... b) ..."
+ */
+function extractNumberedFormat(text: string): QuizQuestion[] {
   const lines = text.split(/\r?\n/);
   const questions: QuizQuestion[] = [];
   let currentQ: { prompt: string; options: string[] } | null = null;
@@ -70,7 +189,7 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
       questions.push({
         prompt: currentQ.prompt.trim(),
         options: currentQ.options.map((o) => o.trim()).filter(Boolean),
-        correctIndex: 0, // por defecto la primera opción
+        correctIndex: 0,
       });
     }
     currentQ = null;
@@ -80,25 +199,18 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     if (!line.trim()) {
-      // línea en blanco: cierra la pregunta actual
       flushCurrent();
       continue;
     }
 
     const qm = line.match(QUESTION_RE);
     if (qm) {
-      // nueva pregunta
       flushCurrent();
       let promptText = qm[2].trim();
       const inlineOptions: string[] = [];
 
-      // Detectar opciones inline en la misma línea de la pregunta
-      // (ej: "1. ¿Pregunta? a) Opción A b) Opción B")
       const inlineMatches = [...promptText.matchAll(INLINE_OPTION_RE)];
       if (inlineMatches.length >= 2) {
-        // La pregunta es el texto antes de la primera opción inline.
-        // Usamos el índice del primer match (que incluye el espacio inicial)
-        // para cortar el prompt.
         const firstMatchIdx = inlineMatches[0].index ?? -1;
         if (firstMatchIdx >= 0) {
           promptText = promptText.substring(0, firstMatchIdx).trim();
@@ -109,22 +221,20 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
       }
 
       currentQ = { prompt: promptText, options: inlineOptions };
-      lastTarget = inlineOptions.length === 0
-        ? {
-            append: (s: string) => {
-              if (currentQ) currentQ.prompt += " " + s;
-            },
-          }
-        : null;
+      lastTarget =
+        inlineOptions.length === 0
+          ? {
+              append: (s: string) => {
+                if (currentQ) currentQ.prompt += " " + s;
+              },
+            }
+          : null;
       continue;
     }
 
     const om = line.match(OPTION_RE);
     if (om && currentQ) {
-      // nueva opción de la pregunta actual
       const letter = om[1].toLowerCase();
-      // Solo aceptamos letras a-j (máx 10 opciones) para evitar falsos
-      // positivos con palabras que empiezan por letra ("A continuación...")
       if (letter.length === 1 && letter >= "a" && letter <= "j") {
         currentQ.options.push(om[2].trim());
         lastTarget = {
@@ -138,14 +248,12 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
       }
     }
 
-    // línea sin marcador: concatenar al último target
     if (lastTarget && line.trim()) {
       lastTarget.append(line.trim());
     }
   }
   flushCurrent();
 
-  // Filtrar preguntas vacías o con menos de 2 opciones
   return questions.filter((q) => q.prompt && q.options.length >= 2);
 }
 

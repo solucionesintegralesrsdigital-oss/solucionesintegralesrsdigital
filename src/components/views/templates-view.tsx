@@ -413,7 +413,7 @@ function TemplateDialog({
           // lo del parser para evitar ruido.
         } else {
           toast.info(
-            "Plantilla marcada como cuestionario, pero no se detectaron preguntas numeradas. " +
+            "Plantilla marcada como cuestionario, pero no se detectaron preguntas con opciones. " +
             "Puedes agregarlas manualmente abajo."
           );
           // Si no se detectó el quiz, sí añadimos los campos del parser
