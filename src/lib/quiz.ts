@@ -5,20 +5,34 @@
 //
 // Una plantilla se considera cuestionario cuando su nombre
 // contiene "inducción" o "reinducción" (case-insensitive,
-// ignorando tildes). En ese caso:
+// ignorando tildes). En ese caso se detectan CUATRO tipos de
+// bloques dentro del documento:
 //
-//   - Las preguntas se detectan por líneas que terminan con "?"
-//     o ":" (formato típico de los DOCX de inducción colombianos).
-//     También se soporta el formato numerado (1., 2., 3...).
-//   - Las opciones son las líneas siguientes (no vacías, no
-//     preguntas, no encabezados de sección) hasta encontrar
-//     la siguiente pregunta o un separador.
-//   - La primera opción se marca como correcta por defecto;
-//     el administrador puede cambiarla en el editor.
-//   - En la zona de participantes, las columnas por defecto
-//     son: "Nombre completo", "Cédula", "Firma".
-//   - Se añade automáticamente un campo "Calificación" que
-//     muestra el porcentaje de respuestas correctas.
+//   1. Preguntas de opción múltiple (formato libre):
+//      líneas que terminan con "?" o ":", seguidas de líneas
+//      que son las opciones.
+//
+//   2. Secciones SI/NO: encabezados como
+//      "¿ME FUERON SOCIALIZADO LOS SIGUIENTES TEMAS?" o
+//      "TALENTO HUMANO" seguidos de "SI" y "NO" como
+//      cabeceras. Cada ítem siguiente (no vacío, no encabezado)
+//      se convierte en una pregunta con opciones ["Sí", "No"].
+//
+//   3. Declaración de compromiso: líneas que empiezan con
+//      "Doy constancia..." → pregunta con opciones
+//      ["Acepto", "No acepto"].
+//
+//   4. Sección de emparejamiento: encabezado "Relaciona la
+//      letra..." seguido de una mezcla de definiciones (líneas
+//      largas) y términos (líneas cortas). Cada definición se
+//      convierte en una pregunta con TODOS los términos como
+//      opciones. El administrador debe marcar la correcta.
+//
+// También se soporta el formato numerado/letrado clásico
+// (1. 2. 3. / a. b. c.) como fallback.
+//
+// En todos los casos, la primera opción se marca como correcta
+// por defecto; el administrador puede cambiarla en el editor.
 // ============================================================
 
 import type { QuizQuestion, TemplateField } from "@/lib/types";
@@ -36,28 +50,39 @@ export function isQuizTemplate(name: string): boolean {
 }
 
 // Patrones (fallback) para formato numerado/letrado clásico.
-// Pregunta: "1. ...", "1) ...", "1- ...", "1, ..."  (número seguido de puntuación)
 const QUESTION_RE = /^\s*(\d{1,3})\s*[.):,\-]\s+(.+)$/i;
-// Opción: "a. ...", "a) ...", "a- ...", "a, ...", "a)" (letra sola a-z)
 const OPTION_RE = /^\s*([a-zA-Z])\s*[.):,\-]\s+(.+)$/i;
-// Opción inline: detectar "a) ..." o "a. ..." dentro de una línea de texto
 const INLINE_OPTION_RE = /(?:^|\s)([a-j])\s*[.):\-]\s+(.+?)(?=\s+[a-j]\s*[.):\-]|$)/gi;
 
 // ------------------------------------------------------------
-// Patrones para el FORMATO REAL de los DOCX de Inducción/Reinducción:
-// las preguntas NO llevan numeración, son líneas que terminan con
-// "?" o ":". Las opciones son las líneas siguientes.
+// Patrones específicos para DOCX de Inducción/Reinducción
 // ------------------------------------------------------------
 
+// Encabezados que INICIAN una sección SI/NO.
+const YESNO_SECTION_HEADERS: RegExp[] = [
+  /^\u00bfme fueron socializado/i, // "¿ME FUERON SOCIALIZADO..."
+  /^talento humano/i,
+];
+
+// Encabezados que marcan el FIN de cualquier sección
+// (incluida SI/NO y emparejamiento).
+const SECTION_END_MARKERS: RegExp[] = [
+  /^participantes/i,
+  /^doy constancia/i,
+  /^relaciona la letra/i,
+  /^\u00bfme fueron socializado/i,
+  /^talento humano/i,
+];
+
 // Patrones de líneas que NO deben tratarse como pregunta ni como opción
-// (encabezados de sección, separadores, declaraciones, listas SI/NO...).
+// en el extractor libre (encabezados, separadores, cabeceras de tabla...).
 const SKIP_PATTERNS: RegExp[] = [
   /^marque con una x/i,
   /^relaciona la letra/i,
   /^doy constancia/i,
   /^participantes/i,
   /^talento humano/i,
-  /^\u00bfme fueron socializado/i, // "¿ME FUERON SOCIALIZADO..."
+  /^\u00bfme fueron socializado/i,
   /^responsable de la actividad/i,
   /^firma$/i,
   /^fecha$/i,
@@ -73,96 +98,235 @@ function isSkipLine(line: string): boolean {
   return SKIP_PATTERNS.some((p) => p.test(line.trim()));
 }
 
+function isYesNoHeader(line: string): boolean {
+  return YESNO_SECTION_HEADERS.some((p) => p.test(line.trim()));
+}
+
+function isSectionEnd(line: string): boolean {
+  return SECTION_END_MARKERS.some((p) => p.test(line.trim()));
+}
+
 /**
  * ¿Es una línea de pregunta en el formato "¿...?" o "statement:"?
- * Requiere que termine con "?" o ":" y que no sea un patrón de salto.
  */
 function isQuestionLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (isSkipLine(trimmed)) return false;
-  // Debe terminar con "?" o ":"
   return /[?:]\s*$/.test(trimmed);
 }
 
 /**
- * ¿Es una línea de opción válida? Cualquier línea no vacía que no sea
- * pregunta, no sea patrón de salto, y no sea excesivamente larga
- * (las opciones suelen ser frases cortas).
+ * ¿Es una línea de opción válida para el extractor libre?
  */
 function isOptionCandidate(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (isSkipLine(trimmed)) return false;
   if (isQuestionLine(trimmed)) return false;
-  // Evitar capturar párrafos largos como opciones
   if (trimmed.length > 200) return false;
   return true;
 }
 
 /**
+ * ¿Es una declaración de compromiso ("Doy constancia...")?
+ */
+function isDeclarationLine(line: string): boolean {
+  return /^doy constancia/i.test(line.trim());
+}
+
+/**
+ * ¿Es el encabezado de la sección de emparejamiento?
+ */
+function isMatchingHeader(line: string): boolean {
+  return /^relaciona la letra/i.test(line.trim());
+}
+
+// ============================================================
+// Extractor principal — combina los 4 tipos de bloques
+// ============================================================
+
+/**
  * Extrae preguntas y opciones de un texto plano.
  *
- * Estrategia:
- *  1. Intenta primero el parser "formato libre" (preguntas terminadas en
- *     "?" o ":", opciones = líneas siguientes). Es el formato real de los
- *     DOCX de Inducción colombianos.
- *  2. Si no encuentra nada, cae al parser "numerado/letrado" clásico
- *     (1. 2. 3. / a. b. c.).
+ * Recorre el texto y detecta, en orden:
+ *   - Sección de emparejamiento ("Relaciona la letra...")
+ *   - Declaración de compromiso ("Doy constancia...")
+ *   - Secciones SI/NO (encabezados específicos)
+ *   - Preguntas de opción múltiple (líneas con "?" o ":")
  *
- * Solo se conservan preguntas con ≥2 opciones.
- * La respuesta correcta por defecto es la primera opción.
+ * Si el extractor libre no encuentra nada, cae al parser
+ * numerado/letrado clásico como fallback.
  */
 export function extractQuizFromText(text: string): QuizQuestion[] {
   if (!text) return [];
 
-  // 1) Intentar el parser de formato libre primero
-  const free = extractFreeFormat(text);
-  if (free.length > 0) return free;
-
-  // 2) Fallback: parser numerado/letrado clásico
-  return extractNumberedFormat(text);
-}
-
-/**
- * Parser para el formato real de los DOCX de inducción:
- *   - Pregunta: cualquier línea que termina con "?" o ":"
- *   - Opciones: líneas siguientes (no vacías) hasta la siguiente pregunta
- *     o un separador.
- */
-function extractFreeFormat(text: string): QuizQuestion[] {
-  const questions: QuizQuestion[] = [];
-  // Normalizar y filtrar líneas vacías, pero conservar el orden.
+  // Normalizar líneas: colapsar espacios, eliminar vacías
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, " ").trim())
     .filter((l) => l.length > 0);
 
+  // Identificar rangos de líneas que pertenecen a secciones SI/NO
+  // y a la sección de emparejamiento, para que el extractor libre
+  // las ignore (las procesan sus extractores específicos).
+  const yesNoRanges: Array<[number, number]> = [];
+  const matchRange: Array<[number, number]> = [];
   let i = 0;
   while (i < lines.length) {
+    const line = lines[i];
+    if (isMatchingHeader(line)) {
+      const start = i + 1;
+      let end = start;
+      while (end < lines.length && !isSectionEnd(lines[end])) end++;
+      matchRange.push([start, end]);
+      i = end;
+      continue;
+    }
+    if (isYesNoHeader(line)) {
+      const start = i + 1;
+      let end = start;
+      while (end < lines.length && !isSectionEnd(lines[end])) end++;
+      yesNoRanges.push([start, end]);
+      i = end;
+      continue;
+    }
+    i++;
+  }
+
+  const isInYesNoSection = (idx: number) =>
+    yesNoRanges.some(([a, b]) => idx >= a && idx < b);
+  const isInMatchSection = (idx: number) =>
+    matchRange.some(([a, b]) => idx >= a && idx < b);
+
+  // 1) Preguntas de opción múltiple (formato libre), ignorando
+  //    las líneas dentro de secciones SI/NO y emparejamiento.
+  const freeQuestions = extractFreeFormat(lines, isInYesNoSection, isInMatchSection);
+
+  // 2) Preguntas SI/NO
+  const yesNoQuestions: QuizQuestion[] = [];
+  for (const [start, end] of yesNoRanges) {
+    for (let k = start; k < end; k++) {
+      const line = lines[k];
+      if (!line) continue;
+      // Saltar cabeceras SI/NO repetidas dentro de la sección
+      if (/^si$/i.test(line) || /^no$/i.test(line)) continue;
+      // Saltar encabezados y separadores
+      if (isSkipLine(line)) continue;
+      // Tomar la línea como pregunta SI/NO
+      yesNoQuestions.push({
+        prompt: line,
+        options: ["Sí", "No"],
+        correctIndex: 0,
+      });
+    }
+  }
+
+  // 3) Declaración de compromiso
+  const declarationQuestions: QuizQuestion[] = [];
+  for (const line of lines) {
+    if (isDeclarationLine(line)) {
+      declarationQuestions.push({
+        prompt: line,
+        options: ["Acepto", "No acepto"],
+        correctIndex: 0,
+      });
+    }
+  }
+
+  // 4) Sección de emparejamiento
+  const matchingQuestions: QuizQuestion[] = [];
+  for (const [start, end] of matchRange) {
+    const sectionLines = lines.slice(start, end).filter((l) => {
+      if (!l) return false;
+      if (isSkipLine(l)) return false;
+      return true;
+    });
+    // Heurística: las definiciones son largas (>60 chars), los términos cortos.
+    // También detectamos patrones comunes en definiciones ("Es ", "Son ",
+    // "Documento ", "Medidas ", "Son los medios ").
+    const terms: string[] = [];
+    const definitions: string[] = [];
+    for (const l of sectionLines) {
+      const isDefLike =
+        /^(es\s+|son\s+|documento\s+|medidas\s+|son los medios\s+|es una\s+|es un\s+)/i.test(l) ||
+        l.length > 60;
+      if (isDefLike) definitions.push(l);
+      else terms.push(l);
+    }
+    // Solo generar preguntas si hay al menos 2 términos y 1 definición
+    if (terms.length >= 2 && definitions.length >= 1) {
+      for (const def of definitions) {
+        matchingQuestions.push({
+          prompt: `Relaciona la letra correspondiente: "${def}"`,
+          options: terms,
+          correctIndex: 0, // el admin debe marcar la correcta
+        });
+      }
+    }
+  }
+
+  // Combinar todas las preguntas, eliminando duplicados por prompt
+  const all = [
+    ...freeQuestions,
+    ...yesNoQuestions,
+    ...declarationQuestions,
+    ...matchingQuestions,
+  ];
+  const seen = new Set<string>();
+  const deduped = all.filter((q) => {
+    const k = q.prompt.toLowerCase().trim();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
+  if (deduped.length > 0) return deduped;
+
+  // Fallback final: parser numerado/letrado clásico
+  return extractNumberedFormat(text);
+}
+
+/**
+ * Parser para preguntas de opción múltiple en formato libre.
+ *   - Pregunta: cualquier línea que termina con "?" o ":"
+ *   - Opciones: líneas siguientes (no vacías) hasta la siguiente pregunta
+ *     o un separador.
+ *
+ * Se le pasan dos predicados para omitir líneas que pertenezcan a
+ * secciones SI/NO o de emparejamiento (esas las procesan otros
+ * extractores).
+ */
+function extractFreeFormat(
+  lines: string[],
+  isInYesNoSection: (idx: number) => boolean = () => false,
+  isInMatchSection: (idx: number) => boolean = () => false
+): QuizQuestion[] {
+  const questions: QuizQuestion[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    if (isInYesNoSection(i) || isInMatchSection(i)) {
+      i++;
+      continue;
+    }
     const line = lines[i];
     if (isQuestionLine(line)) {
       const prompt = line;
       const options: string[] = [];
       let j = i + 1;
-      // Recoger opciones hasta la siguiente pregunta, separador, o límite
       while (j < lines.length) {
+        if (isInYesNoSection(j) || isInMatchSection(j)) break;
         const next = lines[j];
         if (isQuestionLine(next)) break;
         if (isSkipLine(next)) break;
         if (!isOptionCandidate(next)) break;
         options.push(next);
         j++;
-        // Límite razonable: máximo 8 opciones por pregunta
         if (options.length >= 8) break;
       }
-      // Solo aceptar preguntas con ≥2 opciones
       if (options.length >= 2) {
-        questions.push({
-          prompt,
-          options,
-          correctIndex: 0,
-        });
+        questions.push({ prompt, options, correctIndex: 0 });
       }
       i = j;
     } else {
