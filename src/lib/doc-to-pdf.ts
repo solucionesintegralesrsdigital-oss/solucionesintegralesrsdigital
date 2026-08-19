@@ -102,6 +102,12 @@ async function docxToPdfBytes(fileDataUrl: string): Promise<Uint8Array | null> {
     const html = result.value || "";
     if (!html.trim()) return null;
 
+    // 1b. Eliminar las imágenes que provienen del DOCX original.
+    // Mammoth preserva las imágenes del Word como <img src="data:image/...">,
+    // pero en el PDF final solo deben aparecer las imágenes que el usuario
+    // suba a través de los campos del formulario (firmas, soportes, etc.).
+    const cleanedHtml = html.replace(/<img\b[^>]*>/gi, "").replace(/<a\b[^>]*>\s*<\/a>/gi, "");
+
     // 2. Convertir el HTML a PDF usando jsPDF + html2canvas
     const { jsPDF } = await import("jspdf");
     // html2canvas v1.4.1 es un ESM con `export default` — NO se adjunta a `window`.
@@ -128,7 +134,7 @@ async function docxToPdfBytes(fileDataUrl: string): Promise<Uint8Array | null> {
         h1, h2, h3 { margin-top: 0.5em; }
         p { margin: 0.3em 0; }
       </style>
-      ${html}
+      ${cleanedHtml}
     `;
     document.body.appendChild(container);
 

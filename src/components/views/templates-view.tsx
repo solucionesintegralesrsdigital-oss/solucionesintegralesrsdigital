@@ -74,6 +74,7 @@ import {
   buildCalificacionField,
   defaultQuizParticipantColumns,
 } from "@/lib/quiz";
+import { extractImageFieldsFromDocx } from "@/lib/docx-images";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
@@ -364,6 +365,26 @@ function TemplateDialog({
       const result = await parseTemplateFields(file);
       setParseSource(result.source);
       setParseWarnings(result.warnings);
+
+      // Extracción paralela de imágenes del DOCX (para plantillas tipo
+      // cuestionario que tienen imágenes embebidas — por ejemplo, señales
+      // de seguridad que el usuario debe identificar). Estas se convierten
+      // en campos tipo "image" con la pregunta asociada como label.
+      let extractedImageFields: TemplateField[] = [];
+      const isDocx =
+        file.type ===
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+        file.name.toLowerCase().endsWith(".docx");
+      if (isDocx) {
+        try {
+          // Convertir el File a data URL para pasárselo al extractor
+          const dataUrl = await fileToDataUrl(file);
+          extractedImageFields = await extractImageFieldsFromDocx(dataUrl, 20);
+        } catch (imgErr) {
+          console.warn("[auto-detect] no se pudieron extraer imágenes del DOCX:", imgErr);
+        }
+      }
+
       // Si el nombre de la plantilla contiene "inducción" o "reinducción",
       // extraemos las preguntas (numeradas) y opciones (letras) del texto
       // y construimos un campo tipo "quiz". También añadimos un campo
@@ -398,12 +419,24 @@ function TemplateDialog({
               next[pIdx] = { ...next[pIdx], columns: defaultQuizParticipantColumns() };
             }
           }
+          // Añadir campos de imagen extraídos del DOCX
+          if (extractedImageFields.length > 0) {
+            for (const imgField of extractedImageFields) {
+              // Evitar duplicados por label
+              const exists = next.some(
+                (f) => f.label.toLowerCase() === imgField.label.toLowerCase()
+              );
+              if (!exists) next.push(imgField);
+            }
+          }
           return next;
         });
         if (quizField) {
+          const imgCount = extractedImageFields.length;
           toast.success(
-            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s). ` +
-            `Marca la respuesta correcta en cada una.`
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)` +
+            (imgCount > 0 ? ` + ${imgCount} imagen(es) para subir` : "") +
+            `. Marca la respuesta correcta en cada una.`
           );
           // NO añadimos los campos detectados por el parser general,
           // porque serían las mismas preguntas/opciones duplicadas como
@@ -440,7 +473,7 @@ function TemplateDialog({
             });
           }
         }
-      } else if (result.fields.length > 0) {
+      } else if (result.fields.length > 0 || extractedImageFields.length > 0) {
         // Plantilla normal: usar el comportamiento estándar
         setFields((prev) => {
           const existing = new Set(
@@ -460,12 +493,29 @@ function TemplateDialog({
               .trim();
             return !existing.has(k);
           });
+          // Añadir también los campos de imagen extraídos del DOCX
+          for (const imgField of extractedImageFields) {
+            const k = imgField.label
+              .toLowerCase()
+              .normalize("NFD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .trim();
+            if (!existing.has(k)) {
+              nuevos.push(imgField);
+              existing.add(k);
+            }
+          }
           return [...prev, ...nuevos];
         });
+        const totalFields = result.fields.length + extractedImageFields.length;
+        const imgMsg =
+          extractedImageFields.length > 0
+            ? ` (+${extractedImageFields.length} imagen(es) detectadas)`
+            : "";
         toast.success(
-          `Se detectaron ${result.fields.length} campo${
-            result.fields.length === 1 ? "" : "s"
-          } automáticamente`
+          `Se detectaron ${totalFields} campo${
+            totalFields === 1 ? "" : "s"
+          } automáticamente${imgMsg}`
         );
       } else {
         toast.info(
@@ -1265,4 +1315,18 @@ function QuizQuestionsEditor({
       </Button>
     </div>
   );
+}
+
+// ============================================================
+// Helpers locales del módulo
+// ============================================================
+
+/** Convierte un File a un data URL base64 (para pasarlo a extractores asíncronos). */
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
