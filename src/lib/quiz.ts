@@ -424,13 +424,65 @@ function extractNumberedFormat(text: string): QuizQuestion[] {
 /**
  * Crea un campo de tipo "quiz" con las preguntas extraídas del texto.
  * Devuelve null si no se encontraron preguntas válidas.
+ *
+ * Si se pasa `images`, se asocian las imágenes a las preguntas
+ * correspondientes mediante matching normalizado de prompts.
  */
 export function buildQuizField(
   text: string,
-  label = "Cuestionario"
+  label = "Cuestionario",
+  images: { dataUrl: string; normalizedQuestion?: string; question?: string }[] = []
 ): TemplateField | null {
   const questions = extractQuizFromText(text);
   if (questions.length === 0) return null;
+
+  // Asociar imágenes a las preguntas por matching de prompt.
+  // Para cada pregunta, buscamos la imagen cuya `normalizedQuestion`
+  // coincida (parcial o totalmente) con el prompt normalizado.
+  if (images.length > 0) {
+    for (const q of questions) {
+      const qNorm = normalizeForMatching(q.prompt);
+      // 1) Coincidencia exacta fuerte: el prompt está contenido en la
+      //    pregunta de la imagen (o viceversa), con score alto (>=20).
+      //    Rechazamos coincidencias débiles por palabras sueltas para
+      //    evitar asociar imágenes a preguntas que solo comparten palabras
+      //    genéricas como "imagen", "documento", "matriz", etc.
+      let best: { dataUrl: string; score: number } | null = null;
+      for (const img of images) {
+        if (!img.normalizedQuestion) continue;
+        const score = computeMatchScore(qNorm, img.normalizedQuestion);
+        // Solo aceptar coincidencias con score >= 25 (= al menos 5 palabras
+        // significativas compartidas, o coincidencia directa de frases largas)
+        if (score >= 25 && (!best || score > best.score)) {
+          best = { dataUrl: img.dataUrl, score };
+        }
+      }
+      if (best) {
+        q.image = best.dataUrl;
+      }
+    }
+
+    // 2) Si quedaron imágenes sin asignar, asociarlas a las preguntas
+    //    que mencionan "imagen" en su prompt, en orden de aparición.
+    //    Esto cubre casos donde el parser no detectó bien la pregunta
+    //    cercana a la imagen pero el cuestionario tiene preguntas
+    //    explícitas sobre imágenes.
+    const unassigned = images.filter(
+      (img) => !questions.some((q) => q.image === img.dataUrl)
+    );
+    if (unassigned.length > 0) {
+      const imgQuestionCandidates = questions.filter(
+        (q) => !q.image && /imagen/i.test(q.prompt)
+      );
+      // Emparejar en orden: primera imagen sin asignar → primera
+      // pregunta sin imagen que mencione "imagen", etc.
+      const maxPairs = Math.min(unassigned.length, imgQuestionCandidates.length);
+      for (let i = 0; i < maxPairs; i++) {
+        imgQuestionCandidates[i].image = unassigned[i].dataUrl;
+      }
+    }
+  }
+
   return {
     id: cryptoRandomId(),
     label,
@@ -438,6 +490,79 @@ export function buildQuizField(
     required: true,
     questions,
   };
+}
+
+/**
+ * Normaliza un texto para matching: lower, sin tildes, sin signos
+ * de puntuación, espacios colapsados.
+ */
+function normalizeForMatching(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Calcula un score de coincidencia entre dos textos normalizados.
+ * 0 = sin coincidencia, >0 = coincidencia (mayor = mejor).
+ *
+ * Reglas:
+ *   - Si uno contiene al otro exactamente (longitud >= 15), score = longitud
+ *     del más corto. Esta es la coincidencia más fuerte.
+ *   - Coincidencia por palabras compartidas: solo cuentan palabras de
+ *     longitud >= 5, y excluyendo stopwords comunes (las, los, del, etc.).
+ *     Score = palabras compartidas × 5.
+ *   - Para evitar falsos positivos, solo se devuelve el score por palabras
+ *     si es >= 20 (al menos 4 palabras significativas compartidas).
+ */
+function computeMatchScore(qPrompt: string, imgPrompt: string): number {
+  if (!qPrompt || !imgPrompt) return 0;
+
+  // Coincidencia directa (uno contiene al otro) — solo si son frases largas
+  if (qPrompt.length >= 15 && imgPrompt.includes(qPrompt)) return qPrompt.length;
+  if (imgPrompt.length >= 15 && qPrompt.includes(imgPrompt)) return imgPrompt.length;
+
+  // Stopwords en español — no cuentan para matching
+  const STOPWORDS = new Set([
+    "el", "la", "los", "las", "un", "una", "unos", "unas",
+    "de", "del", "al", "a", "ante", "bajo", "con", "contra",
+    "desde", "durante", "en", "entre", "hacia", "hasta", "para",
+    "por", "segun", "sin", "so", "sobre", "tras",
+    "que", "es", "son", "fue", "fueron", "ser", "estar",
+    "y", "o", "u", "ni", "pero", "sino", "aunque",
+    "como", "cuando", "donde", "quien", "cual", "cuales",
+    "este", "esta", "esto", "estos", "estas", "ese", "esa",
+    "eso", "esos", "esas", "aquel", "aquella", "aquello",
+    "su", "sus", "mi", "mis", "tu", "tus", "nuestro", "nuestra",
+    "vuestro", "vuestra", "yo", "tu", "el", "ella", "ellos",
+    "ellas", "nosotros", "vosotros", "ustedes",
+    "tambien", "ademas", "luego", "entonces", "asi",
+    "cada", "todo", "toda", "todos", "todas", "mismo", "misma",
+    "otro", "otra", "otros", "otras", "algun", "alguna",
+    "ningun", "ninguna", "mucho", "mucha", "muchos", "muchas",
+    "poco", "poca", "pocos", "pocas", "mas", "menos",
+  ]);
+
+  // Coincidencia por palabras compartidas significativas
+  const qWords = new Set(
+    qPrompt
+      .split(" ")
+      .filter((w) => w.length >= 5 && !STOPWORDS.has(w))
+  );
+  const imgWords = new Set(
+    imgPrompt
+      .split(" ")
+      .filter((w) => w.length >= 5 && !STOPWORDS.has(w))
+  );
+  let shared = 0;
+  for (const w of qWords) if (imgWords.has(w)) shared++;
+  const wordScore = shared * 5;
+  // Solo devolver el score por palabras si es significativo (>=25 = 5 palabras)
+  return wordScore >= 25 ? wordScore : 0;
 }
 
 /**

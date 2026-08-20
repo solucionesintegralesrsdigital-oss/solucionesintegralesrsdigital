@@ -1168,6 +1168,16 @@ function QuizRenderer({
                 </span>
                 <span className="flex-1">{q.prompt}</span>
               </p>
+              {q.image && q.image.startsWith("data:image/") && (
+                <div className="pl-5 my-1.5">
+                  <img
+                    src={q.image}
+                    alt={`Imagen de la pregunta ${qIdx + 1}`}
+                    className="rounded border border-[#C9D6E5] max-w-full max-h-64 object-contain bg-gray-50"
+                    loading="lazy"
+                  />
+                </div>
+              )}
               <div className="space-y-1 pl-5">
                 {q.options.map((opt, optIdx) => {
                   const isSelected = selectedIdx === optIdx;

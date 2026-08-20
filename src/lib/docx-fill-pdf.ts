@@ -114,33 +114,15 @@ export async function generateFilledPdfFromDocx(
     }
     console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
 
-    // 2b. Eliminar TODAS las imágenes que provienen del DOCX original.
-    // Mammoth preserva las imágenes del Word como <img src="data:image/...">,
-    // pero en el PDF final solo deben aparecer las imágenes que el usuario
-    // suba a través de los campos del formulario (firmas, soportes, etc.).
-    // Las imágenes inyectadas se marcan después con la clase `rs-injected-img`,
-    // así que cualquier <img> que exista AHORA es del DOCX original.
-    {
-      const originalImgs = root.querySelectorAll("img");
-      let removed = 0;
-      originalImgs.forEach((img) => {
-        const parent = img.parentElement;
-        if (!parent) return;
-        // Si el <img> está dentro de un <a>, eliminar el <a> entero
-        // (Word a veces envuelve imágenes en hipervínculos internos).
-        const anchor = img.closest("a");
-        const target = anchor || img;
-        const targetParent = target.parentElement;
-        if (targetParent) {
-          targetParent.removeChild(target);
-          removed++;
-        }
-      });
-      console.log(
-        LOG_PREFIX,
-        `  Paso 2b: eliminadas ${removed} imágenes originales del DOCX`
-      );
-    }
+    // 2b. Las imágenes del DOCX original se conservan porque ahora son
+    // parte del cuestionario (cada imagen está asociada a una pregunta
+    // y se muestra al usuario cuando diligencia el formulario).
+    // Si más adelante se quiere que una imagen concreta NO aparezca,
+    // basta con eliminarla en el editor de la plantilla.
+    console.log(
+      LOG_PREFIX,
+      `  Paso 2b: conservando imágenes originales del DOCX (son parte del cuestionario)`
+    );
 
     // 3. Reestructurar tablas: mover todas las filas excepto la
     // primera a <tbody> (mammoth pone todo en <thead> cuando la

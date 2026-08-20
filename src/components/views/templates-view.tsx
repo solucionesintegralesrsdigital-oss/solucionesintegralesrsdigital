@@ -74,7 +74,7 @@ import {
   buildCalificacionField,
   defaultQuizParticipantColumns,
 } from "@/lib/quiz";
-import { extractImageFieldsFromDocx } from "@/lib/docx-images";
+import { extractImagesFromDocx } from "@/lib/docx-images";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
@@ -366,33 +366,39 @@ function TemplateDialog({
       setParseSource(result.source);
       setParseWarnings(result.warnings);
 
-      // Extracción paralela de imágenes del DOCX (para plantillas tipo
+      // Extracción de imágenes del DOCX (para plantillas tipo
       // cuestionario que tienen imágenes embebidas — por ejemplo, señales
-      // de seguridad que el usuario debe identificar). Estas se convierten
-      // en campos tipo "image" con la pregunta asociada como label.
-      let extractedImageFields: TemplateField[] = [];
+      // de seguridad que el usuario debe identificar). Estas imágenes se
+      // conservan del DOCX original y se asocian a las preguntas del
+      // cuestionario (NO se pide al usuario subirlas).
+      let extractedImages: { dataUrl: string; question?: string; normalizedQuestion?: string }[] = [];
+      let imageCount = 0;
       const isDocx =
         file.type ===
           "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
         file.name.toLowerCase().endsWith(".docx");
       if (isDocx) {
         try {
-          // Convertir el File a data URL para pasárselo al extractor
           const dataUrl = await fileToDataUrl(file);
-          extractedImageFields = await extractImageFieldsFromDocx(dataUrl, 20);
+          extractedImages = await extractImagesFromDocx(dataUrl, 30);
+          imageCount = extractedImages.length;
         } catch (imgErr) {
           console.warn("[auto-detect] no se pudieron extraer imágenes del DOCX:", imgErr);
         }
       }
 
       // Si el nombre de la plantilla contiene "inducción" o "reinducción",
-      // extraemos las preguntas (numeradas) y opciones (letras) del texto
-      // y construimos un campo tipo "quiz". También añadimos un campo
-      // "Calificación" (auto-calculado) y, si no hay tabla de participantes,
-      // una con las columnas por defecto: Nombre, Cédula, Firma.
+      // extraemos las preguntas del texto y construimos un campo tipo "quiz",
+      // asociando las imágenes extraídas a las preguntas que correspondan.
+      // También añadimos un campo "Calificación" (auto-calculado) y, si no hay
+      // tabla de participantes, una con las columnas por defecto.
       const isQuiz = isQuizTemplate(name || file.name);
       if (isQuiz) {
-        const quizField = buildQuizField(result.extractedText, "Cuestionario");
+        const quizField = buildQuizField(
+          result.extractedText,
+          "Cuestionario",
+          extractedImages
+        );
         setFields((prev) => {
           const next = [...prev];
           // Evitar duplicar el campo quiz si ya existe
@@ -413,30 +419,23 @@ function TemplateDialog({
               columns: defaultQuizParticipantColumns(),
             });
           } else {
-            // Si ya existe, asegurar que tenga las columnas por defecto
             const pIdx = next.findIndex((f) => f.type === "participants");
             if (pIdx !== -1 && (!next[pIdx].columns || next[pIdx].columns!.length === 0)) {
               next[pIdx] = { ...next[pIdx], columns: defaultQuizParticipantColumns() };
             }
           }
-          // Añadir campos de imagen extraídos del DOCX
-          if (extractedImageFields.length > 0) {
-            for (const imgField of extractedImageFields) {
-              // Evitar duplicados por label
-              const exists = next.some(
-                (f) => f.label.toLowerCase() === imgField.label.toLowerCase()
-              );
-              if (!exists) next.push(imgField);
-            }
-          }
           return next;
         });
         if (quizField) {
-          const imgCount = extractedImageFields.length;
+          // Contar cuántas preguntas quedaron con imagen asociada
+          const assignedCount = (quizField.questions ?? []).filter((q) => !!q.image).length;
+          const imgMsg =
+            imageCount > 0
+              ? ` + ${assignedCount}/${imageCount} imagen(es) asociadas a preguntas`
+              : "";
           toast.success(
-            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)` +
-            (imgCount > 0 ? ` + ${imgCount} imagen(es) para subir` : "") +
-            `. Marca la respuesta correcta en cada una.`
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)${imgMsg}. ` +
+            `Marca la respuesta correcta en cada una.`
           );
           // NO añadimos los campos detectados por el parser general,
           // porque serían las mismas preguntas/opciones duplicadas como
@@ -473,7 +472,7 @@ function TemplateDialog({
             });
           }
         }
-      } else if (result.fields.length > 0 || extractedImageFields.length > 0) {
+      } else if (result.fields.length > 0) {
         // Plantilla normal: usar el comportamiento estándar
         setFields((prev) => {
           const existing = new Set(
@@ -493,29 +492,12 @@ function TemplateDialog({
               .trim();
             return !existing.has(k);
           });
-          // Añadir también los campos de imagen extraídos del DOCX
-          for (const imgField of extractedImageFields) {
-            const k = imgField.label
-              .toLowerCase()
-              .normalize("NFD")
-              .replace(/[\u0300-\u036f]/g, "")
-              .trim();
-            if (!existing.has(k)) {
-              nuevos.push(imgField);
-              existing.add(k);
-            }
-          }
           return [...prev, ...nuevos];
         });
-        const totalFields = result.fields.length + extractedImageFields.length;
-        const imgMsg =
-          extractedImageFields.length > 0
-            ? ` (+${extractedImageFields.length} imagen(es) detectadas)`
-            : "";
         toast.success(
-          `Se detectaron ${totalFields} campo${
-            totalFields === 1 ? "" : "s"
-          } automáticamente${imgMsg}`
+          `Se detectaron ${result.fields.length} campo${
+            result.fields.length === 1 ? "" : "s"
+          } automáticamente`
         );
       } else {
         toast.info(
@@ -1248,6 +1230,28 @@ function QuizQuestionsEditor({
               <Trash2 className="size-3.5" />
             </Button>
           </div>
+
+          {q.image && q.image.startsWith("data:image/") && (
+            <div className="pl-4 flex items-start gap-2">
+              <img
+                src={q.image}
+                alt={`Imagen asociada a pregunta ${qIdx + 1}`}
+                className="rounded border border-[#C9D6E5] max-w-[160px] max-h-32 object-contain bg-gray-50"
+                loading="lazy"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-destructive"
+                onClick={() => updateQuestion(qIdx, { image: undefined })}
+                title="Quitar imagen de esta pregunta"
+              >
+                <X className="size-3" />
+                Quitar imagen
+              </Button>
+            </div>
+          )}
 
           <div className="space-y-1 pl-4">
             {q.options.map((opt, optIdx) => {

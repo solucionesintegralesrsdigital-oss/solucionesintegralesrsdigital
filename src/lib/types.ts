@@ -43,6 +43,12 @@ export type QuizQuestion = {
   options: string[];
   /** Índice (0-based) de la opción correcta dentro de `options` */
   correctIndex: number;
+  /**
+   * Imagen asociada a la pregunta (opcional).
+   * Es un data URL (base64) de la imagen extraída del DOCX original.
+   * Se muestra al usuario al diligenciar el cuestionario.
+   */
+  image?: string;
 };
 
 /** Definición de un campo dentro de una plantilla */
