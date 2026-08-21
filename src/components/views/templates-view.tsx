@@ -74,7 +74,6 @@ import {
   buildCalificacionField,
   defaultQuizParticipantColumns,
 } from "@/lib/quiz";
-import { extractImagesFromDocx } from "@/lib/docx-images";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
@@ -366,39 +365,15 @@ function TemplateDialog({
       setParseSource(result.source);
       setParseWarnings(result.warnings);
 
-      // Extracción de imágenes del DOCX (para plantillas tipo
-      // cuestionario que tienen imágenes embebidas — por ejemplo, señales
-      // de seguridad que el usuario debe identificar). Estas imágenes se
-      // conservan del DOCX original y se asocian a las preguntas del
-      // cuestionario (NO se pide al usuario subirlas).
-      let extractedImages: { dataUrl: string; question?: string; normalizedQuestion?: string }[] = [];
-      let imageCount = 0;
-      const isDocx =
-        file.type ===
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-        file.name.toLowerCase().endsWith(".docx");
-      if (isDocx) {
-        try {
-          const dataUrl = await fileToDataUrl(file);
-          extractedImages = await extractImagesFromDocx(dataUrl, 30);
-          imageCount = extractedImages.length;
-        } catch (imgErr) {
-          console.warn("[auto-detect] no se pudieron extraer imágenes del DOCX:", imgErr);
-        }
-      }
-
       // Si el nombre de la plantilla contiene "inducción" o "reinducción",
-      // extraemos las preguntas del texto y construimos un campo tipo "quiz",
-      // asociando las imágenes extraídas a las preguntas que correspondan.
-      // También añadimos un campo "Calificación" (auto-calculado) y, si no hay
-      // tabla de participantes, una con las columnas por defecto.
+      // extraemos las preguntas del texto y construimos un campo tipo "quiz".
+      // Las imágenes se asocian manualmente después desde el editor con el
+      // botón "Asociar imagen" en cada pregunta.
+      // También añadimos un campo "Calificación" (auto-calculado) y, si no
+      // hay tabla de participantes, una con las columnas por defecto.
       const isQuiz = isQuizTemplate(name || file.name);
       if (isQuiz) {
-        const quizField = buildQuizField(
-          result.extractedText,
-          "Cuestionario",
-          extractedImages
-        );
+        const quizField = buildQuizField(result.extractedText, "Cuestionario");
         setFields((prev) => {
           const next = [...prev];
           // Evitar duplicar el campo quiz si ya existe
@@ -427,15 +402,9 @@ function TemplateDialog({
           return next;
         });
         if (quizField) {
-          // Contar cuántas preguntas quedaron con imagen asociada
-          const assignedCount = (quizField.questions ?? []).filter((q) => !!q.image).length;
-          const imgMsg =
-            imageCount > 0
-              ? ` + ${assignedCount}/${imageCount} imagen(es) asociadas a preguntas`
-              : "";
           toast.success(
-            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)${imgMsg}. ` +
-            `Marca la respuesta correcta en cada una.`
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s). ` +
+            `Marca la respuesta correcta en cada una. Puedes asociar imágenes a las preguntas con el botón "Asociar imagen".`
           );
           // NO añadimos los campos detectados por el parser general,
           // porque serían las mismas preguntas/opciones duplicadas como
@@ -1186,6 +1155,35 @@ function QuizQuestionsEditor({
     updateQuestion(qIdx, { correctIndex: optIdx });
   }
 
+  // Abre el selector de archivos para asociar una imagen a la pregunta.
+  // Lee el archivo como data URL y lo guarda en `q.image`.
+  function attachImage(qIdx: number) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error("La imagen no debe superar 5 MB");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        updateQuestion(qIdx, { image: dataUrl });
+        toast.success(`Imagen asociada a la pregunta ${qIdx + 1}`);
+      };
+      reader.onerror = () => toast.error("No se pudo leer la imagen");
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  }
+
+  function removeImage(qIdx: number) {
+    updateQuestion(qIdx, { image: undefined });
+  }
+
   const LETTERS = "abcdefghij";
 
   return (
@@ -1232,24 +1230,37 @@ function QuizQuestionsEditor({
           </div>
 
           {q.image && q.image.startsWith("data:image/") && (
-            <div className="pl-4 flex items-start gap-2">
+            <div className="pl-4 flex items-start gap-2 flex-wrap">
               <img
                 src={q.image}
                 alt={`Imagen asociada a pregunta ${qIdx + 1}`}
                 className="rounded border border-[#C9D6E5] max-w-[160px] max-h-32 object-contain bg-gray-50"
                 loading="lazy"
               />
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-destructive"
-                onClick={() => updateQuestion(qIdx, { image: undefined })}
-                title="Quitar imagen de esta pregunta"
-              >
-                <X className="size-3" />
-                Quitar imagen
-              </Button>
+              <div className="flex flex-col gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-[#105090]"
+                  onClick={() => attachImage(qIdx)}
+                  title="Reemplazar imagen"
+                >
+                  <ImageIcon className="size-3" />
+                  Cambiar imagen
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-destructive"
+                  onClick={() => removeImage(qIdx)}
+                  title="Quitar imagen de esta pregunta"
+                >
+                  <X className="size-3" />
+                  Quitar imagen
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1292,17 +1303,32 @@ function QuizQuestionsEditor({
                 </div>
               );
             })}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-[#105090]"
-              onClick={() => addOption(qIdx)}
-              disabled={q.options.length >= 10}
-            >
-              <Plus className="size-3" />
-              Añadir opción
-            </Button>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-[#105090]"
+                onClick={() => addOption(qIdx)}
+                disabled={q.options.length >= 10}
+              >
+                <Plus className="size-3" />
+                Añadir opción
+              </Button>
+              {!q.image && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-[#105090]"
+                  onClick={() => attachImage(qIdx)}
+                  title="Asociar una imagen a esta pregunta (se mostrará al diligenciar)"
+                >
+                  <ImageIcon className="size-3" />
+                  Asociar imagen
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       ))}
@@ -1319,18 +1345,4 @@ function QuizQuestionsEditor({
       </Button>
     </div>
   );
-}
-
-// ============================================================
-// Helpers locales del módulo
-// ============================================================
-
-/** Convierte un File a un data URL base64 (para pasarlo a extractores asíncronos). */
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 }
