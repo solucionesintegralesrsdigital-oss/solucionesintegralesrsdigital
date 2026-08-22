@@ -73,6 +73,8 @@ import {
   buildQuizField,
   buildCalificacionField,
   defaultQuizParticipantColumns,
+  buildExtraFieldsFromText,
+  buildShortAnswerFieldsFromText,
 } from "@/lib/quiz";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
@@ -369,11 +371,17 @@ function TemplateDialog({
       // extraemos las preguntas del texto y construimos un campo tipo "quiz".
       // Las imágenes se asocian manualmente después desde el editor con el
       // botón "Asociar imagen" en cada pregunta.
-      // También añadimos un campo "Calificación" (auto-calculado) y, si no
-      // hay tabla de participantes, una con las columnas por defecto.
+      // También añadimos un campo "Calificación" (auto-calculado), una tabla
+      // de participantes con columnas por defecto (Nombre completo, Cédula,
+      // Firma) y campos sueltos para RESPONSABLE / FIRMA / FECHA si los
+      // detectamos en el documento.
       const isQuiz = isQuizTemplate(name || file.name);
       if (isQuiz) {
         const quizField = buildQuizField(result.extractedText, "Cuestionario");
+        // Detectar campos sueltos (responsable, firma, fecha) en el texto.
+        const extraFields = buildExtraFieldsFromText(result.extractedText);
+        // Detectar preguntas de respuesta corta con "Mencione"
+        const shortAnswerFields = buildShortAnswerFieldsFromText(result.extractedText);
         setFields((prev) => {
           const next = [...prev];
           // Evitar duplicar el campo quiz si ya existe
@@ -384,8 +392,27 @@ function TemplateDialog({
           if (!next.some((f) => /calificacion/i.test(f.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "")))) {
             next.push(buildCalificacionField());
           }
-          // Asegurar tabla de participantes con columnas por defecto
-          if (!next.some((f) => f.type === "participants")) {
+          // Añadir campos extra (responsable, firma, fecha) si no existen ya
+          for (const ef of extraFields) {
+            const exists = next.some(
+              (f) => f.label.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim() ===
+                ef.label.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim()
+            );
+            if (!exists) next.push(ef);
+          }
+          // Añadir preguntas de respuesta corta (Mencione)
+          for (const sf of shortAnswerFields) {
+            const exists = next.some(
+              (f) => f.label.toLowerCase() === sf.label.toLowerCase()
+            );
+            if (!exists) next.push(sf);
+          }
+          // Asegurar tabla de participantes con columnas por defecto.
+          // IMPORTANTE: si el parser detectó columnas del DOCX pero estas
+          // NO son las esperadas para un cuestionario (Nombre completo,
+          // Cédula, Firma), las reemplazamos por las del default.
+          const existingPIdx = next.findIndex((f) => f.type === "participants");
+          if (existingPIdx === -1) {
             next.push({
               id: crypto.randomUUID(),
               label: "Participantes",
@@ -394,16 +421,33 @@ function TemplateDialog({
               columns: defaultQuizParticipantColumns(),
             });
           } else {
-            const pIdx = next.findIndex((f) => f.type === "participants");
-            if (pIdx !== -1 && (!next[pIdx].columns || next[pIdx].columns!.length === 0)) {
-              next[pIdx] = { ...next[pIdx], columns: defaultQuizParticipantColumns() };
+            const existing = next[existingPIdx];
+            const expectedCols = defaultQuizParticipantColumns();
+            // Si las columnas detectadas no coinciden con las esperadas,
+            // reemplazamos por las del default (más seguras).
+            const currentColsNorm = (existing.columns ?? [])
+              .map((c) => c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim());
+            const expectedColsNorm = expectedCols.map((c) =>
+              c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim()
+            );
+            const matches = expectedColsNorm.every((c) => currentColsNorm.includes(c));
+            if (!matches) {
+              next[existingPIdx] = { ...existing, columns: expectedCols };
+            } else if (!existing.columns || existing.columns.length === 0) {
+              next[existingPIdx] = { ...existing, columns: expectedCols };
             }
           }
           return next;
         });
         if (quizField) {
+          const extraMsg = extraFields.length > 0
+            ? ` + ${extraFields.length} campo(s) de responsable/firma/fecha`
+            : "";
+          const shortMsg = shortAnswerFields.length > 0
+            ? ` + ${shortAnswerFields.length} pregunta(s) de respuesta corta`
+            : "";
           toast.success(
-            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s). ` +
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)${extraMsg}${shortMsg}. ` +
             `Marca la respuesta correcta en cada una. Puedes asociar imágenes a las preguntas con el botón "Asociar imagen".`
           );
           // NO añadimos los campos detectados por el parser general,

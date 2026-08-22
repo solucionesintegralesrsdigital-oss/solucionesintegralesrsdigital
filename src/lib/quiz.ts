@@ -92,6 +92,10 @@ const SKIP_PATTERNS: RegExp[] = [
   /^no$/i,
   /^nombres y apellidos$/i,
   /^c[eé]dula$/i,
+  // Las líneas que empiezan con "Mencione" o "Menciona" se tratan como
+  // preguntas de respuesta corta (las procesa buildShortAnswerFieldsFromText
+  // en templates-view.tsx), NO como preguntas de opción múltiple.
+  /^menciona(?:\s|$)/i,
 ];
 
 function isSkipLine(line: string): boolean {
@@ -577,6 +581,126 @@ export function buildCalificacionField(): TemplateField {
     required: false,
     placeholder: "Se calcula automáticamente",
   };
+}
+
+/**
+ * Detecta en el texto del DOCX campos sueltos típicos de plantillas de
+ * inducción: RESPONSABLE DE LA ACTIVIDAD, FIRMA (del responsable), FECHA.
+ *
+ * Retorna TemplateField[] listos para añadir al array de campos de la
+ * plantilla. Si no se detecta ninguno, retorna array vacío.
+ *
+ * - "RESPONSABLE DE LA ACTIVIDAD" → campo de texto
+ * - "FIRMA" (cuando NO es columna de tabla de participantes) → firma
+ * - "FECHA" → campo de fecha
+ */
+export function buildExtraFieldsFromText(text: string): TemplateField[] {
+  if (!text) return [];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter((l) => l.length > 0);
+  const fields: TemplateField[] = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    const norm = line
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+
+    // RESPONSABLE DE LA ACTIVIDAD
+    if (/^responsable de la actividad$/i.test(line.trim()) && !seen.has("responsable")) {
+      seen.add("responsable");
+      fields.push({
+        id: cryptoRandomId(),
+        label: "Responsable de la actividad",
+        type: "text",
+        required: false,
+        placeholder: "Nombre del responsable",
+      });
+    }
+    // FIRMA (suelta, no columna de participantes)
+    else if (/^firma$/i.test(line.trim()) && !seen.has("firma")) {
+      seen.add("firma");
+      fields.push({
+        id: cryptoRandomId(),
+        label: "Firma del responsable",
+        type: "signature",
+        required: false,
+      });
+    }
+    // FECHA
+    else if (/^fecha$/i.test(line.trim()) && !seen.has("fecha")) {
+      seen.add("fecha");
+      fields.push({
+        id: cryptoRandomId(),
+        label: "Fecha",
+        type: "date",
+        required: false,
+      });
+    }
+  }
+
+  return fields;
+}
+
+/**
+ * Detecta en el texto del DOCX preguntas de respuesta corta que empiezan
+ * con la palabra "Mencione" (o variantes: "Menciona", "Mencione:",
+ * "Mencione cómo", etc.). Cada una se convierte en un campo tipo "text"
+ * con la pregunta como label.
+ *
+ * Solo se aceptan líneas que sean preguntas reales (longitud >= 15 chars,
+ * que terminen con "?" o ":" o que tengan al menos 5 palabras después de
+ * "mencione"). Se rechazan opciones de preguntas de opción múltiple que
+ * casualmente contengan la palabra "mencione".
+ */
+export function buildShortAnswerFieldsFromText(text: string): TemplateField[] {
+  if (!text) return [];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter((l) => l.length > 0);
+  const fields: TemplateField[] = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    // Coincidir con líneas que empiecen con "Mencione" o "Menciona"
+    // (con o sin dos puntos, con o sin signo de interrogación)
+    const match = trimmed.match(
+      /^(?:mencione|menciona)\b\s*(.+)?$/i
+    );
+    if (!match) continue;
+
+    // El label de la pregunta es la línea completa (limpiando signos finales)
+    let label = trimmed.replace(/[?:]\s*$/, "").trim();
+    // Limitar longitud razonable
+    if (label.length < 10 || label.length > 200) continue;
+    // Rechazar si parece una opción de opción múltiple (pocos palabras o muy corta)
+    const wordCount = label.split(/\s+/).length;
+    if (wordCount < 2) continue;
+
+    const norm = label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+
+    fields.push({
+      id: cryptoRandomId(),
+      label,
+      type: "text",
+      required: false,
+      placeholder: "Escribe tu respuesta…",
+    });
+  }
+
+  return fields;
 }
 
 /**

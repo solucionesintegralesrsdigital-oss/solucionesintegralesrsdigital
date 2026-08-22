@@ -454,7 +454,10 @@ function isNumberHeader(line: string): boolean {
  * en vez de en campos individuales.
  */
 const PARTICIPANT_COLUMN_HINTS = [
+  "NOMBRES Y APELLIDOS",
   "NOMBRE Y APELLIDO",
+  "NOMBRES",
+  "APELLIDOS",
   "NOMBRE COMPLETO",
   "NOMBRE",
   "APELLIDO",
