@@ -207,7 +207,69 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
   //    las líneas dentro de secciones SI/NO y emparejamiento.
   const freeQuestions = extractFreeFormat(lines, isInYesNoSection, isInMatchSection);
 
-  // 2) Preguntas SI/NO
+  // 1b) Preguntas de respuesta corta con "Mencione" / "Menciona".
+  //     Estas NO son de opción múltiple: el usuario escribe su respuesta.
+  //     Se incluyen en el cuestionario y se evalúan como respondidas si
+  //     el usuario escribió algo.
+  const shortAnswerQuestions: QuizQuestion[] = [];
+  const seenShort = new Set<string>();
+  for (let k = 0; k < lines.length; k++) {
+    const line = lines[k];
+    if (isInYesNoSection(k) || isInMatchSection(k)) continue;
+    const trimmed = line.trim();
+    const m = trimmed.match(/^(?:mencione|menciona)\b\s*(.+)?$/i);
+    if (!m) continue;
+    let label = trimmed.replace(/[?:]\s*$/, "").trim();
+    if (label.length < 10 || label.length > 200) continue;
+    const wordCount = label.split(/\s+/).length;
+    if (wordCount < 2) continue;
+    const norm = label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+    if (seenShort.has(norm)) continue;
+    seenShort.add(norm);
+    shortAnswerQuestions.push({
+      prompt: label,
+      options: [], // no hay opciones (respuesta corta)
+      correctIndex: 0,
+      kind: "short",
+    });
+  }
+
+  // 1c) Pregunta "¿Te comprometes a usar siempre tu EPP?" → SI/NO
+  //     (y cualquier pregunta que empiece con "¿Te comprometes" o
+  //     mencione "EPP" y "comprometes").
+  const compromisoQuestions: QuizQuestion[] = [];
+  const seenCompromiso = new Set<string>();
+  for (let k = 0; k < lines.length; k++) {
+    const line = lines[k];
+    if (isInYesNoSection(k) || isInMatchSection(k)) continue;
+    const trimmed = line.trim();
+    // Detectar preguntas de compromiso con EPP
+    if (/^\u00bfte comprometes\b/i.test(trimmed) || /comprometes.*epp/i.test(trimmed)) {
+      const label = trimmed.replace(/[?:]\s*$/, "").trim();
+      const norm = label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim();
+      if (seenCompromiso.has(norm)) continue;
+      seenCompromiso.add(norm);
+      // Verificar que NO esté ya como pregunta de opción múltiple
+      if (!freeQuestions.some((q) => q.prompt.includes(label) || label.includes(q.prompt))) {
+        compromisoQuestions.push({
+          prompt: label,
+          options: ["Sí", "No"],
+          correctIndex: 0,
+          kind: "yesno",
+        });
+      }
+    }
+  }
+
+  // 2) Preguntas SI/NO (de secciones como "¿ME FUERON SOCIALIZADO...?")
   const yesNoQuestions: QuizQuestion[] = [];
   for (const [start, end] of yesNoRanges) {
     for (let k = start; k < end; k++) {
@@ -222,6 +284,7 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
         prompt: line,
         options: ["Sí", "No"],
         correctIndex: 0,
+        kind: "yesno",
       });
     }
   }
@@ -234,6 +297,7 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
         prompt: line,
         options: ["Acepto", "No acepto"],
         correctIndex: 0,
+        kind: "yesno",
       });
     }
   }
@@ -273,8 +337,10 @@ export function extractQuizFromText(text: string): QuizQuestion[] {
   // Combinar todas las preguntas, eliminando duplicados por prompt
   const all = [
     ...freeQuestions,
+    ...compromisoQuestions,
     ...yesNoQuestions,
     ...declarationQuestions,
+    ...shortAnswerQuestions,
     ...matchingQuestions,
   ];
   const seen = new Set<string>();
@@ -717,14 +783,25 @@ export function defaultQuizParticipantColumns(): string[] {
  */
 export function computeQuizScore(
   questions: QuizQuestion[],
-  answers: Record<number, number>
+  answers: Record<number, number | string>
 ): { correct: number; total: number; percent: number } {
   const total = questions.length;
   if (total === 0) return { correct: 0, total: 0, percent: 0 };
   let correct = 0;
   for (let i = 0; i < total; i++) {
+    const q = questions[i];
     const ans = answers[i];
-    if (ans !== undefined && ans === questions[i].correctIndex) {
+    // Preguntas "short" (respuesta corta tipo "Mencione..."): cuentan como
+    // correctas si el usuario escribió algo (no se evalúa automáticamente
+    // la calidad de la respuesta, solo si respondió o no).
+    if (q.kind === "short") {
+      if (typeof ans === "string" && ans.trim().length > 0) {
+        correct++;
+      }
+      continue;
+    }
+    // Preguntas de opción múltiple o SI/NO: comparar con correctIndex.
+    if (typeof ans === "number" && ans === q.correctIndex) {
       correct++;
     }
   }

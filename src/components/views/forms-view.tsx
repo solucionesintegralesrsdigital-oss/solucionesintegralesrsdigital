@@ -314,11 +314,18 @@ function FormFillSheet({
     if (!quizField || !calificacionField) return;
     const questions: QuizQuestion[] = quizField.questions ?? [];
     if (questions.length === 0) return;
-    const answers: Record<number, number> = {};
+    const answers: Record<number, number | string> = {};
     for (let i = 0; i < questions.length; i++) {
       const raw = nextValues[`${quizField.id}__q${i}`];
       if (raw !== undefined && raw !== "") {
-        answers[i] = parseInt(raw, 10);
+        // Si la pregunta es "short", el valor es texto libre.
+        if (questions[i].kind === "short") {
+          answers[i] = raw;
+        } else {
+          // Para opción múltiple o Sí/No, el valor es el índice.
+          const n = parseInt(raw, 10);
+          if (!isNaN(n)) answers[i] = n;
+        }
       }
     }
     const { correct, total, percent } = computeQuizScore(questions, answers);
@@ -399,14 +406,33 @@ function FormFillSheet({
     const finalData: Record<string, string> = { ...values };
     if (quizField) {
       const qs = quizField.questions ?? [];
-      const answers: Array<{ n: number; prompt: string; selected: string; correct: boolean }> = [];
+      const answers: Array<{
+        n: number;
+        prompt: string;
+        kind?: string;
+        selected?: string;
+        correct?: boolean;
+      }> = [];
       for (let i = 0; i < qs.length; i++) {
-        const ansIdx = values[`${quizField.id}__q${i}`];
-        if (ansIdx !== undefined && ansIdx !== "") {
-          const idx = parseInt(ansIdx, 10);
+        const raw = values[`${quizField.id}__q${i}`];
+        if (raw === undefined || raw === "") continue;
+        if (qs[i].kind === "short") {
+          // Respuesta corta: el valor es texto libre.
           answers.push({
             n: i + 1,
             prompt: qs[i].prompt,
+            kind: "short",
+            selected: raw,
+            // Cuenta como correcta si el usuario escribió algo.
+            correct: raw.trim().length > 0,
+          });
+        } else {
+          // Opción múltiple o Sí/No: el valor es el índice.
+          const idx = parseInt(raw, 10);
+          answers.push({
+            n: i + 1,
+            prompt: qs[i].prompt,
+            kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
             selected: qs[i].options[idx] ?? "",
             correct: idx === qs[i].correctIndex,
           });
@@ -1156,7 +1182,9 @@ function QuizRenderer({
         {questions.map((q, qIdx) => {
           const answerKey = `${field.id}__q${qIdx}`;
           const currentAns = values[answerKey];
-          const selectedIdx = currentAns !== undefined && currentAns !== "" ? parseInt(currentAns, 10) : -1;
+          const selectedIdx = currentAns !== undefined && currentAns !== "" && q.kind !== "short"
+            ? parseInt(currentAns, 10)
+            : -1;
           return (
             <div
               key={qIdx}
@@ -1167,6 +1195,16 @@ function QuizRenderer({
                   {qIdx + 1}.
                 </span>
                 <span className="flex-1">{q.prompt}</span>
+                {q.kind === "short" && (
+                  <span className="text-[10px] font-normal text-muted-foreground bg-brand-gradient-soft px-1.5 py-0.5 rounded shrink-0">
+                    Respuesta corta
+                  </span>
+                )}
+                {q.kind === "yesno" && (
+                  <span className="text-[10px] font-normal text-muted-foreground bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                    Sí / No
+                  </span>
+                )}
               </p>
               {q.image && q.image.startsWith("data:image/") && (
                 <div className="pl-5 my-1.5">
@@ -1178,34 +1216,48 @@ function QuizRenderer({
                   />
                 </div>
               )}
-              <div className="space-y-1 pl-5">
-                {q.options.map((opt, optIdx) => {
-                  const isSelected = selectedIdx === optIdx;
-                  return (
-                    <button
-                      key={optIdx}
-                      type="button"
-                      onClick={() => setValue(answerKey, String(optIdx))}
-                      className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
-                        isSelected
-                          ? "bg-[#105090] text-white border-[#105090]"
-                          : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
-                      }`}
-                    >
-                      <span
-                        className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+              {q.kind === "short" ? (
+                // Pregunta de respuesta corta: input de texto
+                <div className="pl-5">
+                  <textarea
+                    value={currentAns ?? ""}
+                    onChange={(e) => setValue(answerKey, e.target.value)}
+                    placeholder="Escribe tu respuesta…"
+                    rows={2}
+                    className="w-full text-sm rounded-md border border-[#C9D6E5] bg-white px-2 py-1.5 focus:outline-none focus:border-[#105090] resize-y"
+                  />
+                </div>
+              ) : (
+                // Pregunta de opción múltiple o Sí/No: botones de selección
+                <div className="space-y-1 pl-5">
+                  {q.options.map((opt, optIdx) => {
+                    const isSelected = selectedIdx === optIdx;
+                    return (
+                      <button
+                        key={optIdx}
+                        type="button"
+                        onClick={() => setValue(answerKey, String(optIdx))}
+                        className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
                           isSelected
-                            ? "bg-white text-[#105090]"
-                            : "bg-brand-gradient-soft text-[#105090]"
+                            ? "bg-[#105090] text-white border-[#105090]"
+                            : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
                         }`}
                       >
-                        {LETTERS[optIdx]}
-                      </span>
-                      <span className="flex-1">{opt}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span
+                          className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                            isSelected
+                              ? "bg-white text-[#105090]"
+                              : "bg-brand-gradient-soft text-[#105090]"
+                          }`}
+                        >
+                          {q.kind === "yesno" ? (optIdx === 0 ? "✓" : "✗") : LETTERS[optIdx]}
+                        </span>
+                        <span className="flex-1">{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}

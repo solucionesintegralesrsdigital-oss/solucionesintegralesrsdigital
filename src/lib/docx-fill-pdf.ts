@@ -681,15 +681,20 @@ function formatQuizValueForDocx(value: string): string {
     const answers = JSON.parse(value) as Array<{
       n: number;
       prompt: string;
-      selected: string;
-      correct: boolean;
+      kind?: string;
+      selected?: string;
+      correct?: boolean;
     }>;
     if (!Array.isArray(answers) || answers.length === 0) return "";
     return answers
-      .map(
-        (a) =>
-          `${a.n}. ${a.prompt} → ${a.selected} [${a.correct ? "CORRECTA" : "INCORRECTA"}]`
-      )
+      .map((a) => {
+        if (a.kind === "short") {
+          const sel = a.selected && a.selected.trim().length > 0 ? a.selected : "(sin respuesta)";
+          return `${a.n}. ${a.prompt} → "${sel}"`;
+        }
+        const mark = a.correct ? "CORRECTA" : "INCORRECTA";
+        return `${a.n}. ${a.prompt} → ${a.selected ?? ""} [${mark}]`;
+      })
       .join("\n");
   } catch {
     return value;
@@ -1854,11 +1859,14 @@ function fillParticipantRow(
     if (!value) continue;
     if (/firma|signature|rubrica|r[uú]brica/i.test(col)) {
       if (value.startsWith("data:image/")) {
+        const wrap = document.createElement("div");
+        wrap.className = "rs-injected-img";
         const img = document.createElement("img");
         img.src = value;
         img.style.maxWidth = "90px";
         img.style.maxHeight = "32px";
-        cell.appendChild(img);
+        wrap.appendChild(img);
+        cell.appendChild(wrap);
       } else {
         cell.textContent = value;
       }
@@ -1894,11 +1902,14 @@ function buildParticipantRow(
       const value = key ? rowData[key] : "";
       if (/firma|signature|rubrica|r[uú]brica/i.test(colName)) {
         if (value && value.startsWith("data:image/")) {
+          const wrap = document.createElement("div");
+          wrap.className = "rs-injected-img";
           const img = document.createElement("img");
           img.src = value;
           img.style.maxWidth = "90px";
           img.style.maxHeight = "32px";
-          td.appendChild(img);
+          wrap.appendChild(img);
+          td.appendChild(wrap);
         } else {
           td.textContent = value || "";
         }
@@ -2060,10 +2071,13 @@ function getFormStyles(): string {
     }
     .rs-injected-img { display: inline-block; text-align: center; width: 100%; }
     .rs-injected-img img {
-      border: 1px solid #4a90e2;
-      border-radius: 3px;
-      background: #fff;
-      padding: 2px;
+      /* Firmas e imágenes inyectadas: sin fondo y sin bordes
+         para que la firma del usuario quede limpia sobre el
+         documento, igual que las imágenes originales del DOCX. */
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      padding: 0;
     }
 
     /* Opción seleccionada (p.ej. "✓ Socialización") — sin resaltado amarillo */

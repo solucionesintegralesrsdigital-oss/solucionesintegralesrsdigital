@@ -613,8 +613,11 @@ function formatValueForPdf(value: string): string {
 /**
  * Formatea el valor de un campo tipo "quiz" para el PDF.
  * El valor almacenado es un JSON string con la estructura:
- *   [{ n, prompt, selected, correct }, ...]
- * Lo convierte a texto legible: "1. pregunta → respuesta (✓/✗)".
+ *   [{ n, prompt, kind?, selected?, correct? }, ...]
+ * Lo convierte a texto legible:
+ *   - Opción múltiple: "1. pregunta → respuesta (✓/✗)"
+ *   - Sí/No:           "1. pregunta → Sí (✓)"
+ *   - Respuesta corta: "1. pregunta → [respuesta escrita por el usuario]"
  */
 function formatQuizValueForPdf(value: string): string {
   if (!value) return "";
@@ -622,15 +625,23 @@ function formatQuizValueForPdf(value: string): string {
     const answers = JSON.parse(value) as Array<{
       n: number;
       prompt: string;
-      selected: string;
-      correct: boolean;
+      kind?: string;
+      selected?: string;
+      correct?: boolean;
     }>;
     if (!Array.isArray(answers) || answers.length === 0) return "";
     return answers
-      .map(
-        (a) =>
-          `${a.n}. ${a.prompt} → ${a.selected} [${a.correct ? "✓" : "✗"}]`
-      )
+      .map((a) => {
+        if (a.kind === "short") {
+          // Respuesta corta: mostramos la respuesta del usuario entre comillas.
+          // Si no respondió, indicamos "sin respuesta".
+          const sel = a.selected && a.selected.trim().length > 0 ? a.selected : "(sin respuesta)";
+          return `${a.n}. ${a.prompt} → "${sel}"`;
+        }
+        // Opción múltiple o Sí/No
+        const mark = a.correct ? "✓" : "✗";
+        return `${a.n}. ${a.prompt} → ${a.selected ?? ""} [${mark}]`;
+      })
       .join("\n");
   } catch {
     return formatValueForPdf(value);

@@ -49,6 +49,24 @@ export type QuizQuestion = {
    * Se muestra al usuario al diligenciar el cuestionario.
    */
   image?: string;
+  /**
+   * Tipo de pregunta:
+   * - "multiple": opción múltiple (default). Se evalúa comparando la opción
+   *   seleccionada con `options[correctIndex]`.
+   * - "yesno": pregunta con opciones ["Sí", "No"]. Se evalúa igual que
+   *   "multiple" pero con opciones fijas.
+   * - "short": pregunta de respuesta corta (tipo "Mencione ..."). El
+   *   usuario escribe su respuesta en un campo de texto. La calificación
+   *   la hace el admin al revisar (no se evalúa automáticamente, pero
+   *   cuenta como respondida si el usuario escribió algo).
+   */
+  kind?: "multiple" | "yesno" | "short";
+  /**
+   * Solo para kind="short": respuesta esperada del usuario (la escribe
+   * el admin en el editor como referencia). No se compara automáticamente;
+   * se muestra al usuario para que escriba su respuesta.
+   */
+  expectedAnswer?: string;
 };
 
 /** Definición de un campo dentro de una plantilla */

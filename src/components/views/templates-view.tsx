@@ -74,7 +74,6 @@ import {
   buildCalificacionField,
   defaultQuizParticipantColumns,
   buildExtraFieldsFromText,
-  buildShortAnswerFieldsFromText,
 } from "@/lib/quiz";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
@@ -371,19 +370,34 @@ function TemplateDialog({
       // extraemos las preguntas del texto y construimos un campo tipo "quiz".
       // Las imágenes se asocian manualmente después desde el editor con el
       // botón "Asociar imagen" en cada pregunta.
-      // También añadimos un campo "Calificación" (auto-calculado), una tabla
-      // de participantes con columnas por defecto (Nombre completo, Cédula,
-      // Firma) y campos sueltos para RESPONSABLE / FIRMA / FECHA si los
-      // detectamos en el documento.
+      // También añadimos un campo "Calificación" (auto-calculado), campos
+      // sueltos para RESPONSABLE / FIRMA / FECHA si los detectamos en el
+      // documento, y la tabla de PARTICIPANTES siempre al final.
       const isQuiz = isQuizTemplate(name || file.name);
       if (isQuiz) {
+        // Incluir las preguntas "Mencione" dentro del cuestionario
+        // (como preguntas de respuesta corta evaluadas para la calificación).
         const quizField = buildQuizField(result.extractedText, "Cuestionario");
         // Detectar campos sueltos (responsable, firma, fecha) en el texto.
         const extraFields = buildExtraFieldsFromText(result.extractedText);
-        // Detectar preguntas de respuesta corta con "Mencione"
-        const shortAnswerFields = buildShortAnswerFieldsFromText(result.extractedText);
         setFields((prev) => {
-          const next = [...prev];
+          // Filtrar campos previos que sean cabeceras de tabla de
+          // participantes (NOMBRES Y APELLIDOS, CÉDULA, FIRMA, etc.)
+          // detectados como campos de texto por el parser general.
+          // Estos NO deben aparecer como campos sueltos en el formulario.
+          const PARTICIPANT_HEADER_RE =
+            /^(nombres?\s+y\s+apellidos?|nombre\s+completo|nombre|apellido[s]?|c[eé]dula|documento|identificaci[oó]n|cargo|rol|empresa|dependencia|area|área|email|correo|tel[eé]fono|celular|contacto|firma|r[úu]brica|asistencia|observaciones|n\s*°|n[oó]|núm)$/i;
+          let next = prev.filter(
+            (f) =>
+              !(
+                (f.type === "text" || f.type === "textarea") &&
+                PARTICIPANT_HEADER_RE.test(f.label.trim())
+              )
+          );
+          // Si existía un campo "Participantes" previo con columnas erróneas
+          // o detectadas del DOCX, lo eliminamos para reemplazarlo por uno
+          // nuevo con columnas por defecto al final del formulario.
+          next = next.filter((f) => f.type !== "participants");
           // Evitar duplicar el campo quiz si ya existe
           if (!next.some((f) => f.type === "quiz") && quizField) {
             next.push(quizField);
@@ -400,54 +414,23 @@ function TemplateDialog({
             );
             if (!exists) next.push(ef);
           }
-          // Añadir preguntas de respuesta corta (Mencione)
-          for (const sf of shortAnswerFields) {
-            const exists = next.some(
-              (f) => f.label.toLowerCase() === sf.label.toLowerCase()
-            );
-            if (!exists) next.push(sf);
-          }
-          // Asegurar tabla de participantes con columnas por defecto.
-          // IMPORTANTE: si el parser detectó columnas del DOCX pero estas
-          // NO son las esperadas para un cuestionario (Nombre completo,
-          // Cédula, Firma), las reemplazamos por las del default.
-          const existingPIdx = next.findIndex((f) => f.type === "participants");
-          if (existingPIdx === -1) {
-            next.push({
-              id: crypto.randomUUID(),
-              label: "Participantes",
-              type: "participants",
-              required: true,
-              columns: defaultQuizParticipantColumns(),
-            });
-          } else {
-            const existing = next[existingPIdx];
-            const expectedCols = defaultQuizParticipantColumns();
-            // Si las columnas detectadas no coinciden con las esperadas,
-            // reemplazamos por las del default (más seguras).
-            const currentColsNorm = (existing.columns ?? [])
-              .map((c) => c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim());
-            const expectedColsNorm = expectedCols.map((c) =>
-              c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim()
-            );
-            const matches = expectedColsNorm.every((c) => currentColsNorm.includes(c));
-            if (!matches) {
-              next[existingPIdx] = { ...existing, columns: expectedCols };
-            } else if (!existing.columns || existing.columns.length === 0) {
-              next[existingPIdx] = { ...existing, columns: expectedCols };
-            }
-          }
+          // Tabla de participantes SIEMPRE al final del formulario,
+          // con columnas por defecto (Nombre completo, Cédula, Firma).
+          next.push({
+            id: crypto.randomUUID(),
+            label: "Participantes",
+            type: "participants",
+            required: true,
+            columns: defaultQuizParticipantColumns(),
+          });
           return next;
         });
         if (quizField) {
           const extraMsg = extraFields.length > 0
             ? ` + ${extraFields.length} campo(s) de responsable/firma/fecha`
             : "";
-          const shortMsg = shortAnswerFields.length > 0
-            ? ` + ${shortAnswerFields.length} pregunta(s) de respuesta corta`
-            : "";
           toast.success(
-            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)${extraMsg}${shortMsg}. ` +
+            `Cuestionario detectado: ${quizField.questions?.length ?? 0} pregunta(s)${extraMsg}. ` +
             `Marca la respuesta correcta en cada una. Puedes asociar imágenes a las preguntas con el botón "Asociar imagen".`
           );
           // NO añadimos los campos detectados por el parser general,
