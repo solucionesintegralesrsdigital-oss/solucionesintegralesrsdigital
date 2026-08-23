@@ -1014,6 +1014,14 @@ function FieldRenderer({
             defaultRows={field.defaultValue}
           />
         );
+      case "topics-table":
+        return (
+          <TopicsTableEditor
+            value={value}
+            onChange={onChange}
+            defaultRows={field.defaultValue}
+          />
+        );
       default:
         return (
           <Input
@@ -1819,6 +1827,224 @@ function ActivitiesTableEditor({
       >
         <Plus className="size-3.5" />
         Añadir actividad
+      </Button>
+    </div>
+  );
+}
+
+// ============================================================
+// Tabla de temas a tratar (campo tipo "topics-table")
+// ============================================================
+// Estructura jerárquica: Tema → Aspectos → (Revisado + Observaciones).
+// Cada aspecto tiene: revisado (Sí/No) y observaciones (texto libre).
+type TopicAspect = {
+  aspecto: string;
+  revisado: string; // "Sí" | "No" | ""
+  observaciones: string;
+};
+type Topic = {
+  tema: string;
+  aspectos: TopicAspect[];
+};
+
+function TopicsTableEditor({
+  value,
+  onChange,
+  defaultRows,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  defaultRows?: string;
+}) {
+  const topics: Topic[] = useMemo(() => {
+    const src = value || defaultRows;
+    if (!src) return [];
+    try {
+      const parsed = JSON.parse(src);
+      if (Array.isArray(parsed)) return parsed as Topic[];
+    } catch {
+      /* noop */
+    }
+    return [];
+  }, [value, defaultRows]);
+
+  // Si el valor está vacío pero hay defaultRows, inicializar el valor
+  // una sola vez.
+  useEffect(() => {
+    if (!value && defaultRows && topics.length > 0) {
+      onChange(JSON.stringify(topics));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function commit(newTopics: Topic[]) {
+    onChange(newTopics.length > 0 ? JSON.stringify(newTopics) : "");
+  }
+
+  function updateAspect(topicIdx: number, aspectIdx: number, patch: Partial<TopicAspect>) {
+    const next = topics.map((t, i) => {
+      if (i !== topicIdx) return t;
+      return {
+        ...t,
+        aspectos: t.aspectos.map((a, j) => (j === aspectIdx ? { ...a, ...patch } : a)),
+      };
+    });
+    commit(next);
+  }
+
+  function addAspect(topicIdx: number) {
+    const next = topics.map((t, i) =>
+      i === topicIdx
+        ? { ...t, aspectos: [...t.aspectos, { aspecto: "", revisado: "", observaciones: "" }] }
+        : t
+    );
+    commit(next);
+  }
+
+  function removeAspect(topicIdx: number, aspectIdx: number) {
+    const next = topics.map((t, i) =>
+      i === topicIdx
+        ? { ...t, aspectos: t.aspectos.filter((_, j) => j !== aspectIdx) }
+        : t
+    );
+    commit(next);
+  }
+
+  function addTopic() {
+    commit([...topics, { tema: "", aspectos: [{ aspecto: "", revisado: "", observaciones: "" }] }]);
+  }
+
+  function removeTopic(topicIdx: number) {
+    commit(topics.filter((_, i) => i !== topicIdx));
+  }
+
+  function updateTopicName(topicIdx: number, name: string) {
+    const next = topics.map((t, i) => (i === topicIdx ? { ...t, tema: name } : t));
+    commit(next);
+  }
+
+  return (
+    <div className="space-y-3">
+      {topics.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay temas. Toca <b>&quot;Añadir tema&quot;</b> para agregar el primero.
+        </p>
+      )}
+
+      {topics.map((topic, tIdx) => (
+        <div
+          key={tIdx}
+          className="rounded-md border border-[#105090]/30 bg-brand-gradient-soft/20 overflow-hidden"
+        >
+          {/* Cabecera del tema */}
+          <div className="bg-[#105090]/10 px-3 py-2 flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-[#105090] uppercase tracking-wide shrink-0">
+              Tema {tIdx + 1}
+            </span>
+            <Input
+              value={topic.tema}
+              onChange={(e) => updateTopicName(tIdx, e.target.value)}
+              placeholder="Nombre del tema…"
+              className="h-7 text-sm font-semibold border-transparent bg-white/70 flex-1"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-destructive shrink-0"
+              onClick={() => removeTopic(tIdx)}
+              aria-label={`Eliminar tema ${tIdx + 1}`}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+
+          {/* Aspectos del tema */}
+          <div className="p-2 space-y-2">
+            {topic.aspectos.length === 0 && (
+              <p className="text-xs text-muted-foreground italic">
+                Sin aspectos. Toca &quot;Añadir aspecto&quot; para agregar uno.
+              </p>
+            )}
+            {topic.aspectos.map((aspect, aIdx) => (
+              <div
+                key={aIdx}
+                className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5"
+              >
+                <div className="flex items-start gap-2">
+                  <span className="text-[10px] font-semibold text-muted-foreground/70 mt-2 shrink-0">
+                    {aIdx + 1}.
+                  </span>
+                  <Textarea
+                    value={aspect.aspecto}
+                    onChange={(e) => updateAspect(tIdx, aIdx, { aspecto: e.target.value })}
+                    placeholder="Aspecto a revisar…"
+                    rows={2}
+                    className="text-xs flex-1 resize-y"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-1.5 text-destructive shrink-0"
+                    onClick={() => removeAspect(tIdx, aIdx)}
+                    aria-label={`Eliminar aspecto ${aIdx + 1}`}
+                  >
+                    <X className="size-3" />
+                  </Button>
+                </div>
+                {/* Revisado + Observaciones */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-4">
+                  <div className="space-y-0.5">
+                    <Label className="text-[11px] text-muted-foreground">Revisado</Label>
+                    <Select
+                      value={aspect.revisado}
+                      onValueChange={(v) => updateAspect(tIdx, aIdx, { revisado: v })}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="Selecciona…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Sí">Sí</SelectItem>
+                        <SelectItem value="No">No</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-0.5">
+                    <Label className="text-[11px] text-muted-foreground">Observaciones</Label>
+                    <Input
+                      value={aspect.observaciones}
+                      onChange={(e) => updateAspect(tIdx, aIdx, { observaciones: e.target.value })}
+                      placeholder="Observaciones…"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs text-[#105090]"
+              onClick={() => addAspect(tIdx)}
+            >
+              <Plus className="size-3" />
+              Añadir aspecto
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+        onClick={addTopic}
+      >
+        <Plus className="size-3.5" />
+        Añadir tema
       </Button>
     </div>
   );

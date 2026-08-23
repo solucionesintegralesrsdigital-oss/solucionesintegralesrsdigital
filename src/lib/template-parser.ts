@@ -1351,6 +1351,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^responsable$/i,
     /^estado$/i,
     /^mes\s+de\s+ejecucion/i,
+    // Cabeceras de columnas de la tabla de temas
+    /^tema$/i,
+    /^aspecto\s+para\s+revisar/i,
+    /^revisado$/i,
+    /^observaciones?$/i,
     // Valores de la tabla de actividades (datos del DOCX, no campos a diligenciar)
     /^abierta$/i,
     /^cerrada$/i,
@@ -1370,6 +1375,25 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^soluciones\s+integrales/i,
     // "Próxima reunión del CCL" también como valor
     /^ccl\s+soluciones/i,
+    // Temas y subtemas detectados como campos individuales (los parseamos
+    // específicamente en extractTopicsFromText y los ponemos en el
+    // campo topics-table).
+    /^clima\s+intralaboral/i,
+    /^comunicacion\s+y\s+convivencia/i,
+    /^acoso\s+laboral/i,
+    /^gestion\s+del\s+ccl/i,
+    /^evaluacion\s+de\s+la\s+percepcion/i,
+    /^analisis\s+de\s+las\s+relaciones/i,
+    /^revision\s+de\s+los\s+canales/i,
+    /^identificacion\s+de\s+(posibles|oportunidades)/i,
+    /^verificacion\s+de\s+practicas/i,
+    /^verificacion\s+de\s+la\s+existencia/i,
+    /^revision\s+del\s+registro/i,
+    /^seguimiento\s+a\s+las\s+acciones/i,
+    /^seguimiento\s+al\s+cumplimiento/i,
+    /^verificacion\s+de\s+las\s+condiciones/i,
+    // Sección "Proposiciones y varios" — es un texto, no campo
+    /^proposiciones\s+y\s+varios/i,
   ];
 
   let enriched = limited.filter((f) => {
@@ -1420,6 +1444,32 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
         { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
       ]),
+    });
+  }
+
+  // Detectar tabla de temas (Tema | Aspecto para revisar | Revisado | Observaciones)
+  // Si el documento tiene la cabecera "Aspecto para revisar", o si es un
+  // Acta CCL, añadimos el campo topics-table.
+  const hasTopicsTableHeader = limited.some((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return lbl === "tema" || lbl.startsWith("aspecto para revisar");
+  });
+
+  if (hasTopicsTableHeader || isActaCCL) {
+    // Extraer la estructura jerárquica de temas y aspectos del DOCX
+    const topics = extractTopicsFromText(text);
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Temas a tratar",
+      type: "topics-table" as FieldType,
+      required: false,
+      defaultValue: JSON.stringify(topics),
     });
   }
 
@@ -1642,4 +1692,149 @@ function extractContentUntilNextHeader(
   // Unir con saltos de línea. Limitar a 1500 chars para no inflar el JSON.
   const result = content.join("\n");
   return result.length > 1500 ? result.slice(0, 1500) + "…" : result;
+}
+
+// ============================================================
+// Extracción de la tabla de Temas a tratar
+// ============================================================
+
+type TopicAspect = {
+  aspecto: string;
+  revisado: string; // "Sí" | "No" | "" (sin responder)
+  observaciones: string;
+};
+
+type Topic = {
+  tema: string;
+  aspectos: TopicAspect[];
+};
+
+/**
+ * Extrae la estructura jerárquica de temas y aspectos a partir del
+ * texto extraído del DOCX.
+ *
+ * La estructura esperada en el DOCX es:
+ *   Tema
+ *   Aspecto para revisar
+ *   Revisado
+ *   Observaciones
+ *   Clima intralaboral
+ *   Evaluación de la percepción del ambiente laboral por parte de los trabajadores
+ *   Análisis de las relaciones interpersonales entre compañeros de trabajo
+ *   ...
+ *   Comunicación y convivencia
+ *   Verificación de prácticas de comunicación asertiva y manejo adecuado de conversaciones difíciles
+ *   ...
+ *
+ * Heurística:
+ *   - Las cabeceras "Tema", "Aspecto para revisar", "Revisado",
+ *     "Observaciones" se saltan.
+ *   - Las líneas que son nombres de tema (Clima intralaboral, Comunicación
+ *     y convivencia, Acoso laboral, Gestión del CCL, etc.) inician un
+ *     nuevo tema. Se detectan por ser cortas (<60 chars) y NO empezar
+ *     con verbos típicos de aspectos ("Evaluación", "Análisis",
+ *     "Revisión", "Identificación", "Verificación", "Seguimiento").
+ *   - Las líneas largas o que empiezan con esos verbos son aspectos del
+ *     tema actual.
+ */
+export function extractTopicsFromText(text: string): Topic[] {
+  if (!text) return [];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter((l) => l.length > 0);
+
+  // Cabeceras de columnas a ignorar
+  const HEADER_RE = /^(tema|aspecto\s+para\s+revisar|revisado|observaciones?)$/i;
+
+  // Stop: cuando encontramos esta línea, terminamos la tabla de temas
+  const STOP_RE = /^proposiciones\s+y\s+varios/i;
+
+  // Verbos típicos al inicio de un aspecto (línea larga)
+  const ASPECT_VERB_RE = /^(evaluacion|analisis|revision|identificacion|verificacion|seguimiento|deteccion|revisión|análisis|identificación|verificación|seguimiento|detecci)/i;
+
+  // Patrones de nombre de tema (líneas cortas que NO empiezan con verbos
+  // de aspecto y NO son cabeceras ni stops)
+  const KNOWN_TOPICS: RegExp[] = [
+    /^clima\s+intralaboral/i,
+    /^comunicacion\s+y\s+convivencia/i,
+    /^acoso\s+laboral/i,
+    /^gestion\s+del\s+ccl/i,
+  ];
+
+  const topics: Topic[] = [];
+  let currentTopic: Topic | null = null;
+  let inTopicsSection = false;
+
+  for (const line of lines) {
+    // Detectar inicio de la tabla de temas (cuando vemos la cabecera "Tema")
+    if (/^tema$/i.test(line) && !inTopicsSection) {
+      inTopicsSection = true;
+      continue;
+    }
+
+    if (!inTopicsSection) continue;
+
+    // Stop al encontrar "Proposiciones y varios"
+    if (STOP_RE.test(line)) break;
+
+    // Saltar cabeceras de columnas
+    if (HEADER_RE.test(line)) continue;
+
+    // Saltar "X" (marcas de casilla)
+    if (/^x$/i.test(line)) continue;
+
+    // ¿Es un nombre de tema conocido?
+    const isKnownTopic = KNOWN_TOPICS.some((rx) => rx.test(line));
+    // ¿Es una línea corta que podría ser un tema?
+    const isShortTopicCandidate =
+      line.length <= 60 && !ASPECT_VERB_RE.test(line) && line.length > 3;
+
+    if (isKnownTopic || isShortTopicCandidate) {
+      // Heurística adicional: si la línea NO empieza con un verbo de aspecto
+      // y es corta, asumimos que es un nuevo tema.
+      // Pero para evitar falsos positivos, verificamos que la siguiente
+      // línea (si existe) parezca un aspecto.
+      // Como no podemos mirar la siguiente línea aquí fácilmente, lo
+      // aceptamos si coincide con un tema conocido, o si la línea corta
+      // no contiene verbos de acción.
+      if (isKnownTopic || (isShortTopicCandidate && !ASPECT_VERB_RE.test(line))) {
+        currentTopic = { tema: line, aspectos: [] };
+        topics.push(currentTopic);
+        continue;
+      }
+    }
+
+    // Si llegamos aquí y hay un tema actual, es un aspecto
+    if (currentTopic && line.length > 10) {
+      currentTopic.aspectos.push({
+        aspecto: line,
+        revisado: "",
+        observaciones: "",
+      });
+    }
+  }
+
+  // Si no se detectó ningún tema pero sí aspectos sueltos, agruparlos
+  // en un tema "General" para no perder información.
+  if (topics.length === 0) {
+    const allAspects: TopicAspect[] = [];
+    for (const line of lines) {
+      if (HEADER_RE.test(line)) continue;
+      if (STOP_RE.test(line)) break;
+      if (/^x$/i.test(line)) continue;
+      if (ASPECT_VERB_RE.test(line) && line.length > 10) {
+        allAspects.push({
+          aspecto: line,
+          revisado: "",
+          observaciones: "",
+        });
+      }
+    }
+    if (allAspects.length > 0) {
+      topics.push({ tema: "General", aspectos: allAspects });
+    }
+  }
+
+  return topics;
 }

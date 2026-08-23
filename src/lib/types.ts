@@ -39,6 +39,7 @@ export type FieldType =
   | "image-gallery" // múltiples fotos (galería de hasta N imágenes, configurable con maxImages)
   | "participants" // tabla de múltiples participantes (N filas)
   | "activities-table" // tabla de actividades con columnas: actividad (select), responsable (text), mes ejecución (month-year), estado (select Abierta/Cerrada)
+  | "topics-table" // tabla jerárquica de temas a tratar: cada tema tiene subtemas (aspectos), cada subtema tiene Revisado (Sí/No) y Observaciones
   | "quiz"; // cuestionario: preguntas (numeradas) con opciones (letras) y respuesta correcta
 
 /** Pregunta de un cuestionario (campo tipo 'quiz') */

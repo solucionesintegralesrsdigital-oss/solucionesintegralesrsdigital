@@ -293,6 +293,19 @@ async function drawFieldValueOnPage(
       );
       break;
     }
+    case "topics-table": {
+      // Tabla de temas a tratar: dibujar como mini-tabla jerárquica.
+      drawTopicsTable(
+        page,
+        value,
+        valueX,
+        valueY - 20,
+        maxWidth,
+        font,
+        boldFont
+      );
+      break;
+    }
     case "quiz": {
       // Dibujar cada pregunta con su respuesta y marca de correcto/incorrecto
       const quizText = formatQuizValueForPdf(value);
@@ -611,6 +624,151 @@ function drawActivitiesTable(
   });
 }
 
+// ============================================================
+// Tabla de temas a tratar (Acta CCL)
+// ============================================================
+
+/**
+ * Dibuja la tabla jerárquica de temas y aspectos. Cada tema se muestra
+ * como una fila destacada, seguida de sus aspectos (uno por fila) con
+ * las columnas: Aspecto | Revisado | Observaciones.
+ */
+function drawTopicsTable(
+  page: PDFPage,
+  value: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  font: PDFFont,
+  boldFont: PDFFont
+) {
+  type TopicAspect = { aspecto?: string; revisado?: string; observaciones?: string };
+  type Topic = { tema?: string; aspectos?: TopicAspect[] };
+
+  let topics: Topic[] = [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) topics = parsed;
+  } catch {
+    /* noop */
+  }
+  if (topics.length === 0) return;
+
+  // Anchos de columnas: Aspecto 50%, Revisado 15%, Observaciones 35%
+  const colAspecto = maxWidth * 0.5;
+  const colRevisado = maxWidth * 0.15;
+  const colObs = maxWidth * 0.35;
+  const rowHeight = 14;
+  const headerHeight = 12;
+  const topicHeaderHeight = 14;
+
+  let cy = y;
+
+  // Cabecera de columnas
+  let cx = x;
+  const headers = ["Aspecto para revisar", "Revisado", "Observaciones"];
+  const widths = [colAspecto, colRevisado, colObs];
+  for (let i = 0; i < headers.length; i++) {
+    page.drawRectangle({
+      x: cx,
+      y: cy - headerHeight,
+      width: widths[i],
+      height: headerHeight,
+      borderColor: rgb(0.5, 0.5, 0.5),
+      borderWidth: 0.5,
+    });
+    page.drawText(truncateText(headers[i], widths[i] - 4, 8, boldFont), {
+      x: cx + 2,
+      y: cy - headerHeight + 3,
+      size: 8,
+      font: boldFont,
+      color: rgb(0, 0, 0),
+    });
+    cx += widths[i];
+  }
+  cy -= headerHeight;
+
+  // Filas: para cada tema, una fila destacada + filas de aspectos
+  for (const topic of topics) {
+    // Fila del tema (destacada con fondo gris claro)
+    cx = x;
+    page.drawRectangle({
+      x: cx,
+      y: cy - topicHeaderHeight,
+      width: maxWidth,
+      height: topicHeaderHeight,
+      borderColor: rgb(0.5, 0.5, 0.5),
+      borderWidth: 0.5,
+      color: rgb(0.9, 0.9, 0.9), // fondo gris claro
+    });
+    page.drawText(truncateText(`Tema: ${topic.tema ?? ""}`, maxWidth - 4, 9, boldFont), {
+      x: cx + 2,
+      y: cy - topicHeaderHeight + 3,
+      size: 9,
+      font: boldFont,
+      color: rgb(0, 0, 0),
+    });
+    cy -= topicHeaderHeight;
+
+    // Filas de aspectos
+    const aspectos = topic.aspectos ?? [];
+    for (const aspect of aspectos) {
+      cx = x;
+      // Columna Aspecto
+      page.drawRectangle({
+        x: cx,
+        y: cy - rowHeight,
+        width: colAspecto,
+        height: rowHeight,
+        borderColor: rgb(0.7, 0.7, 0.7),
+        borderWidth: 0.3,
+      });
+      page.drawText(truncateText(aspect.aspecto ?? "", colAspecto - 4, 8, font), {
+        x: cx + 2,
+        y: cy - rowHeight + 3,
+        size: 8,
+        font,
+        color: rgb(0, 0, 0),
+      });
+      cx += colAspecto;
+      // Columna Revisado
+      page.drawRectangle({
+        x: cx,
+        y: cy - rowHeight,
+        width: colRevisado,
+        height: rowHeight,
+        borderColor: rgb(0.7, 0.7, 0.7),
+        borderWidth: 0.3,
+      });
+      page.drawText(truncateText(aspect.revisado ?? "", colRevisado - 4, 8, font), {
+        x: cx + 2,
+        y: cy - rowHeight + 3,
+        size: 8,
+        font,
+        color: rgb(0, 0, 0),
+      });
+      cx += colRevisado;
+      // Columna Observaciones
+      page.drawRectangle({
+        x: cx,
+        y: cy - rowHeight,
+        width: colObs,
+        height: rowHeight,
+        borderColor: rgb(0.7, 0.7, 0.7),
+        borderWidth: 0.3,
+      });
+      page.drawText(truncateText(aspect.observaciones ?? "", colObs - 4, 8, font), {
+        x: cx + 2,
+        y: cy - rowHeight + 3,
+        size: 8,
+        font,
+        color: rgb(0, 0, 0),
+      });
+      cy -= rowHeight;
+    }
+  }
+}
+
 function parseParticipants(value: string): Record<string, string>[] {
   if (!value) return [];
   try {
@@ -780,6 +938,55 @@ async function appendAdditionalInfoPage(
                 color: rgb(0, 0, 0),
               });
               y -= 12;
+            }
+            y -= 4;
+          }
+        }
+      } catch {
+        /* noop */
+      }
+    } else if (field.type === "topics-table") {
+      // Tabla de temas a tratar: una línea por tema con sus aspectos.
+      try {
+        const parsed = JSON.parse(value) as Array<{
+          tema?: string;
+          aspectos?: Array<{
+            aspecto?: string;
+            revisado?: string;
+            observaciones?: string;
+          }>;
+        }>;
+        if (Array.isArray(parsed)) {
+          for (const topic of parsed) {
+            // Línea del tema
+            const topicLine = `■ TEMA: ${topic.tema ?? ""}`;
+            const tLines = wrapText(topicLine, pageWidth - 2 * margin, 10, boldFont);
+            for (const ln of tLines) {
+              if (y < margin) break;
+              page.drawText(ln, {
+                x: margin,
+                y,
+                size: 10,
+                font: boldFont,
+                color: rgb(0, 0, 0),
+              });
+              y -= 12;
+            }
+            // Líneas de aspectos
+            for (const aspect of topic.aspectos ?? []) {
+              const aLine = `  • ${aspect.aspecto ?? ""} | Revisado: ${aspect.revisado ?? "-"} | Observaciones: ${aspect.observaciones ?? ""}`;
+              const aLines = wrapText(aLine, pageWidth - 2 * margin, 9, font);
+              for (const ln of aLines) {
+                if (y < margin) break;
+                page.drawText(ln, {
+                  x: margin,
+                  y,
+                  size: 9,
+                  font,
+                  color: rgb(0, 0, 0),
+                });
+                y -= 12;
+              }
             }
             y -= 4;
           }

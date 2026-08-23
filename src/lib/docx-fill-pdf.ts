@@ -667,6 +667,29 @@ function injectFieldValue(
     return;
   }
 
+  // Caso especial: topics-table → inyectar como texto formateado (tema +
+  // aspectos con revisado y observaciones) en la celda destino.
+  if (field.type === "topics-table") {
+    const formatted = formatTopicsTableForDocx(value);
+    if (!formatted) return;
+    const labelCandidates = [
+      "Temas a tratar",
+      "Tema",
+      "Aspecto para revisar",
+    ];
+    for (const lbl of labelCandidates) {
+      const labelMatches = findCellsMatchingLabel(root, lbl);
+      if (labelMatches.length === 0) continue;
+      for (const match of labelMatches) {
+        const targetCell = findTargetCellForLabel(root, tableModels, match);
+        if (!targetCell) continue;
+        injectTextIntoCell(targetCell, formatted);
+        return;
+      }
+    }
+    return;
+  }
+
   // Caso especial: quiz → inyectar como texto formateado (preguntas + respuestas + ✓/✗)
   if (field.type === "quiz") {
     const formatted = formatQuizValueForDocx(value);
@@ -773,6 +796,38 @@ function formatActivitiesTableForDocx(value: string): string {
         return `• ${r.actividad ?? ""} | Responsable: ${r.responsable ?? ""} | Mes: ${mes} | Estado: ${r.estado ?? ""}`;
       })
       .join("\n");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Formatea el valor JSON de un campo "topics-table" como texto legible
+ * para inyectar en el DOCX. Cada tema se muestra como una cabecera y sus
+ * aspectos como sub-líneas con revisado y observaciones.
+ */
+function formatTopicsTableForDocx(value: string): string {
+  if (!value) return "";
+  try {
+    const topics = JSON.parse(value) as Array<{
+      tema?: string;
+      aspectos?: Array<{
+        aspecto?: string;
+        revisado?: string;
+        observaciones?: string;
+      }>;
+    }>;
+    if (!Array.isArray(topics) || topics.length === 0) return "";
+    const out: string[] = [];
+    for (const topic of topics) {
+      out.push(`■ TEMA: ${topic.tema ?? ""}`);
+      for (const aspect of topic.aspectos ?? []) {
+        const rev = aspect.revisado || "-";
+        const obs = aspect.observaciones || "";
+        out.push(`  • ${aspect.aspecto ?? ""} | Revisado: ${rev} | Observaciones: ${obs}`);
+      }
+    }
+    return out.join("\n");
   } catch {
     return "";
   }
