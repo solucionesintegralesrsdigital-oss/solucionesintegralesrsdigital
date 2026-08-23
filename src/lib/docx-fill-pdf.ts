@@ -653,6 +653,35 @@ function injectFieldValue(
     return;
   }
 
+  // Caso especial: notepad → inyectar el texto multilínea preservando
+  // los saltos de línea (no colapsarlos a una sola línea).
+  if (field.type === "notepad") {
+    const labelMatches = findCellsMatchingLabel(root, field.label);
+    if (labelMatches.length === 0) return;
+    for (const match of labelMatches) {
+      const targetCell = findTargetCellForLabel(root, tableModels, match);
+      if (!targetCell) continue;
+      injectTextIntoCell(targetCell, value);
+      break;
+    }
+    return;
+  }
+
+  // Caso especial: month-year → formatear "2026-08" como "Agosto 2026"
+  // antes de inyectarlo.
+  if (field.type === "month-year") {
+    const formatted = formatMonthYearForDocx(value);
+    const labelMatches = findCellsMatchingLabel(root, field.label);
+    if (labelMatches.length === 0) return;
+    for (const match of labelMatches) {
+      const targetCell = findTargetCellForLabel(root, tableModels, match);
+      if (!targetCell) continue;
+      injectTextIntoCell(targetCell, formatted);
+      break;
+    }
+    return;
+  }
+
   // Para "select": buscar la celda que contiene la opción
   // seleccionada y marcarla (✓ + resaltado)
   if (field.type === "select" && field.options && field.options.length > 0) {
@@ -675,6 +704,24 @@ function injectFieldValue(
     // Solo inyectar en la primera coincidencia válida
     break;
   }
+}
+
+/**
+ * Convierte "2026-08" → "Agosto 2026" (o el valor original si no coincide).
+ * Usado para campos tipo "month-year" en el DOCX.
+ */
+function formatMonthYearForDocx(value: string): string {
+  if (!value) return "";
+  const m = value.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return value;
+  const year = m[1];
+  const monthNum = parseInt(m[2], 10);
+  const months = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+  ];
+  const monthName = months[monthNum - 1] ?? m[2];
+  return `${monthName} ${year}`;
 }
 
 /**

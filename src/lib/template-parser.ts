@@ -1331,6 +1331,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Post-procesamiento específico para plantillas tipo "Acta CCL":
   //   - Tipo de Reunión → select con opciones ["Ordinaria", "Extraordinaria"]
   //     y defaultValue = "Ordinaria".
+  //   - Estado → select con opciones ["Abierta", "Cerrada"] y
+  //     defaultValue = "Abierta".
+  //   - Mes de ejecución → tipo "month-year" (fecha mes/año).
+  //   - Próxima reunión (del CCL) → tipo "month-year".
   //   - Objetivo de la Reunión → tipo "notepad" con defaultValue = texto
   //     pre-rellenado del DOCX (hasta el siguiente encabezado).
   //   - Desarrollo de la Reunión → tipo "notepad" con defaultValue = texto
@@ -1357,6 +1361,31 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         defaultValue: "Ordinaria",
       };
     }
+    // Estado → select con Abierta/Cerrada
+    if (lbl === "estado") {
+      return {
+        ...f,
+        type: "select" as FieldType,
+        options: ["Abierta", "Cerrada"],
+        defaultValue: "Abierta",
+      };
+    }
+    // Mes de ejecución → month-year
+    if (
+      lbl === "mes de ejecucion" ||
+      lbl === "mesdeejecucion" ||
+      (lbl.startsWith("mes") && lbl.includes("ejecucion"))
+    ) {
+      return { ...f, type: "month-year" as FieldType };
+    }
+    // Próxima reunión → month-year (cualquier variante: "Próxima reunión",
+    // "Próxima reunión del CCL", "Próxima Reunión")
+    if (
+      lbl.startsWith("proxima") &&
+      lbl.includes("reunion")
+    ) {
+      return { ...f, type: "month-year" as FieldType };
+    }
     // Evidencias fotográficas → image-gallery con maxImages=4
     if (f.type === "image-gallery") {
       return { ...f, maxImages: f.maxImages ?? 4 };
@@ -1367,7 +1396,47 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Para "Objetivo de la Reunión" y "Desarrollo de la Reunión": los
   // convertimos en tipo "notepad" y les asignamos como defaultValue el
   // texto que sigue al encabezado en el DOCX hasta el próximo título.
+  // Si no se detectó alguno de los dos encabezados como campo, lo creamos.
   const contentLines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim());
+
+  // Helper: ¿ya existe un campo con este label normalizado?
+  const hasField = (predicate: (lbl: string) => boolean) =>
+    enriched.some((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return predicate(lbl);
+    });
+
+  // Asegurar que existe el campo "Objetivo de la Reunión"
+  const hasObjetivo = hasField(
+    (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
+  );
+  if (!hasObjetivo) {
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Objetivo de la reunión",
+      type: "notepad",
+      required: false,
+    });
+  }
+  // Asegurar que existe el campo "Desarrollo de la Reunión"
+  const hasDesarrollo = hasField(
+    (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
+  );
+  if (!hasDesarrollo) {
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Desarrollo de la reunión",
+      type: "notepad",
+      required: false,
+    });
+  }
+
   for (const f of enriched) {
     const lbl = f.label
       .toLowerCase()

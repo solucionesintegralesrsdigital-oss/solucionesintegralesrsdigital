@@ -27,6 +27,7 @@ export type FieldType =
   | "notepad" // texto largo pre-rellenado con el contenido del DOCX, editable mediante botón "Editar" que abre modal tipo bloc de notas
   | "number"
   | "date"
+  | "month-year" // fecha con solo mes y año (YYYY-MM)
   | "time" // hora / tiempo (HH:mm)
   | "email"
   | "tel"

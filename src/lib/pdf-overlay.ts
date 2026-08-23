@@ -303,7 +303,7 @@ async function drawFieldValueOnPage(
     }
     default: {
       // Texto: dibujar el valor con wrapping
-      const displayValue = formatValueForPdf(value);
+      const displayValue = formatFieldValue(value, field.type);
       drawTextWrapped(
         page,
         displayValue,
@@ -670,7 +670,7 @@ async function appendAdditionalInfoPage(
       }
     } else {
       const lines = wrapText(
-        formatValueForPdf(value),
+        formatFieldValue(value, field.type),
         pageWidth - 2 * margin,
         10,
         font
@@ -716,6 +716,33 @@ function formatValueForPdf(value: string): string {
   if (!value) return "";
   // Reemplazar saltos de línea por espacios para texto simple
   return value.replace(/\r?\n/g, " · ");
+}
+
+/**
+ * Formatea el valor de un campo según su tipo para el PDF.
+ * - month-year: "2026-08" → "Agosto 2026"
+ * - otros: usa formatValueForPdf
+ */
+function formatFieldValue(value: string, type?: string): string {
+  if (!value) return "";
+  if (type === "month-year") {
+    return formatMonthYearForPdf(value);
+  }
+  return formatValueForPdf(value);
+}
+
+/** Convierte "2026-08" → "Agosto 2026" (o el valor original si no coincide). */
+function formatMonthYearForPdf(value: string): string {
+  const m = value.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return value;
+  const year = m[1];
+  const monthNum = parseInt(m[2], 10);
+  const months = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+  ];
+  const monthName = months[monthNum - 1] ?? m[2];
+  return `${monthName} ${year}`;
 }
 
 /**

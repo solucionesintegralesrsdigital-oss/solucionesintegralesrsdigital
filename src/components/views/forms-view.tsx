@@ -875,6 +875,17 @@ function FieldRenderer({
             onChange={(e) => onChange(e.target.value)}
           />
         );
+      case "month-year":
+        // Usamos un input tipo "month" nativo de HTML, que muestra
+        // un selector de mes y año (formato YYYY-MM).
+        return (
+          <Input
+            type="month"
+            value={value || ""}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder="Selecciona mes y año"
+          />
+        );
       case "time":
         return (
           <Input

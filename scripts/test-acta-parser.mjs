@@ -11,11 +11,12 @@ const result = await parseTemplateFields(file);
 console.log(`Total campos detectados: ${result.fields.length}\n`);
 
 result.fields.forEach((f, i) => {
-  console.log(`${String(i + 1).padStart(3, " ")}. [${f.type}] ${f.label}`);
+  const typeStr = `[${f.type}]`;
+  console.log(`${String(i + 1).padStart(3, " ")}. ${typeStr.padEnd(18)} ${f.label}`);
   if (f.options) console.log(`       opciones: ${JSON.stringify(f.options)}`);
   if (f.defaultValue) {
-    const preview = f.defaultValue.slice(0, 80).replace(/\n/g, " | ");
-    console.log(`       defaultValue: "${preview}${f.defaultValue.length > 80 ? "..." : ""}"`);
+    const preview = f.defaultValue.slice(0, 100).replace(/\n/g, " | ");
+    console.log(`       defaultValue: "${preview}${f.defaultValue.length > 100 ? "..." : ""}"`);
   }
   if (f.maxImages) console.log(`       maxImages: ${f.maxImages}`);
 });
