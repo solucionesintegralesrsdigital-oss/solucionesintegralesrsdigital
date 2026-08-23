@@ -1378,6 +1378,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^soluciones\s+integrales/i,
     // "Próxima reunión del CCL" también como valor
     /^ccl\s+soluciones/i,
+    // "Compromisos próxima reunión" es una SECCIÓN que incluye la tabla
+    // de actividades, NO un campo a diligenciar.
+    /^compromisos\s+proxima\s+reunion/i,
+    /^compromisos\s+pro[xpima]+a\s+reunion/i,
     // Temas y subtemas detectados como campos individuales (los parseamos
     // específicamente en extractTopicsFromText y los ponemos en el
     // campo topics-table).
@@ -1448,6 +1452,15 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
         { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
       ]),
+    });
+
+    // Campo "Próxima Reunión" — fecha mes/año para indicar cuándo será
+    // la próxima reunión del CCL (típicamente el mes siguiente).
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Próxima Reunión",
+      type: "month-year" as FieldType,
+      required: false,
     });
   }
 
@@ -1692,7 +1705,17 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       (lbl.startsWith("objetivo") && lbl.includes("reunion")) ||
       lbl === "objetivodelareunion"
     ) {
-      const content = extractContentUntilNextHeader(contentLines, f.label);
+      // Para Objetivo: el contenido debe incluir SOLO las 5 viñetas,
+      // deteniéndose en "DESARROLLO DE LA REUNIÓN" (siguiente sección).
+      const objetivoStopPatterns: RegExp[] = [
+        /^objetivo\s+de\s+la\s+reunion/i,
+        /^desarrollo\s+de\s+la\s+reunion/i,
+        /^evidencias\s+fotograf/i,
+        /^proposiciones\s+y\s+varios/i,
+        /^compromisos\s+proxima\s+reunion/i,
+        /^tema$/i,
+      ];
+      const content = extractContentUntilNextHeader(contentLines, f.label, objetivoStopPatterns);
       if (content) {
         f.type = "notepad";
         f.defaultValue = content;
@@ -1703,7 +1726,23 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       (lbl.startsWith("desarrollo") && lbl.includes("reunion")) ||
       lbl === "desarrollodelareunion"
     ) {
-      const content = extractContentUntilNextHeader(contentLines, f.label);
+      // Para Desarrollo: el contenido debe incluir TODO el texto hasta
+      // la cabecera "Actividad" (que inicia la tabla de compromisos),
+      // INCLUYENDO el segundo tema "Lectura del acta anterior y verificación
+      // de compromisos" con su párrafo "Posteriormente...". Después de
+      // "Actividad" vienen los datos de la tabla que NO queremos incluir.
+      const desarrolloStopPatterns: RegExp[] = [
+        /^objetivo\s+de\s+la\s+reunion/i,
+        /^desarrollo\s+de\s+la\s+reunion/i,
+        /^actividad$/i,
+        /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
+        /^capacitacion\s+al\s+ccl/i,
+        /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+        /^evidencias\s+fotograf/i,
+        /^proposiciones\s+y\s+varios/i,
+        /^compromisos\s+proxima\s+reunion/i,
+      ];
+      const content = extractContentUntilNextHeader(contentLines, f.label, desarrolloStopPatterns);
       if (content) {
         f.type = "notepad";
         f.defaultValue = content;
@@ -1736,7 +1775,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
  */
 function extractContentUntilNextHeader(
   lines: string[],
-  headerLine: string
+  headerLine: string,
+  customStopPatterns?: RegExp[]
 ): string {
   // Normalizamos el header buscado
   const h = headerLine
@@ -1749,7 +1789,10 @@ function extractContentUntilNextHeader(
 
   // Patrones de cabeceras de sección comunes que detienen la extracción.
   // Cualquier línea que coincida con alguna de estas detiene el consumo.
-  const STOP_PATTERNS: RegExp[] = [
+  // Si se pasa customStopPatterns, se usan SOLO esos (sobrescriben los
+  // por defecto). Útil para el notepad de Desarrollo, que debe continuar
+  // hasta "Capacitación al Comité" sin detenerse en "Actividad".
+  const STOP_PATTERNS: RegExp[] = customStopPatterns ?? [
     /^objetivo\s+de\s+la\s+reunion/i,
     /^desarrollo\s+de\s+la\s+reunion/i,
     /^evidencias\s+fotograf/i,
@@ -1784,21 +1827,32 @@ function extractContentUntilNextHeader(
   }
   if (startIdx === -1) return "";
 
-  // Consumir líneas hasta encontrar un patrón de stop o hasta 60 líneas.
+  // Consumir líneas hasta encontrar un patrón de stop o hasta 80 líneas.
   const content: string[] = [];
-  const maxLines = 60;
+  const maxLines = 80;
+  let emptyStreak = 0;
+  // Permitir hasta 7 líneas vacías consecutivas (en el DOCX original hay
+  // muchos saltos de párrafo vacíos entre los párrafos de una sección).
+  const maxEmptyStreak = 7;
   for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
     const line = lines[i].trim();
     if (!line) {
-      // Permitimos líneas vacías intermedias pero paramos si hay 3 vacías
-      // consecutivas (típico separador entre secciones).
-      const next1 = lines[i + 1]?.trim() ?? "";
-      const next2 = lines[i + 2]?.trim() ?? "";
-      if (!next1 && !next2) break;
+      emptyStreak++;
+      if (emptyStreak >= maxEmptyStreak) break;
       continue;
     }
+    emptyStreak = 0;
     // Si la línea coincide con un patrón de stop, terminamos.
-    if (STOP_PATTERNS.some((p) => p.test(line))) break;
+    // Normalizamos la línea (sin tildes, lower) antes de probarla,
+    // porque las regex de stop patterns están en formato normalizado.
+    const lineNorm = line
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (STOP_PATTERNS.some((p) => p.test(line)) || STOP_PATTERNS.some((p) => p.test(lineNorm))) break;
     // Si la línea empieza con "X" (casilla marcada) la saltamos
     if (/^x$/i.test(line)) continue;
     content.push(line);
@@ -2005,17 +2059,14 @@ function extractSectionContent(
   const content: string[] = [];
   const maxLines = 80;
   let emptyStreak = 0;
-  // Permitir hasta 5 líneas vacías consecutivas al inicio de la sección
-  // (típico en DOCX donde hay saltos de página o párrafos vacíos entre
-  // la cabecera y el contenido).
-  const maxEmptyStreak = 5;
+  // Permitir hasta 7 líneas vacías consecutivas (en el DOCX original hay
+  // muchos saltos de párrafo vacíos entre los párrafos de una sección).
+  const maxEmptyStreak = 7;
   for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
     const line = lines[i].trim();
     if (!line) {
       emptyStreak++;
-      // Si ya tenemos contenido, paramos con 3 vacías; si no, permitimos 5.
-      const limit = content.length > 0 ? 3 : maxEmptyStreak;
-      if (emptyStreak >= limit) break;
+      if (emptyStreak >= maxEmptyStreak) break;
       continue;
     }
     emptyStreak = 0;
