@@ -280,6 +280,19 @@ async function drawFieldValueOnPage(
       );
       break;
     }
+    case "activities-table": {
+      // Tabla de actividades (Acta CCL): dibujar como mini-tabla.
+      drawActivitiesTable(
+        page,
+        value,
+        valueX,
+        valueY - 20,
+        maxWidth,
+        font,
+        boldFont
+      );
+      break;
+    }
     case "quiz": {
       // Dibujar cada pregunta con su respuesta y marca de correcto/incorrecto
       const quizText = formatQuizValueForPdf(value);
@@ -507,6 +520,97 @@ function drawParticipantsTable(
   });
 }
 
+// ============================================================
+// Tabla de actividades (Acta CCL)
+// ============================================================
+
+/**
+ * Dibuja una tabla de actividades con columnas:
+ *   Actividad | Responsable | Mes ejecución | Estado
+ * Las filas se obtienen del valor JSON del campo activities-table.
+ */
+function drawActivitiesTable(
+  page: PDFPage,
+  value: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  font: PDFFont,
+  boldFont: PDFFont
+) {
+  // Parsear filas
+  let rows: Array<{
+    actividad?: string;
+    responsable?: string;
+    mesEjecucion?: string;
+    estado?: string;
+  }> = [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) rows = parsed;
+  } catch {
+    /* noop */
+  }
+  if (rows.length === 0) return;
+
+  const columns = ["Actividad", "Responsable", "Mes ejecución", "Estado"];
+  // Anchos relativos: Actividad 40%, Responsable 25%, Mes 20%, Estado 15%
+  const widths = [maxWidth * 0.4, maxWidth * 0.25, maxWidth * 0.2, maxWidth * 0.15];
+  const rowHeight = 16;
+  const headerHeight = 14;
+
+  // Cabecera
+  let cx = x;
+  for (let i = 0; i < columns.length; i++) {
+    page.drawRectangle({
+      x: cx,
+      y: y - headerHeight,
+      width: widths[i],
+      height: headerHeight,
+      borderColor: rgb(0.5, 0.5, 0.5),
+      borderWidth: 0.5,
+    });
+    page.drawText(truncateText(columns[i], widths[i] - 4, 8, boldFont), {
+      x: cx + 2,
+      y: y - headerHeight + 4,
+      size: 8,
+      font: boldFont,
+      color: rgb(0, 0, 0),
+    });
+    cx += widths[i];
+  }
+
+  // Filas
+  rows.forEach((row, idx) => {
+    const ry = y - headerHeight - (idx + 1) * rowHeight;
+    cx = x;
+    const cells = [
+      row.actividad ?? "",
+      row.responsable ?? "",
+      row.mesEjecucion ? formatMonthYearForPdf(row.mesEjecucion) : "",
+      row.estado ?? "",
+    ];
+    for (let i = 0; i < cells.length; i++) {
+      page.drawRectangle({
+        x: cx,
+        y: ry,
+        width: widths[i],
+        height: rowHeight,
+        borderColor: rgb(0.7, 0.7, 0.7),
+        borderWidth: 0.3,
+      });
+      page.drawText(truncateText(cells[i], widths[i] - 4, 8, font), {
+        x: cx + 2,
+        y: ry + 4,
+        size: 8,
+        font,
+        color: rgb(0, 0, 0),
+      });
+      cx += widths[i];
+    }
+  });
+}
+
 function parseParticipants(value: string): Record<string, string>[] {
   if (!value) return [];
   try {
@@ -649,6 +753,39 @@ async function appendAdditionalInfoPage(
           y -= 12;
         }
         y -= 4;
+      }
+    } else if (field.type === "activities-table") {
+      // Tabla de actividades: una línea por fila con sus columnas.
+      try {
+        const parsed = JSON.parse(value) as Array<{
+          actividad?: string;
+          responsable?: string;
+          mesEjecucion?: string;
+          estado?: string;
+        }>;
+        if (Array.isArray(parsed)) {
+          for (const row of parsed) {
+            const mes = row.mesEjecucion
+              ? formatMonthYearForPdf(row.mesEjecucion)
+              : "";
+            const line = `• ${row.actividad ?? ""} | Responsable: ${row.responsable ?? ""} | Mes: ${mes} | Estado: ${row.estado ?? ""}`;
+            const lines = wrapText(line, pageWidth - 2 * margin, 9, font);
+            for (const ln of lines) {
+              if (y < margin) break;
+              page.drawText(ln, {
+                x: margin,
+                y,
+                size: 9,
+                font,
+                color: rgb(0, 0, 0),
+              });
+              y -= 12;
+            }
+            y -= 4;
+          }
+        }
+      } catch {
+        /* noop */
       }
     } else if (field.type === "quiz") {
       // Renderizar el cuestionario: cada pregunta con su respuesta

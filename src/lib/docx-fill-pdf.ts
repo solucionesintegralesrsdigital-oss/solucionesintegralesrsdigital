@@ -639,6 +639,34 @@ function injectFieldValue(
     return;
   }
 
+  // Caso especial: activities-table → inyectar como texto formateado
+  // (cada fila como una línea con sus columnas) en la celda destino
+  // después del label "Tabla de actividades".
+  if (field.type === "activities-table") {
+    const formatted = formatActivitiesTableForDocx(value);
+    if (!formatted) return;
+    // Buscar una celda vacía cercana a algún label relacionado (Tabla de
+    // actividades, Actividad, Compromisos próxima reunión, etc.) para
+    // inyectar el contenido. Si no encuentra, intenta con el label exacto.
+    const labelCandidates = [
+      "Tabla de actividades",
+      "Compromisos próxima reunión",
+      "Compromisos",
+      "Actividad",
+    ];
+    for (const lbl of labelCandidates) {
+      const labelMatches = findCellsMatchingLabel(root, lbl);
+      if (labelMatches.length === 0) continue;
+      for (const match of labelMatches) {
+        const targetCell = findTargetCellForLabel(root, tableModels, match);
+        if (!targetCell) continue;
+        injectTextIntoCell(targetCell, formatted);
+        return;
+      }
+    }
+    return;
+  }
+
   // Caso especial: quiz → inyectar como texto formateado (preguntas + respuestas + ✓/✗)
   if (field.type === "quiz") {
     const formatted = formatQuizValueForDocx(value);
@@ -722,6 +750,32 @@ function formatMonthYearForDocx(value: string): string {
   ];
   const monthName = months[monthNum - 1] ?? m[2];
   return `${monthName} ${year}`;
+}
+
+/**
+ * Formatea el valor JSON de un campo "activities-table" como texto
+ * legible para inyectar en el DOCX. Cada fila se convierte en una línea:
+ *   "• Actividad | Responsable: X | Mes: Agosto 2026 | Estado: Abierta"
+ */
+function formatActivitiesTableForDocx(value: string): string {
+  if (!value) return "";
+  try {
+    const rows = JSON.parse(value) as Array<{
+      actividad?: string;
+      responsable?: string;
+      mesEjecucion?: string;
+      estado?: string;
+    }>;
+    if (!Array.isArray(rows) || rows.length === 0) return "";
+    return rows
+      .map((r) => {
+        const mes = r.mesEjecucion ? formatMonthYearForDocx(r.mesEjecucion) : "";
+        return `• ${r.actividad ?? ""} | Responsable: ${r.responsable ?? ""} | Mes: ${mes} | Estado: ${r.estado ?? ""}`;
+      })
+      .join("\n");
+  } catch {
+    return "";
+  }
 }
 
 /**

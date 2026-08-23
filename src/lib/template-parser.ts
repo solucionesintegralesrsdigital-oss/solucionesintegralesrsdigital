@@ -1331,16 +1331,100 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Post-procesamiento específico para plantillas tipo "Acta CCL":
   //   - Tipo de Reunión → select con opciones ["Ordinaria", "Extraordinaria"]
   //     y defaultValue = "Ordinaria".
-  //   - Estado → select con opciones ["Abierta", "Cerrada"] y
-  //     defaultValue = "Abierta".
-  //   - Mes de ejecución → tipo "month-year" (fecha mes/año).
-  //   - Próxima reunión (del CCL) → tipo "month-year".
   //   - Objetivo de la Reunión → tipo "notepad" con defaultValue = texto
   //     pre-rellenado del DOCX (hasta el siguiente encabezado).
   //   - Desarrollo de la Reunión → tipo "notepad" con defaultValue = texto
   //     pre-rellenado del DOCX.
+  //   - Tabla de actividades → un único campo "activities-table" con columnas
+  //     Actividad (select), Responsable (text), Mes ejecución (month-year),
+  //     Estado (select Abierta/Cerrada).
   //   - image-gallery → maxImages = 4.
-  const enriched = limited.map((f) => {
+
+  // Filtrar campos espurios que el parser detectó como campos individuales
+  // pero que en realidad son: cabeceras de sección (no campos), datos de la
+  // tabla de actividades, o cabeceras de columnas.
+  const SPURIOUS_LABELS: RegExp[] = [
+    // Sección de verificación de asistencia (no es campo, es cabecera)
+    /^verificacion\s+de\s+asistencia\s+integrantes/i,
+    // Cabeceras de columnas de la tabla de actividades
+    /^actividad$/i,
+    /^responsable$/i,
+    /^estado$/i,
+    /^mes\s+de\s+ejecucion/i,
+    // Valores de la tabla de actividades (datos del DOCX, no campos a diligenciar)
+    /^abierta$/i,
+    /^cerrada$/i,
+    /^proxima\s+reunion\s+del\s+ccl/i,
+    /^proxima\s+reunion/i,
+    /^capacitacion\s+al\s+ccl/i,
+    /^proponer\s+acciones\s+preventivas/i,
+    /^seguimiento\s+a\s+(proposiciones|la\s+vigencia|los\s+casos)/i,
+    /^seguimiento\s+a\s+proposiciones\s+y\s+varios/i,
+    // Nombres de meses/años sueltos que vienen como datos de la tabla
+    /^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\s+\d{4}$/i,
+    /^septiembre\s+de\s+\d{4}$/i,
+    // Marcas de casilla "X"
+    /^x$/i,
+    // Soluciones Integrales / CCL (valores de responsable en el DOCX)
+    /^ccl\s*[-–]/i,
+    /^soluciones\s+integrales/i,
+    // "Próxima reunión del CCL" también como valor
+    /^ccl\s+soluciones/i,
+  ];
+
+  let enriched = limited.filter((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return !SPURIOUS_LABELS.some((rx) => rx.test(lbl));
+  });
+
+  // Detectar si el documento es un Acta CCL (por el texto o por el nombre del archivo)
+  const isActaCCL = /acta\s+(de\s+)?(reunion|ccl)/i.test(text.slice(0, 2000)) ||
+    /comite\s+de\s+convivencia/i.test(text.slice(0, 5000));
+
+  // Detectar si el documento tiene cabeceras de tabla de actividades
+  // (Actividad, Responsable, etc.) ANTES de filtrarlas.
+  const hasActivityTableHeader = limited.some((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return (
+      lbl === "actividad" ||
+      lbl === "responsable" ||
+      lbl === "estado" ||
+      lbl === "mes de ejecucion"
+    );
+  });
+
+  if (hasActivityTableHeader || isActaCCL) {
+    // Añadir el campo activities-table al final
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Tabla de actividades",
+      type: "activities-table" as FieldType,
+      required: false,
+      // Pre-rellenar con 5 filas y las actividades por defecto
+      defaultValue: JSON.stringify([
+        { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+      ]),
+    });
+  }
+
+  // Aplicar transformaciones específicas a los campos restantes
+  enriched = enriched.map((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1361,7 +1445,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         defaultValue: "Ordinaria",
       };
     }
-    // Estado → select con Abierta/Cerrada
+    // Estado → select con Abierta/Cerrada (si no está en la tabla de actividades)
     if (lbl === "estado") {
       return {
         ...f,
@@ -1370,19 +1454,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         defaultValue: "Abierta",
       };
     }
-    // Mes de ejecución → month-year
+    // Mes de ejecución → month-year (si no está en la tabla de actividades)
     if (
       lbl === "mes de ejecucion" ||
       lbl === "mesdeejecucion" ||
       (lbl.startsWith("mes") && lbl.includes("ejecucion"))
-    ) {
-      return { ...f, type: "month-year" as FieldType };
-    }
-    // Próxima reunión → month-year (cualquier variante: "Próxima reunión",
-    // "Próxima reunión del CCL", "Próxima Reunión")
-    if (
-      lbl.startsWith("proxima") &&
-      lbl.includes("reunion")
     ) {
       return { ...f, type: "month-year" as FieldType };
     }

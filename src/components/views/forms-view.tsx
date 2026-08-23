@@ -50,6 +50,7 @@ import {
   Edit3,
   X,
   Image as ImageIcon,
+  ClipboardList,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
@@ -1005,6 +1006,14 @@ function FieldRenderer({
             required={field.required}
           />
         );
+      case "activities-table":
+        return (
+          <ActivitiesTableEditor
+            value={value}
+            onChange={onChange}
+            defaultRows={field.defaultValue}
+          />
+        );
       default:
         return (
           <Input
@@ -1634,6 +1643,183 @@ function ImageGalleryUploader({
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Tabla de actividades (campo tipo "activities-table")
+// ============================================================
+// Tabla con columnas: Actividad (select con opciones predefinidas),
+// Responsable (texto), Mes de ejecución (mes/año), Estado (Abierta/Cerrada).
+// Permite agregar/quitar filas. El valor se serializa como JSON.
+type ActivityRow = {
+  actividad: string;
+  responsable: string;
+  mesEjecucion: string; // YYYY-MM
+  estado: string; // "Abierta" | "Cerrada"
+};
+
+const DEFAULT_ACTIVITIES = [
+  "Próxima reunión del CCL",
+  "Seguimiento a la vigencia de los integrantes del CCL",
+  "Capacitación al CCL",
+  "Seguimiento a los casos de acoso laboral",
+  "Proponer acciones preventivas",
+];
+
+function ActivitiesTableEditor({
+  value,
+  onChange,
+  defaultRows,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  defaultRows?: string;
+}) {
+  // Parsear el valor actual; si está vacío, usar defaultRows; si no, []
+  const rows: ActivityRow[] = useMemo(() => {
+    if (value) {
+      try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) return parsed as ActivityRow[];
+      } catch {
+        /* noop */
+      }
+    }
+    if (defaultRows) {
+      try {
+        const parsed = JSON.parse(defaultRows);
+        if (Array.isArray(parsed)) return parsed as ActivityRow[];
+      } catch {
+        /* noop */
+      }
+    }
+    return [];
+  }, [value, defaultRows]);
+
+  // Si el valor está vacío pero hay defaultRows, inicializar el valor
+  // una sola vez.
+  useEffect(() => {
+    if (!value && defaultRows && rows.length > 0) {
+      onChange(JSON.stringify(rows));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function commit(newRows: ActivityRow[]) {
+    onChange(newRows.length > 0 ? JSON.stringify(newRows) : "");
+  }
+
+  function updateRow(idx: number, patch: Partial<ActivityRow>) {
+    const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    commit(next);
+  }
+
+  function addRow() {
+    commit([...rows, { actividad: DEFAULT_ACTIVITIES[0], responsable: "", mesEjecucion: "", estado: "Abierta" }]);
+  }
+
+  function removeRow(idx: number) {
+    commit(rows.filter((_, i) => i !== idx));
+  }
+
+  return (
+    <div className="space-y-2">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay actividades. Toca <b>&quot;Añadir actividad&quot;</b> para agregar la primera.
+        </p>
+      )}
+      {rows.map((row, idx) => (
+        <div
+          key={idx}
+          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+              <ClipboardList className="size-3" />
+              Actividad {idx + 1}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-destructive"
+              onClick={() => removeRow(idx)}
+              aria-label={`Eliminar actividad ${idx + 1}`}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+          {/* Fila 1: Actividad (select) */}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Actividad</Label>
+            <Select
+              value={row.actividad}
+              onValueChange={(v) => updateRow(idx, { actividad: v })}
+            >
+              <SelectTrigger className="h-8 text-xs">
+                <SelectValue placeholder="Selecciona la actividad…" />
+              </SelectTrigger>
+              <SelectContent>
+                {DEFAULT_ACTIVITIES.map((a) => (
+                  <SelectItem key={a} value={a}>
+                    {a}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {/* Fila 2: Responsable (texto) */}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Responsable</Label>
+            <Input
+              value={row.responsable}
+              onChange={(e) => updateRow(idx, { responsable: e.target.value })}
+              placeholder="Nombre del responsable"
+              className="h-8 text-xs"
+            />
+          </div>
+          {/* Fila 3: Mes de ejecución + Estado (en grid) */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Mes de ejecución</Label>
+              <Input
+                type="month"
+                value={row.mesEjecucion}
+                onChange={(e) => updateRow(idx, { mesEjecucion: e.target.value })}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Estado</Label>
+              <Select
+                value={row.estado}
+                onValueChange={(v) => updateRow(idx, { estado: v })}
+              >
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Estado…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Abierta">Abierta</SelectItem>
+                  <SelectItem value="Cerrada">Cerrada</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+      ))}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+        onClick={addRow}
+      >
+        <Plus className="size-3.5" />
+        Añadir actividad
+      </Button>
     </div>
   );
 }

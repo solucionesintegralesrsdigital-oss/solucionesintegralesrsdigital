@@ -93,6 +93,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   image: "Imagen / Foto (cámara o galería)",
   "image-gallery": "Galería de fotos (varias imágenes)",
   participants: "Tabla de participantes",
+  "activities-table": "Tabla de actividades (Acta CCL)",
   quiz: "Cuestionario (quiz)",
 };
 
@@ -113,6 +114,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   image: ImageIcon,
   "image-gallery": ImageIcon,
   participants: Users,
+  "activities-table": ClipboardList,
   quiz: HelpCircle,
 };
 
