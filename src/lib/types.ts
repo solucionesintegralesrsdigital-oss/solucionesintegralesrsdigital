@@ -24,6 +24,7 @@ export type Activity = {
 export type FieldType =
   | "text"
   | "textarea"
+  | "notepad" // texto largo pre-rellenado con el contenido del DOCX, editable mediante botón "Editar" que abre modal tipo bloc de notas
   | "number"
   | "date"
   | "time" // hora / tiempo (HH:mm)
@@ -34,6 +35,7 @@ export type FieldType =
   | "activity" // lista desplegable de actividades
   | "signature" // firma (lápiz óptico o firma digital cargada)
   | "image" // foto / imagen subida por el usuario (cámara o galería)
+  | "image-gallery" // múltiples fotos (galería de hasta N imágenes, configurable con maxImages)
   | "participants" // tabla de múltiples participantes (N filas)
   | "quiz"; // cuestionario: preguntas (numeradas) con opciones (letras) y respuesta correcta
 
@@ -83,7 +85,7 @@ export type TemplateField = {
   /**
    * Solo para tipo 'participants': nombres de las columnas de la tabla
    * (ej: ["Nombre", "Cédula", "Cargo", "Firma"]).
-   * Las celdas cuyo nombre contenga "firma" se renderizarán como
+   * Las celdas cuyo nombre contengan "firma" se renderizarán como
    * campo de firma al diligenciar.
    */
   columns?: string[];
@@ -92,6 +94,11 @@ export type TemplateField = {
    * el índice de la respuesta correcta.
    */
   questions?: QuizQuestion[];
+  /**
+   * Solo para tipo 'image-gallery': número máximo de imágenes que
+   * el usuario puede subir (por defecto 4).
+   */
+  maxImages?: number;
   /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento

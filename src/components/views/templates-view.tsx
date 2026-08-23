@@ -79,6 +79,7 @@ import {
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
   textarea: "Texto largo",
+  notepad: "Bloc de notas (texto editable)",
   number: "Número",
   date: "Fecha",
   time: "Hora / Tiempo",
@@ -89,6 +90,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   activity: "Actividad (lista desplegable)",
   signature: "Firma (lápiz óptico o digital)",
   image: "Imagen / Foto (cámara o galería)",
+  "image-gallery": "Galería de fotos (varias imágenes)",
   participants: "Tabla de participantes",
   quiz: "Cuestionario (quiz)",
 };
@@ -96,6 +98,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
 const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   text: Type,
   textarea: AlignLeft,
+  notepad: AlignLeft,
   number: Hash,
   date: Calendar,
   time: Clock,
@@ -106,6 +109,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   activity: ClipboardList,
   signature: Pen,
   image: ImageIcon,
+  "image-gallery": ImageIcon,
   participants: Users,
   quiz: HelpCircle,
 };

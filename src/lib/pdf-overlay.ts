@@ -209,6 +209,63 @@ async function drawFieldValueOnPage(
       );
       break;
     }
+    case "image-gallery": {
+      // Galería de imágenes: deserializar JSON array de data URLs
+      // y dibujarlas en grid 2x2.
+      try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) {
+          const imgs = parsed.filter(
+            (v) => typeof v === "string" && v.startsWith("data:image/")
+          );
+          const cellW = maxWidth / 2;
+          const cellH = 90;
+          for (let i = 0; i < imgs.length; i++) {
+            const col = i % 2;
+            const row = Math.floor(i / 2);
+            await embedImage(
+              pdfDoc,
+              page,
+              imgs[i],
+              valueX + col * cellW,
+              valueY - row * cellH - 5,
+              cellW,
+              cellH,
+              imageCache
+            );
+          }
+        }
+      } catch {
+        /* noop */
+      }
+      break;
+    }
+    case "notepad": {
+      // Texto pre-rellenado: dibujar como texto multilínea.
+      const lines = value.split(/\r?\n/);
+      let yy = valueY + 8;
+      const fontSize = 9;
+      for (const ln of lines) {
+        if (!ln.trim()) {
+          yy -= 6;
+          continue;
+        }
+        // Wrap text al ancho disponible
+        const wrapped = wrapText(ln, maxWidth, fontSize, font);
+        for (const w of wrapped) {
+          if (yy < 30) break;
+          page.drawText(w, {
+            x: valueX,
+            y: yy,
+            size: fontSize,
+            font,
+            color: rgb(0.1, 0.1, 0.1),
+          });
+          yy -= 12;
+        }
+      }
+      break;
+    }
     case "participants": {
       // Para participantes, dibujar una mini-tabla debajo de la posición
       drawParticipantsTable(
@@ -521,6 +578,57 @@ async function appendAdditionalInfoPage(
         imageCache
       );
       y -= imgHeight + 10;
+    } else if (field.type === "image-gallery") {
+      // Galería de imágenes en grid 2x2
+      try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) {
+          const imgs = parsed.filter(
+            (v) => typeof v === "string" && v.startsWith("data:image/")
+          );
+          const cellW = (pageWidth - 2 * margin) / 2;
+          const cellH = 90;
+          for (let i = 0; i < imgs.length; i++) {
+            const col = i % 2;
+            const row = Math.floor(i / 2);
+            await embedImage(
+              pdfDoc,
+              page,
+              imgs[i],
+              margin + col * cellW,
+              y - row * cellH,
+              cellW,
+              cellH,
+              imageCache
+            );
+          }
+          y -= cellH * Math.ceil(imgs.length / 2) + 10;
+        }
+      } catch {
+        /* noop */
+      }
+    } else if (field.type === "notepad") {
+      // Texto pre-rellenado multilínea
+      const lines = value.split(/\r?\n/);
+      for (const ln of lines) {
+        if (!ln.trim()) {
+          y -= 6;
+          continue;
+        }
+        const wrapped = wrapText(ln, pageWidth - 2 * margin, 10, font);
+        for (const w of wrapped) {
+          if (y < margin) break;
+          page.drawText(w, {
+            x: margin,
+            y,
+            size: 10,
+            font,
+            color: rgb(0, 0, 0),
+          });
+          y -= 12;
+        }
+      }
+      y -= 6;
     } else if (field.type === "participants") {
       const columns = field.columns ?? [];
       const rows = parseParticipants(value);

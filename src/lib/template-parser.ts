@@ -304,6 +304,14 @@ function inferType(label: string): FieldType {
 
   // --- Foto / Imagen: debe ir primero, ya que "foto" no debe caer en textarea ---
   // Detecta "foto", "fotografia", "imagen", "image", "picture", "photo"
+  // Si el label sugiere múltiples fotos (como "Evidencias fotográficas"),
+  // lo devolvemos como "image-gallery" en lugar de "image".
+  if (
+    testWord("evidencias") &&
+    (testWord("foto") || testWord("fotografia") || testWord("fotograficas"))
+  ) {
+    return "image-gallery";
+  }
   if (
     testWord("foto") ||
     testWord("fotografia") ||
@@ -314,6 +322,15 @@ function inferType(label: string): FieldType {
     test(/(foto|imagen|image|picture|photo)/)
   ) {
     return "image";
+  }
+
+  // --- Tipo de Reunión: select con Ordinaria/Extraordinaria ---
+  // Debe ir antes que "tipo" genérico (que cae en textarea).
+  if (
+    (testWord("tipo") && testWord("reunion")) ||
+    test(/(tipodereunion|tiporeunion)/)
+  ) {
+    return "select";
   }
 
   // --- Firma: debe ir primero, ya que "firma" no debe caer en textarea ---
@@ -1311,10 +1328,173 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   }
 
+  // Post-procesamiento específico para plantillas tipo "Acta CCL":
+  //   - Tipo de Reunión → select con opciones ["Ordinaria", "Extraordinaria"]
+  //     y defaultValue = "Ordinaria".
+  //   - Objetivo de la Reunión → tipo "notepad" con defaultValue = texto
+  //     pre-rellenado del DOCX (hasta el siguiente encabezado).
+  //   - Desarrollo de la Reunión → tipo "notepad" con defaultValue = texto
+  //     pre-rellenado del DOCX.
+  //   - image-gallery → maxImages = 4.
+  const enriched = limited.map((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // Tipo de Reunión → select con Ordinaria/Extraordinaria
+    if (
+      (lbl.includes("tipo") && lbl.includes("reunion")) ||
+      lbl === "tipodereunion" ||
+      lbl === "tiporeunion"
+    ) {
+      return {
+        ...f,
+        type: "select" as FieldType,
+        options: ["Ordinaria", "Extraordinaria"],
+        defaultValue: "Ordinaria",
+      };
+    }
+    // Evidencias fotográficas → image-gallery con maxImages=4
+    if (f.type === "image-gallery") {
+      return { ...f, maxImages: f.maxImages ?? 4 };
+    }
+    return f;
+  });
+
+  // Para "Objetivo de la Reunión" y "Desarrollo de la Reunión": los
+  // convertimos en tipo "notepad" y les asignamos como defaultValue el
+  // texto que sigue al encabezado en el DOCX hasta el próximo título.
+  const contentLines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim());
+  for (const f of enriched) {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // Detectar "OBJETIVO DE LA REUNIÓN" / "Objetivo de la reunión"
+    if (
+      (lbl.startsWith("objetivo") && lbl.includes("reunion")) ||
+      lbl === "objetivodelareunion"
+    ) {
+      const content = extractContentUntilNextHeader(contentLines, f.label);
+      if (content) {
+        f.type = "notepad";
+        f.defaultValue = content;
+      }
+    }
+    // Detectar "DESARROLLO DE LA REUNIÓN" / "Desarrollo de la reunión"
+    if (
+      (lbl.startsWith("desarrollo") && lbl.includes("reunion")) ||
+      lbl === "desarrollodelareunion"
+    ) {
+      const content = extractContentUntilNextHeader(contentLines, f.label);
+      if (content) {
+        f.type = "notepad";
+        f.defaultValue = content;
+      }
+    }
+  }
+
   return {
-    fields: limited,
+    fields: enriched,
     extractedText: text,
     source,
     warnings,
   };
+}
+
+/**
+ * Extrae el contenido del texto entre el encabezado `headerLine` y el
+ * siguiente encabezado de sección. Devuelve el texto unido por saltos de
+ * línea, listo para usar como defaultValue de un campo "notepad".
+ *
+ * Ej: si el texto es:
+ *   OBJETIVO DE LA REUNIÓN
+ *   Verificación de los asistentes del comité y quórum
+ *   Lectura del acta anterior
+ *   DESARROLLO DE LA REUNIÓN
+ *   ...
+ *
+ * Y `headerLine` = "OBJETIVO DE LA REUNIÓN", devuelve:
+ *   "Verificación de los asistentes del comité y quórum\nLectura del acta anterior"
+ */
+function extractContentUntilNextHeader(
+  lines: string[],
+  headerLine: string
+): string {
+  // Normalizamos el header buscado
+  const h = headerLine
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Patrones de cabeceras de sección comunes que detienen la extracción.
+  // Cualquier línea que coincida con alguna de estas detiene el consumo.
+  const STOP_PATTERNS: RegExp[] = [
+    /^objetivo\s+de\s+la\s+reunion/i,
+    /^desarrollo\s+de\s+la\s+reunion/i,
+    /^evidencias\s+fotograf/i,
+    /^proposiciones\s+y\s+varios/i,
+    /^compromisos/i,
+    /^verificacion\s+de\s+asistencia/i,
+    /^seguimiento/i,
+    /^capacitacion\s+al/i,
+    /^tema$/i,
+    /^actividad$/i,
+    /^responsable$/i,
+    /^estado$/i,
+    /^mes\s+de\s+ejecucion/i,
+    /^proxima\s+reunion/i,
+    /^ccl\s*[-–]/i,
+  ];
+
+  // Buscar el índice de la línea que coincide con el header
+  let startIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i]
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (ln === h || ln.startsWith(h)) {
+      startIdx = i + 1;
+      break;
+    }
+  }
+  if (startIdx === -1) return "";
+
+  // Consumir líneas hasta encontrar un patrón de stop o hasta 60 líneas.
+  const content: string[] = [];
+  const maxLines = 60;
+  for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
+    const line = lines[i].trim();
+    if (!line) {
+      // Permitimos líneas vacías intermedias pero paramos si hay 3 vacías
+      // consecutivas (típico separador entre secciones).
+      const next1 = lines[i + 1]?.trim() ?? "";
+      const next2 = lines[i + 2]?.trim() ?? "";
+      if (!next1 && !next2) break;
+      continue;
+    }
+    // Si la línea coincide con un patrón de stop, terminamos.
+    if (STOP_PATTERNS.some((p) => p.test(line))) break;
+    // Si la línea empieza con "X" (casilla marcada) la saltamos
+    if (/^x$/i.test(line)) continue;
+    content.push(line);
+  }
+
+  if (content.length === 0) return "";
+  // Unir con saltos de línea. Limitar a 1500 chars para no inflar el JSON.
+  const result = content.join("\n");
+  return result.length > 1500 ? result.slice(0, 1500) + "…" : result;
 }

@@ -164,18 +164,20 @@ export async function generateFilledPdfFromDocx(
     console.log(LOG_PREFIX, "Paso 5: inyectando valores en campos...");
     let injectedCount = 0;
 
-    // 5a. Primero, colectar TODOS los campos tipo "image" y asignarlos
-    // a las celdas "FOTO N" de la sección SOPORTES en orden. Esto
-    // garantiza que las fotos subidas queden siempre en la sección de
-    // soportes, incluso si el label del campo no coincide exactamente
-    // con "FOTO N".
+    // 5a. Primero, colectar TODOS los campos tipo "image" y "image-gallery"
+    // y asignarlos a las celdas "FOTO N" de la sección SOPORTES en orden.
+    // Para image-gallery, deserializamos el JSON y emitimos cada imagen
+    // como un slot individual.
     const imageFields = template.fields.filter(
-      (f) => f.type === "image" && (submission.data[f.id] ?? "").startsWith("data:image/")
+      (f) =>
+        (f.type === "image" &&
+          (submission.data[f.id] ?? "").startsWith("data:image/")) ||
+        f.type === "image-gallery"
     );
     if (imageFields.length > 0) {
       console.log(
         LOG_PREFIX,
-        `  ${imageFields.length} campo(s) tipo image con valor — asignando a sección SOPORTES`
+        `  ${imageFields.length} campo(s) tipo image/image-gallery con valor — asignando a sección SOPORTES`
       );
       const assigned = assignImagesToSoportesSlots(root, tableModel, imageFields, submission);
       console.log(
@@ -185,12 +187,16 @@ export async function generateFilledPdfFromDocx(
       injectedCount += assigned;
     }
 
-    // 5b. Inyectar el resto de campos (text, select, signature, etc.)
+    // 5b. Inyectar el resto de campos (text, select, signature, notepad, etc.)
     for (const field of template.fields) {
-      // Los campos image ya fueron procesados en 5a
-      if (field.type === "image") continue;
+      // Los campos image y image-gallery ya fueron procesados en 5a
+      if (field.type === "image" || field.type === "image-gallery") continue;
       const value = submission.data[field.id] ?? "";
-      if (!value) {
+      // Para notepad: si no hay valor, usar defaultValue (texto del DOCX)
+      const effectiveValue = field.type === "notepad" && !value
+        ? (field.defaultValue ?? "")
+        : value;
+      if (!effectiveValue) {
         console.log(
           LOG_PREFIX,
           `  campo "${field.label}" (id=${field.id}, type=${field.type}): sin valor, saltar`
@@ -200,10 +206,10 @@ export async function generateFilledPdfFromDocx(
       console.log(
         LOG_PREFIX,
         `  campo "${field.label}" (id=${field.id}, type=${field.type}): valor=`,
-        typeof value === "string" ? value.slice(0, 80) : value
+        typeof effectiveValue === "string" ? effectiveValue.slice(0, 80) : effectiveValue
       );
       try {
-        injectFieldValue(root, tableModel, field, value);
+        injectFieldValue(root, tableModel, field, effectiveValue);
         injectedCount++;
       } catch (err) {
         console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
@@ -1003,45 +1009,70 @@ function assignImagesToSoportesSlots(
     return slot.labelCell;
   };
 
-  // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
+  // Construir lista plana de imágenes individuales a partir de los
+  // campos image e image-gallery. Para image-gallery, deserializamos
+  // el JSON y emitimos cada imagen como una entrada individual con
+  // un label tipo "Foto 1", "Foto 2", etc.
+  type FlatImage = { dataUrl: string; label: string; field: TemplateField };
+  const flat: FlatImage[] = [];
   for (const field of imageFields) {
-    const value = submission.data[field.id] ?? "";
-    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
+    const raw = submission.data[field.id] ?? "";
+    if (field.type === "image-gallery") {
+      // Deserializar JSON array de data URLs
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((url, i) => {
+            if (typeof url === "string" && url.startsWith("data:image/")) {
+              flat.push({ dataUrl: url, label: `Foto ${i + 1}`, field });
+            }
+          });
+        }
+      } catch {
+        /* noop */
+      }
+    } else if (raw.startsWith("data:image/")) {
+      flat.push({ dataUrl: raw, label: field.label, field });
+    }
+  }
+  if (flat.length === 0) return 0;
+
+  // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
+  for (const img of flat) {
+    const fieldPhotoNum = parseInt(normalizePhotoLabel(img.label).replace("foto", ""), 10);
     if (!fieldPhotoNum) continue;
     const slot = slots.find((s) => s.photoNum === fieldPhotoNum && !usedSlots.has(s.photoNum));
     if (slot) {
       const target = getOrCreateTargetCell(slot);
-      injectValueIntoCell(target, field, value);
+      injectValueIntoCell(target, img.field, img.dataUrl);
       usedSlots.add(slot.photoNum);
       assigned++;
       console.log(
         "[docx-fill-pdf]",
-        `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (match directo por label)`
+        `  asignado "${img.label}" → FOTO ${slot.photoNum} (match directo por label)`
       );
     }
   }
 
-  // Paso 2: campos image restantes → asignar al primer slot libre
-  for (const field of imageFields) {
-    const value = submission.data[field.id] ?? "";
-    const fieldPhotoNum = parseInt(normalizePhotoLabel(field.label).replace("foto", ""), 10);
-    // Si ya fue asignado por paso 1, saltar
+  // Paso 2: imágenes restantes → asignar al primer slot libre
+  for (const img of flat) {
+    const fieldPhotoNum = parseInt(normalizePhotoLabel(img.label).replace("foto", ""), 10);
     if (fieldPhotoNum && usedSlots.has(fieldPhotoNum)) continue;
     const slot = slots.find((s) => !usedSlots.has(s.photoNum));
     if (!slot) {
       console.warn(
         "[docx-fill-pdf]",
-        `  no hay más slots FOTO disponibles para "${field.label}"`
+        `  no hay más slots FOTO disponibles para "${img.label}"`
       );
       break;
     }
     const target = getOrCreateTargetCell(slot);
-    injectValueIntoCell(target, field, value);
+    injectValueIntoCell(target, img.field, img.dataUrl);
     usedSlots.add(slot.photoNum);
     assigned++;
     console.log(
       "[docx-fill-pdf]",
-      `  asignado campo "${field.label}" → FOTO ${slot.photoNum} (asignación en orden)`
+      `  asignado "${img.label}" → FOTO ${slot.photoNum} (asignación en orden)`
     );
   }
 

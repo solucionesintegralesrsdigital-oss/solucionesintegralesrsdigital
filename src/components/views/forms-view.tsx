@@ -47,6 +47,9 @@ import {
   Plus,
   Trash2,
   Users,
+  Edit3,
+  X,
+  Image as ImageIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
@@ -291,6 +294,22 @@ function FormFillSheet({
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
 
+  // Al abrir el sheet, inicializamos los valores con los `defaultValue`
+  // de cada campo. Esto carga automáticamente el texto pre-rellenado del
+  // DOCX en campos tipo "notepad" y la opción por defecto en selects.
+  useEffect(() => {
+    if (!open) return;
+    const initial: Record<string, string> = {};
+    for (const f of template.fields) {
+      if (f.defaultValue) {
+        initial[f.id] = f.defaultValue;
+      }
+    }
+    setValues(initial);
+    setHeaderCompanyName("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, template.id]);
+
   const Icon = getIcon(template.icon);
 
   // ¿La plantilla es un cuestionario (inducción/reinducción)?
@@ -348,7 +367,15 @@ function FormFillSheet({
   }
 
   function resetForm() {
-    setValues({});
+    // Inicializar valores con `defaultValue` de cada campo (útil para
+    // campos tipo notepad, select con opción por defecto, etc.).
+    const initial: Record<string, string> = {};
+    for (const f of template.fields) {
+      if (f.defaultValue) {
+        initial[f.id] = f.defaultValue;
+      }
+    }
+    setValues(initial);
     setHeaderCompanyName("");
   }
 
@@ -942,6 +969,22 @@ function FieldRenderer({
         return (
           <ImageUploader value={value} onChange={onChange} />
         );
+      case "image-gallery":
+        return (
+          <ImageGalleryUploader
+            value={value}
+            onChange={onChange}
+            maxImages={field.maxImages ?? 4}
+          />
+        );
+      case "notepad":
+        return (
+          <NotepadField
+            field={field}
+            value={value}
+            onChange={onChange}
+          />
+        );
       case "participants":
         return (
           <ParticipantsEditor
@@ -1330,6 +1373,256 @@ function CalificacionField({
         )}
       </div>
       <Input type="hidden" value={value} readOnly />
+    </div>
+  );
+}
+
+// ============================================================
+// Campo tipo "notepad" — texto pre-rellenado editable en modal
+// ============================================================
+// Muestra el texto del documento (defaultValue) en un área de solo
+// lectura, con un botón "Editar" que abre un modal tipo bloc de
+// notas para editar el contenido.
+function NotepadField({
+  field,
+  value,
+  onChange,
+}: {
+  field: TemplateField;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  // Sincroniza el draft cuando se abre el modal
+  useEffect(() => {
+    if (open) setDraft(value);
+  }, [open, value]);
+
+  const handleSave = () => {
+    onChange(draft);
+    setOpen(false);
+    toast.success("Texto actualizado");
+  };
+
+  const handleCancel = () => {
+    setDraft(value);
+    setOpen(false);
+  };
+
+  // Si no hay valor todavía, usar defaultValue (texto del DOCX)
+  const displayText = value || field.defaultValue || "";
+
+  return (
+    <div className="space-y-2">
+      {/* Vista previa del texto (solo lectura) */}
+      <div className="rounded-md border border-[#C9D6E5] bg-gray-50/60 p-2.5 max-h-48 overflow-y-auto">
+        {displayText ? (
+          <pre className="text-xs whitespace-pre-wrap font-sans text-foreground/90">
+            {displayText}
+          </pre>
+        ) : (
+          <p className="text-xs text-muted-foreground italic">
+            Sin contenido. Pulsa &quot;Editar&quot; para añadir texto.
+          </p>
+        )}
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-8 text-xs"
+        onClick={() => setOpen(true)}
+      >
+        <Edit3 className="size-3.5" />
+        Editar texto
+      </Button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Edit3 className="size-4 text-[#105090]" />
+              {field.label}
+            </DialogTitle>
+            <DialogDescription>
+              Edita el contenido del bloque de notas. Usa saltos de línea
+              para separar párrafos o puntos. Los cambios se aplican al cerrar.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              className="w-full h-[55vh] min-h-[280px] rounded-md border border-[#C9D6E5] bg-white p-3 text-sm font-mono leading-relaxed focus:outline-none focus:border-[#105090] resize-none"
+              placeholder="Escribe aquí el contenido…"
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="ghost" onClick={handleCancel}>
+              Cancelar
+            </Button>
+            <Button type="button" onClick={handleSave}>
+              Guardar cambios
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+// ============================================================
+// Campo tipo "image-gallery" — múltiples fotos (hasta N)
+// ============================================================
+// Permite al usuario subir varias imágenes (por defecto 4). Se guardan
+// como un JSON array de data URLs en el valor del campo.
+function ImageGalleryUploader({
+  value,
+  onChange,
+  maxImages = 4,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  maxImages?: number;
+}) {
+  // El valor se serializa como JSON array de data URLs.
+  const images: string[] = useMemo(() => {
+    if (!value) return [];
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((v) => typeof v === "string" && v.startsWith("data:image/"));
+      }
+    } catch {
+      /* noop */
+    }
+    // Si el valor no es JSON, probar si es una sola data URL
+    if (value.startsWith("data:image/")) return [value];
+    return [];
+  }, [value]);
+
+  function serialize(list: string[]) {
+    onChange(list.length > 0 ? JSON.stringify(list) : "");
+  }
+
+  function handleAdd() {
+    if (images.length >= maxImages) {
+      toast.info(`Ya alcanzaste el máximo de ${maxImages} fotos`);
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error("La imagen no debe superar 5 MB");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const next = [...images, reader.result as string];
+        serialize(next);
+        toast.success(`Foto ${next.length} de ${maxImages} añadida`);
+      };
+      reader.onerror = () => toast.error("No se pudo leer la imagen");
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  }
+
+  function handleRemove(idx: number) {
+    const next = images.filter((_, i) => i !== idx);
+    serialize(next);
+    toast.success("Foto eliminada");
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {Array.from({ length: maxImages }).map((_, i) => {
+          const img = images[i];
+          if (img) {
+            return (
+              <div
+                key={i}
+                className="relative aspect-square rounded-md border border-[#C9D6E5] bg-gray-50 overflow-hidden group"
+              >
+                <img
+                  src={img}
+                  alt={`Foto ${i + 1}`}
+                  className="w-full h-full object-cover"
+                  loading="lazy"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleRemove(i)}
+                  className="absolute top-1 right-1 size-6 rounded-full bg-white/90 hover:bg-white text-destructive border border-[#C9D6E5] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  aria-label={`Eliminar foto ${i + 1}`}
+                  title="Eliminar foto"
+                >
+                  <X className="size-3.5" />
+                </button>
+                <span className="absolute bottom-1 left-1 text-[10px] font-medium bg-white/80 px-1.5 py-0.5 rounded">
+                  Foto {i + 1}
+                </span>
+              </div>
+            );
+          }
+          // Slot vacío: si es el siguiente a la última foto, mostrar botón
+          // para añadir; si no, mostrar placeholder.
+          if (i === images.length) {
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={handleAdd}
+                className="aspect-square rounded-md border-2 border-dashed border-[#7090D0] bg-brand-gradient-soft/30 hover:bg-brand-gradient-soft flex flex-col items-center justify-center gap-1 text-[#105090] transition-colors"
+                aria-label="Añadir foto"
+              >
+                <ImageIcon className="size-5" />
+                <span className="text-[10px] font-medium">Añadir foto</span>
+                <span className="text-[10px] text-muted-foreground">
+                  {i + 1} / {maxImages}
+                </span>
+              </button>
+            );
+          }
+          // Slot vacío y bloqueado (no se puede añadir hasta llenar el anterior)
+          return (
+            <div
+              key={i}
+              className="aspect-square rounded-md border border-dashed border-[#C9D6E5] bg-gray-50/50 flex flex-col items-center justify-center gap-1 text-muted-foreground/50"
+            >
+              <ImageIcon className="size-5" />
+              <span className="text-[10px]">{i + 1} / {maxImages}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>
+          {images.length} de {maxImages} fotos subidas
+        </span>
+        {images.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 text-destructive"
+            onClick={() => {
+              serialize([]);
+              toast.success("Galería vaciada");
+            }}
+          >
+            <Trash2 className="size-3" />
+            Vaciar galería
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
