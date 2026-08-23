@@ -12,7 +12,15 @@ console.log(`Total campos detectados: ${result.fields.length}\n`);
 
 result.fields.forEach((f, i) => {
   const typeStr = `[${f.type}]`;
-  console.log(`${String(i + 1).padStart(3, " ")}. ${typeStr.padEnd(18)} ${f.label}`);
+  const lbl = f.label
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  console.log(`${String(i + 1).padStart(3, " ")}. ${typeStr.padEnd(18)} "${f.label}"`);
+  console.log(`         norm="${lbl}"`);
   if (f.options) console.log(`       opciones: ${JSON.stringify(f.options)}`);
   if (f.defaultValue) {
     const preview = f.defaultValue.slice(0, 100).replace(/\n/g, " | ");

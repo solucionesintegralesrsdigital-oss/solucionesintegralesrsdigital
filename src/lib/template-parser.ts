@@ -1346,6 +1346,9 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   const SPURIOUS_LABELS: RegExp[] = [
     // Sección de verificación de asistencia (no es campo, es cabecera)
     /^verificacion\s+de\s+asistencia\s+integrantes/i,
+    // "Verificación de los asistentes del comité y quórum" es una viñeta
+    // del Objetivo de la Reunión, NO un campo a diligenciar.
+    /^verificacion\s+de\s+los\s+asistentes\s+del\s+comite/i,
     // Cabeceras de columnas de la tabla de actividades
     /^actividad$/i,
     /^responsable$/i,
@@ -1392,8 +1395,6 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^seguimiento\s+a\s+las\s+acciones/i,
     /^seguimiento\s+al\s+cumplimiento/i,
     /^verificacion\s+de\s+las\s+condiciones/i,
-    // Sección "Proposiciones y varios" — es un texto, no campo
-    /^proposiciones\s+y\s+varios/i,
   ];
 
   let enriched = limited.filter((f) => {
@@ -1408,8 +1409,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   });
 
   // Detectar si el documento es un Acta CCL (por el texto o por el nombre del archivo)
-  const isActaCCL = /acta\s+(de\s+)?(reunion|ccl)/i.test(text.slice(0, 2000)) ||
-    /comite\s+de\s+convivencia/i.test(text.slice(0, 5000));
+  // Buscamos: "Comité Convivencia Laboral", "CCL", "N° acta" o "Tipo de Reunión".
+  const isActaCCL = /n\s*°\s*acta/i.test(text.slice(0, 2000)) ||
+    /comite\s+convivencia/i.test(text.slice(0, 5000)) ||
+    /tipo\s+de\s+reunion/i.test(text.slice(0, 2000)) ||
+    /\bccl\b/i.test(text.slice(0, 5000));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1471,6 +1475,118 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       defaultValue: JSON.stringify(topics),
     });
+  }
+
+  // Para Acta CCL: asegurar que existan 3 secciones adicionales:
+  //   - Capacitación al CCL → notepad con el texto del DOCX (entre
+  //     "Capacitación al Comité de Convivencia Laboral" y "Seguimiento
+  //     y gestión del CCL").
+  //   - Seguimiento y gestión del CCL → notepad con el texto del DOCX
+  //     (entre "Seguimiento y gestión del CCL" y "Tema").
+  //   - Proposiciones y varios → textarea vacío para diligenciar.
+  if (isActaCCL) {
+    // Filtrar los campos individuales que el parser detectó con estos
+    // labels (los vamos a reemplazar por versiones notepad/textarea).
+    enriched = enriched.filter((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      // Eliminar la versión "text" detectada por el parser para reemplazarla
+      // por una versión "notepad" o "textarea" más abajo.
+      if (/^capacitacion\s+al\s+(comite|ccl)/i.test(lbl)) return false;
+      if (/^seguimiento\s+y\s+gestion\s+del\s+ccl/i.test(lbl)) return false;
+      if (/^seguimiento\s+del\s+ccl/i.test(lbl)) return false;
+      if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
+      return true;
+    });
+
+    // Capacitación al CCL
+    // Buscamos específicamente "Capacitación al Comité de Convivencia Laboral"
+    // (cabecera de la sección de texto), NO "Capacitación al CCL" que
+    // aparece como fila de la tabla de compromisos.
+    const capacitacionContent = extractSectionContent(text, [
+      /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
+    ], [
+      /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+      /^seguimiento\s+del\s+ccl/i,
+      /^tema$/i,
+      /^compromisos/i,
+    ]);
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Capacitación al Comité de Convivencia Laboral – CCL",
+      type: "notepad" as FieldType,
+      required: false,
+      defaultValue: capacitacionContent || "",
+    });
+
+    // Seguimiento y gestión del CCL
+    const seguimientoContent = extractSectionContent(text, [
+      /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+    ], [
+      /^tema$/i,
+      /^proposiciones\s+y\s+varios/i,
+      /^compromisos/i,
+    ]);
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Seguimiento y gestión del CCL",
+      type: "notepad" as FieldType,
+      required: false,
+      defaultValue: seguimientoContent || "",
+    });
+
+    // Proposiciones y varios (campo vacío para diligenciar)
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Proposiciones y varios",
+      type: "textarea" as FieldType,
+      required: false,
+      placeholder: "Espacio destinado para registrar proposiciones y/o temas varios derivados de la reunión",
+    });
+  }
+
+  // Asegurar que exista el campo "N° acta" como PRIMER CAMPO del formulario.
+  // Si no se detectó (porque el parser general no lo captura bien),
+  // lo creamos al inicio.
+  const hasNActa = enriched.some((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
+  });
+  if (!hasNActa) {
+    enriched.unshift({
+      id: crypto.randomUUID(),
+      label: "N° acta",
+      type: "text" as FieldType,
+      required: false,
+      placeholder: "Número del acta",
+    });
+  } else {
+    // Si ya existe, lo movemos al inicio
+    const nActaIdx = enriched.findIndex((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
+    });
+    if (nActaIdx > 0) {
+      const [nActaField] = enriched.splice(nActaIdx, 1);
+      enriched.unshift(nActaField);
+    }
   }
 
   // Aplicar transformaciones específicas a los campos restantes
@@ -1837,4 +1953,82 @@ export function extractTopicsFromText(text: string): Topic[] {
   }
 
   return topics;
+}
+
+/**
+ * Extrae el contenido de texto entre una cabecera de inicio y la primera
+ * cabecera de stop que encuentre. Útil para secciones como "Capacitación
+ * al CCL" o "Seguimiento y gestión del CCL" donde queremos preservar
+ * el texto del DOCX como defaultValue de un campo notepad.
+ *
+ * @param text Texto completo del DOCX
+ * @param startPatterns Patrones de cabecera de inicio (cualquiera coincide)
+ * @param stopPatterns Patrones de cabecera de stop (la primera que coincida detiene)
+ * @returns El texto entre el inicio y el stop, unido por saltos de línea.
+ *          String vacío si no encuentra el inicio.
+ */
+function extractSectionContent(
+  text: string,
+  startPatterns: RegExp[],
+  stopPatterns: RegExp[]
+): string {
+  if (!text) return "";
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim());
+
+  // Normalizar patrones (sin tildes, lower) para comparación
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // Buscar el índice de la cabecera de inicio. Si hay múltiples ocurrencias
+  // (típico en Acta CCL, donde "Capacitación al CCL" aparece como fila de
+  // la tabla de compromisos Y como cabecera de la sección de texto),
+  // usamos la ÚLTIMA ocurrencia — suele ser la cabecera de la sección.
+  let startIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = norm(lines[i]);
+    if (startPatterns.some((p) => p.test(lines[i])) || startPatterns.some((p) => p.test(ln))) {
+      startIdx = i + 1;
+      // NO rompemos — seguimos buscando para encontrar la última ocurrencia.
+    }
+  }
+  if (startIdx === -1) return "";
+
+  // Consumir líneas hasta encontrar un patrón de stop o hasta 80 líneas.
+  const content: string[] = [];
+  const maxLines = 80;
+  let emptyStreak = 0;
+  // Permitir hasta 5 líneas vacías consecutivas al inicio de la sección
+  // (típico en DOCX donde hay saltos de página o párrafos vacíos entre
+  // la cabecera y el contenido).
+  const maxEmptyStreak = 5;
+  for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
+    const line = lines[i].trim();
+    if (!line) {
+      emptyStreak++;
+      // Si ya tenemos contenido, paramos con 3 vacías; si no, permitimos 5.
+      const limit = content.length > 0 ? 3 : maxEmptyStreak;
+      if (emptyStreak >= limit) break;
+      continue;
+    }
+    emptyStreak = 0;
+    // Si la línea coincide con un patrón de stop, terminamos.
+    const ln = norm(line);
+    if (stopPatterns.some((p) => p.test(line)) || stopPatterns.some((p) => p.test(ln))) break;
+    // Saltar "X" (marcas de casilla)
+    if (/^x$/i.test(line)) continue;
+    content.push(line);
+  }
+
+  if (content.length === 0) return "";
+  // Unir con saltos de línea. Limitar a 2000 chars para no inflar el JSON.
+  const result = content.join("\n");
+  return result.length > 2000 ? result.slice(0, 2000) + "…" : result;
 }
