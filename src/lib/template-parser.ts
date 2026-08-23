@@ -1378,10 +1378,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^soluciones\s+integrales/i,
     // "Próxima reunión del CCL" también como valor
     /^ccl\s+soluciones/i,
-    // "Compromisos próxima reunión" es una SECCIÓN que incluye la tabla
-    // de actividades, NO un campo a diligenciar.
-    /^compromisos\s+proxima\s+reunion/i,
-    /^compromisos\s+pro[xpima]+a\s+reunion/i,
+    // NOTA: "Compromisos próxima reunión" NO se filtra aquí porque lo
+    // creamos nosotros como campo activities-table más abajo. El parser
+    // general podría detectar el label original del DOCX y duplicarlo;
+    // por eso en el bloque isActaCCL filtramos específicamente esa
+    // versión "text" antes de añadir la nuestra.
     // Temas y subtemas detectados como campos individuales (los parseamos
     // específicamente en extractTopicsFromText y los ponemos en el
     // campo topics-table).
@@ -1438,13 +1439,30 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   });
 
   if (hasActivityTableHeader || isActaCCL) {
-    // Añadir el campo activities-table al final
+    // Tabla de actividades (compromisos de la reunión actual):
+    // 5 filas pre-rellenadas con las actividades estándar.
     enriched.push({
       id: crypto.randomUUID(),
       label: "Tabla de actividades",
       type: "activities-table" as FieldType,
       required: false,
-      // Pre-rellenar con 5 filas y las actividades por defecto
+      defaultValue: JSON.stringify([
+        { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+      ]),
+    });
+
+    // Tabla de compromisos próxima reunión (segunda tabla de actividades):
+    // vacía para que el usuario la diligencie con los compromisos que
+    // quedan pendientes para la próxima reunión.
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Compromisos próxima reunión",
+      type: "activities-table" as FieldType,
+      required: false,
       defaultValue: JSON.stringify([
         { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
         { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
@@ -1514,6 +1532,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       if (/^seguimiento\s+y\s+gestion\s+del\s+ccl/i.test(lbl)) return false;
       if (/^seguimiento\s+del\s+ccl/i.test(lbl)) return false;
       if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
+      // "Compromisos próxima reunión": solo filtramos si es tipo "text"
+      // (versión espuria del parser general). Si es tipo "activities-table"
+      // (nuestro campo creado arriba), lo conservamos.
+      if (f.type === "text" && /^compromisos\s+(proxima|pro[xpima]+a)\s+reunion/i.test(lbl)) return false;
       return true;
     });
 
@@ -1748,6 +1770,115 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         f.defaultValue = content;
       }
     }
+  }
+
+  // Reordenar los campos para que aparezcan en el orden esperado para
+  // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
+  // original.
+  if (isActaCCL) {
+    // Función auxiliar para normalizar labels
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Orden deseado (cada función devuelve true si el campo debe ir en
+    // esa posición). El orden de los elementos en este array determina
+    // el orden final de los campos.
+    const ORDER_MATCHERS: Array<(f: TemplateField) => boolean> = [
+      // 1. N° acta
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("n ") || l.startsWith("n°") || l === "n acta" || l.startsWith("n acta");
+      },
+      // 2. Tipo de Reunión
+      (f) => {
+        const l = norm(f.label);
+        return (l.includes("tipo") && l.includes("reunion")) || l === "tipodereunion";
+      },
+      // 3. Fecha
+      (f) => norm(f.label) === "fecha",
+      // 4. Hora inicio
+      (f) => {
+        const l = norm(f.label);
+        return l === "hora inicio" || l === "hora de inicio" || l.startsWith("hora inicio");
+      },
+      // 5. Hora fin
+      (f) => {
+        const l = norm(f.label);
+        return l === "hora fin" || l === "hora de fin" || l.startsWith("hora fin");
+      },
+      // 6. Lugar
+      (f) => norm(f.label) === "lugar",
+      // 7. Participantes
+      (f) => f.type === "participants",
+      // 8. OBJETIVO DE LA REUNIÓN
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("objetivo") && l.includes("reunion");
+      },
+      // 9. Desarrollo de la reunión
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("desarrollo") && l.includes("reunion");
+      },
+      // 10. Tabla de actividades (primera)
+      (f) => f.type === "activities-table" && norm(f.label) === "tabla de actividades",
+      // 11. Capacitación al Comité de Convivencia Laboral – CCL
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl");
+      },
+      // 12. Seguimiento y gestión del CCL
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl");
+      },
+      // 13. Temas a tratar
+      (f) => f.type === "topics-table",
+      // 14. Proposiciones y varios
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("proposiciones y varios");
+      },
+      // 15. Compromisos próxima reunión (segunda tabla de actividades)
+      (f) => f.type === "activities-table" && norm(f.label).startsWith("compromisos"),
+      // 16. Próxima Reunión
+      (f) => {
+        const l = norm(f.label);
+        return l === "proxima reunion";
+      },
+      // 17. EVIDENCIAS FOTOGRAFICAS
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("evidencias") && (l.includes("fotogra") || l.includes("foto"));
+      },
+    ];
+
+    const reordered: TemplateField[] = [];
+    const used = new Set<string>();
+    for (const matcher of ORDER_MATCHERS) {
+      for (const f of enriched) {
+        if (used.has(f.id)) continue;
+        if (matcher(f)) {
+          reordered.push(f);
+          used.add(f.id);
+        }
+      }
+    }
+    // Añadir al final cualquier campo que no haya sido clasificado (para
+    // no perder información si el parser detectó algo inesperado).
+    for (const f of enriched) {
+      if (!used.has(f.id)) {
+        reordered.push(f);
+        used.add(f.id);
+      }
+    }
+    enriched = reordered;
   }
 
   return {
