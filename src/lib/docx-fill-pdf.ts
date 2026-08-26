@@ -583,10 +583,18 @@ function buildModule3Desarrollo(
     <div class="rs-notepad-content">${renderMultilineText(desarrolloContent)}</div>
   `);
 
-  // 2. Lectura del acta anterior y verificación de compromisos: + notepad "Desarrollo de la reunión"
+  // 2. Lectura, revisión y aprobación del acta anterior (COPASST) o
+  //    Lectura del acta anterior y verificación de compromisos (CCL)
+  //    Usar el notepad "Lectura, revisión y aprobación del acta anterior"
+  //    si existe; si no, usar el contenido del notepad "Desarrollo de la reunión".
+  const lecturaField = findField((l) => l.startsWith("lectura") && l.includes("acta anterior"));
+  const lecturaContent = getValue(lecturaField) || desarrolloContent;
+  const lecturaTitle = isCopasst
+    ? "2. Lectura, revisión y aprobación del acta anterior:"
+    : "2. Lectura del acta anterior y verificación de compromisos:";
   parts.push(`
-    <p class="rs-desarrollo-item"><strong>2. Lectura del acta anterior y verificación de compromisos:</strong></p>
-    <div class="rs-notepad-content">${renderMultilineText(desarrolloContent)}</div>
+    <p class="rs-desarrollo-item"><strong>${escapeHtml(lecturaTitle)}</strong></p>
+    <div class="rs-notepad-content">${renderMultilineText(lecturaContent)}</div>
   `);
 
   // 3. Primera tabla de actividades (Tabla de actividades)

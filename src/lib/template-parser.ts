@@ -1412,7 +1412,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^item$/i,
     // COPASST: textos del Desarrollo que el parser detecta como campos
     /^verificacion\s+del\s+quorum/i,
-    /^lectura\s+revision\s+y\s+aprobacion/i,
+    // NO filtrar "Lectura, revisión y aprobación" — se crea como notepad
+    // /^lectura\s+revision\s+y\s+aprobacion/i,
     /^acto\s+seguido/i,
   ];
 
@@ -1550,12 +1551,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         .replace(/\s+/g, " ")
         .trim();
       // Eliminar la versión "text" detectada por el parser para reemplazarla
-      // por una versión "notepad" o "textarea" más abajo.
+      // por una versión "notepad" más abajo.
       if (/^capacitacion\s+al\s+(comite|ccl|copasst)/i.test(lbl)) return false;
       if (/^seguimiento\s+y\s+gestion\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
       if (/^seguimiento\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
       if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
       if (/^orden\s+del\s+dia/i.test(lbl)) return false;
+      if (/^lectura\s+(revision|del)\s+acta/i.test(lbl)) return false;
       // "Compromisos próxima reunión": solo filtramos si es tipo "text"
       if (f.type === "text" && /^compromisos\s+(proxima|pro[xpima]+a)\s+reunion/i.test(lbl)) return false;
       return true;
@@ -1822,6 +1824,56 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
+  // Asegurar que existe el campo "Lectura, revisión y aprobación del acta anterior"
+  // como notepad. Si el parser general ya detectó el label como campo "text",
+  // lo convertimos a "notepad". Si no existe, lo creamos.
+  const existingLectura = enriched.find((f) => {
+    const lbl = f.label
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return lbl.startsWith("lectura") && lbl.includes("acta anterior");
+  });
+  if (existingLectura) {
+    // Convertir a notepad si no lo es ya
+    existingLectura.type = "notepad";
+    // Si no tiene defaultValue, extraer el contenido del DOCX
+    if (!existingLectura.defaultValue) {
+      const lecturaContent = extractSectionContent(text, [
+        /^lectura\s+revision\s+y\s+aprobacion/i,
+        /^lectura\s+del\s+acta\s+anterior/i,
+      ], [
+        /^capacitacion\s+al\s+copasst/i,
+        /^capacitacion\s+al\s+comite/i,
+        /^capacitacion\s+al\s+ccl/i,
+        /^tema$/i,
+        /^compromisos/i,
+      ]);
+      existingLectura.defaultValue = lecturaContent || "";
+    }
+  } else {
+    // Crear el campo si no existe
+    const lecturaContent = extractSectionContent(text, [
+      /^lectura\s+revision\s+y\s+aprobacion/i,
+      /^lectura\s+del\s+acta\s+anterior/i,
+    ], [
+      /^capacitacion\s+al\s+copasst/i,
+      /^capacitacion\s+al\s+comite/i,
+      /^capacitacion\s+al\s+ccl/i,
+      /^tema$/i,
+      /^compromisos/i,
+    ]);
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Lectura, revisión y aprobación del acta anterior",
+      type: "notepad" as FieldType,
+      required: false,
+      defaultValue: lecturaContent || "",
+    });
+  }
 
   for (const f of enriched) {
     const lbl = f.label
@@ -1901,12 +1953,23 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     }
   }
 
-  // Eliminar notepads que no tienen contenido (defaultValue vacío).
-  // Esto pasa con "Objetivo de la reunión" en documentos COPASST que
-  // usan "Orden del día" en su lugar.
+  // Filtrar notepads sin contenido (excepto los que no tienen defaultValue
+  // porque el usuario los diligencia manualmente, como "Proposiciones y varios"
+  // que es textarea, no notepad).
+  // Los notepads sin defaultValue se eliminan porque no tienen texto que mostrar.
+  // PERO conservamos "Desarrollo de la reunión" y "Lectura, revisión..." incluso
+  // si no tienen defaultValue, porque pueden tener contenido del DOCX extraído
+  // después en el loop de extracción.
   enriched = enriched.filter((f) => {
-    if (f.type === "notepad" && !f.defaultValue) return false;
-    return true;
+    if (f.type !== "notepad") return true;
+    // Conservar si tiene defaultValue
+    if (f.defaultValue) return true;
+    // Conservar si es "Desarrollo de la reunión" o "Lectura, revisión..."
+    const lbl = f.label.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    if (lbl.startsWith("desarrollo") && lbl.includes("reunion")) return true;
+    if (lbl.startsWith("lectura") && lbl.includes("acta anterior")) return true;
+    // Eliminar otros notepads sin contenido
+    return false;
   });
 
   // Reordenar los campos para que aparezcan en el orden esperado para
@@ -1966,6 +2029,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       (f) => {
         const l = norm(f.label);
         return l.startsWith("desarrollo") && l.includes("reunion");
+      },
+      // 9b. Lectura, revisión y aprobación del acta anterior (notepad)
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("lectura") && l.includes("acta anterior");
       },
       // 10. Tabla de actividades (primera)
       (f) => f.type === "activities-table" && norm(f.label) === "tabla de actividades",
