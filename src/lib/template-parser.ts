@@ -1824,9 +1824,20 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  // Asegurar que existe el campo "Lectura, revisión y aprobación del acta anterior"
-  // como notepad. Si el parser general ya detectó el label como campo "text",
-  // lo convertimos a "notepad". Si no existe, lo creamos.
+  // Asegurar que existe el campo de lectura del acta anterior como notepad.
+  // El label depende del tipo de acta:
+  //   - COPASST: "Lectura, revisión y aprobación del acta anterior"
+  //   - CCL:     "Lectura del acta anterior y verificación de compromisos"
+  // El defaultValue depende del tipo de acta:
+  //   - COPASST: texto extraído del DOCX entre "Lectura, revisión..." y "Capacitación al"
+  //   - CCL:     "Posteriormente, se lleva a cabo la lectura del acta de la reunión
+  //              anterior, con el propósito de verificar el cumplimiento y
+  //              seguimiento de los compromisos establecidos previamente."
+  const lecturaLabelForType = isCopasst
+    ? "Lectura, revisión y aprobación del acta anterior"
+    : "Lectura del acta anterior y verificación de compromisos";
+  // Default value para CCL (texto fijo del DOCX)
+  const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
   const existingLectura = enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
@@ -1838,11 +1849,29 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   });
   if (existingLectura) {
-    // Convertir a notepad si no lo es ya
     existingLectura.type = "notepad";
-    // Si no tiene defaultValue, extraer el contenido del DOCX
+    existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
-      const lecturaContent = extractSectionContent(text, [
+      if (isCopasst) {
+        const lecturaContent = extractSectionContent(text, [
+          /^lectura\s+revision\s+y\s+aprobacion/i,
+          /^lectura\s+del\s+acta\s+anterior/i,
+        ], [
+          /^capacitacion\s+al\s+copasst/i,
+          /^capacitacion\s+al\s+comite/i,
+          /^capacitacion\s+al\s+ccl/i,
+          /^tema$/i,
+          /^compromisos/i,
+        ]);
+        existingLectura.defaultValue = lecturaContent || "";
+      } else {
+        existingLectura.defaultValue = cclLecturaDefault;
+      }
+    }
+  } else {
+    let lecturaContent = "";
+    if (isCopasst) {
+      lecturaContent = extractSectionContent(text, [
         /^lectura\s+revision\s+y\s+aprobacion/i,
         /^lectura\s+del\s+acta\s+anterior/i,
       ], [
@@ -1852,26 +1881,15 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         /^tema$/i,
         /^compromisos/i,
       ]);
-      existingLectura.defaultValue = lecturaContent || "";
+    } else {
+      lecturaContent = cclLecturaDefault;
     }
-  } else {
-    // Crear el campo si no existe
-    const lecturaContent = extractSectionContent(text, [
-      /^lectura\s+revision\s+y\s+aprobacion/i,
-      /^lectura\s+del\s+acta\s+anterior/i,
-    ], [
-      /^capacitacion\s+al\s+copasst/i,
-      /^capacitacion\s+al\s+comite/i,
-      /^capacitacion\s+al\s+ccl/i,
-      /^tema$/i,
-      /^compromisos/i,
-    ]);
     enriched.push({
       id: crypto.randomUUID(),
-      label: "Lectura, revisión y aprobación del acta anterior",
+      label: lecturaLabelForType,
       type: "notepad" as FieldType,
       required: false,
-      defaultValue: lecturaContent || "",
+      defaultValue: lecturaContent,
     });
   }
 
@@ -2030,7 +2048,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         const l = norm(f.label);
         return l.startsWith("desarrollo") && l.includes("reunion");
       },
-      // 9b. Lectura, revisión y aprobación del acta anterior (notepad)
+      // 9b. Lectura del acta anterior (notepad) — CCL o COPASST
       (f) => {
         const l = norm(f.label);
         return l.startsWith("lectura") && l.includes("acta anterior");
