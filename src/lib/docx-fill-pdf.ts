@@ -802,27 +802,65 @@ function injectFieldValue(
         }
       }
       if (!injected) {
-        // NO reemplazar el contenido de la celda del label. En su lugar,
-        // añadir el valor DESPUÉS del contenido existente (preservando
-        // el título de la sección). Esto evita que los títulos como
-        // "OBJETIVO DE LA REUNIÓN" o "DESARROLLO DE LA REUNIÓN" se
-        // pierdan al inyectar el texto del notepad.
-        const br = document.createElement("br");
-        cell.appendChild(br);
-        if (field.type === "textarea" || field.type === "notepad") {
-          const lines = displayValue.split(/\r?\n/);
-          for (let j = 0; j < lines.length; j++) {
-            if (j > 0) cell.appendChild(document.createElement("br"));
+        // REEMPLAZAR el contenido de la SIGUIENTE fila (<tr>) si existe,
+        // porque en el DOCX del Acta, el título está en una fila y el
+        // contenido en la siguiente. Si no hay siguiente fila, añadir
+        // el valor después del título (preservando el título).
+        const currentTr = cell.closest("tr");
+        if (currentTr) {
+          const table = currentTr.closest("table");
+          if (table) {
+            const allTableRows = Array.from(table.querySelectorAll("tr"));
+            const currentTrIdx = allTableRows.indexOf(currentTr);
+            // Buscar la siguiente fila que tenga contenido
+            for (let r = currentTrIdx + 1; r < allTableRows.length; r++) {
+              const nextTr = allTableRows[r];
+              const nextTrText = normalizeText(nextTr.textContent || "").trim();
+              if (nextTrText.length > 0) {
+                // REEMPLAZAR el contenido de esta fila por el valor del notepad
+                while (nextTr.firstChild) nextTr.removeChild(nextTr.firstChild);
+                const td = document.createElement("td");
+                td.colSpan = cell.colSpan || 5;
+                if (field.type === "textarea" || field.type === "notepad") {
+                  const lines = displayValue.split(/\r?\n/);
+                  for (let j = 0; j < lines.length; j++) {
+                    if (j > 0) td.appendChild(document.createElement("br"));
+                    const span = document.createElement("span");
+                    span.textContent = lines[j];
+                    td.appendChild(span);
+                  }
+                } else {
+                  const span = document.createElement("span");
+                  span.textContent = displayValue;
+                  td.appendChild(span);
+                }
+                nextTr.appendChild(td);
+                injected = true;
+                break;
+              }
+            }
+          }
+        }
+        // Si no se pudo inyectar en la siguiente fila, añadir DESPUÉS
+        // del contenido existente (preservando el título).
+        if (!injected) {
+          const br = document.createElement("br");
+          cell.appendChild(br);
+          if (field.type === "textarea" || field.type === "notepad") {
+            const lines = displayValue.split(/\r?\n/);
+            for (let j = 0; j < lines.length; j++) {
+              if (j > 0) cell.appendChild(document.createElement("br"));
+              const span = document.createElement("span");
+              span.textContent = lines[j];
+              cell.appendChild(span);
+            }
+          } else {
             const span = document.createElement("span");
-            span.textContent = lines[j];
+            span.textContent = displayValue;
             cell.appendChild(span);
           }
-        } else {
-          const span = document.createElement("span");
-          span.textContent = displayValue;
-          cell.appendChild(span);
+          injected = true;
         }
-        injected = true;
       }
       break;
     }
@@ -879,10 +917,12 @@ function injectFieldValue(
         const li = el.closest("li, p, td, div");
         if (li) targetEl = li;
       }
-      // NO reemplazar el contenido existente. Añadir el valor DESPUÉS
-      // para preservar el título de la sección.
-      const br = document.createElement("br");
-      targetEl.appendChild(br);
+      // REEMPLAZAR el contenido del elemento por el valor del campo.
+      // El elemento puede ser un <li> que contiene el título + texto
+      // original del DOCX. Reemplazamos todo por solo el valor del
+      // notepad. El título se conserva porque está en un elemento
+      // separado (el <strong> que encontramos arriba).
+      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
       if (field.type === "textarea" || field.type === "notepad") {
         const lines = displayValue.split(/\r?\n/);
         for (let j = 0; j < lines.length; j++) {
@@ -2191,14 +2231,91 @@ function injectParticipants(
   }
 
   // ============================================================
-  // Reposicionar la tabla de asistentes debajo de la sección
-  // "OBJETIVO DE LA ACTIVIDAD" (si existe en el documento).
+  // Reemplazar la sección "VERIFICACIÓN DE ASISTENCIA INTEGRANTES
+  // DEL COMITÉ" del DOCX original por la tabla diligenciada.
+  // Si no se encuentra, dejar la tabla en su posición actual.
   // ============================================================
-  // Buscar la celda o elemento que contenga "objetivo" (de actividad).
-  // El "section boundary" es el <table> ancestro más cercano (tabla que
-  // contiene el OBJETIVO). La tabla de asistentes se mueve a justo
-  // después de esa tabla.
-  relocateTableAfterObjective(root, targetTable);
+  replaceVerificationSection(root, targetTable);
+}
+
+/**
+ * Busca la sección "VERIFICACIÓN DE ASISTENCIA INTEGRANTES DEL COMITÉ"
+ * del DOCX original y la REEMPLAZA por `targetTable`. Si la encuentra,
+ * elimina todas las filas de la tabla que pertenezcan a esa sección
+ * (cabecera "Nombres y Apellidos" / "Cargo" / "¿Asistió?" / "Si" / "No"
+ * + filas de datos "Presidente", "Suplente", "Secretario", etc.) e
+ * inserta la nueva tabla en su lugar.
+ */
+function replaceVerificationSection(
+  root: HTMLElement,
+  targetTable: HTMLElement
+): void {
+  // 1. Buscar la celda cuyo texto contenga "VERIFICACIÓN DE ASISTENCIA"
+  const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  let verificationCell: HTMLTableCellElement | null = null;
+  for (const cell of allCells) {
+    const text = normalizeText(cell.textContent || "");
+    if (!text) continue;
+    if (
+      text.includes("verificacion de asistencia") ||
+      text.includes("asistencia integrantes") ||
+      text.includes("integrantes del comite")
+    ) {
+      verificationCell = cell;
+      break;
+    }
+  }
+  if (!verificationCell) {
+    console.log("[docx-fill-pdf] replaceVerificationSection: no se encontró sección.");
+    return;
+  }
+
+  // 2. Subir a la tabla que contiene esa celda
+  const table = verificationCell.closest("table");
+  if (!table) return;
+  const allRows = Array.from(table.querySelectorAll("tr"));
+  const verificationRow = verificationCell.closest("tr");
+  if (!verificationRow) return;
+  const verificationRowIdx = allRows.indexOf(verificationRow);
+
+  // 3. Identificar y eliminar todas las filas de la sección de verificación
+  const rowsToRemove: HTMLTableRowElement[] = [];
+  const isVerificationRow = (row: HTMLTableRowElement): boolean => {
+    const text = normalizeText(row.textContent || "");
+    if (!text || text.replace(/\s/g, "").length === 0) return true;
+    if (text.includes("verificacion de asistencia")) return true;
+    if (text.includes("nombres y apellidos")) return true;
+    if (text.includes("cargo")) return true;
+    if (text.includes("asistio")) return true;
+    if (text.includes("si") && text.includes("no")) return true;
+    if (text === "si" || text === "no") return true;
+    if (text.includes("presidente")) return true;
+    if (text.includes("suplente")) return true;
+    if (text.includes("secretario")) return true;
+    return false;
+  };
+
+  for (let i = verificationRowIdx; i < allRows.length; i++) {
+    if (isVerificationRow(allRows[i])) {
+      rowsToRemove.push(allRows[i]);
+    } else {
+      break;
+    }
+  }
+
+  // 4. Insertar la tabla diligenciada ANTES de la primera fila de verificación
+  if (rowsToRemove.length > 0) {
+    const insertBefore = rowsToRemove[0];
+    const parent = insertBefore.parentElement;
+    if (parent) {
+      parent.insertBefore(targetTable, insertBefore);
+    }
+    // 5. Eliminar todas las filas de verificación
+    for (const row of rowsToRemove) {
+      row.parentElement?.removeChild(row);
+    }
+    console.log(`[docx-fill-pdf] replaceVerificationSection: ${rowsToRemove.length} filas eliminadas, tabla insertada en su lugar.`);
+  }
 }
 
 /**
