@@ -738,9 +738,7 @@ function injectFieldValue(
     let injected = false;
     for (const cell of allCells) {
       if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
-      // Saltar celdas dentro de tablas que ya fueron reemplazadas por
-      // replaceActivitiesTableInDoc o replaceTopicsTableInDoc (marcadas
-      // con data-rs-activities-replaced o data-rs-topics-replaced).
+      // Saltar celdas dentro de tablas que ya fueron reemplazadas o inyectadas
       const tableAncestor = cell.closest("table");
       if (tableAncestor) {
         if (
@@ -749,6 +747,25 @@ function injectFieldValue(
           tableAncestor.getAttribute("data-rs-injected") === "true"
         ) {
           continue;
+        }
+        // También saltar celdas dentro de tablas que SON tablas de
+        // actividades o temas (detectadas por cabeceras). Esto evita
+        // que campos como "Próxima Reunión" coincidan con datos de
+        // la tabla de actividades ("Próxima reunión del CCL").
+        const firstRow = tableAncestor.querySelector("tr");
+        if (firstRow) {
+          const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+          const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+          const isActivityTable = headerTexts.some(t => t === "actividad" || t.startsWith("actividad")) &&
+            headerTexts.some(t => t === "responsable" || t.startsWith("responsable"));
+          const isTopicsTable = headerTexts.some(t => t === "tema" || t.startsWith("tema")) &&
+            headerTexts.some(t => t.includes("aspecto"));
+          // Solo saltar si NO es la tabla principal del documento
+          // (que tiene "Tipo de Reunión" como cabecera)
+          const isMainTable = headerTexts.some(t => t.includes("tipo de reunion"));
+          if ((isActivityTable || isTopicsTable) && !isMainTable) {
+            continue;
+          }
         }
       }
       const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
@@ -967,13 +984,25 @@ function replaceActivitiesTableInDoc(
       ancestor = ancestor.parentElement;
     }
     if (isInjected) continue;
-    const headerCells = Array.from(table.querySelectorAll("thead td, thead th, tr:first-child td, tr:first-child th"));
-    if (headerCells.length === 0) continue;
-    const headerText = headerCells.map((c) => normalizeText(c.textContent || "")).join(" ");
-    if (
-      headerText.includes("actividad") &&
-      (headerText.includes("responsable") || headerText.includes("estado"))
-    ) {
+    // Obtener las celdas de la PRIMERA fila
+    const firstRow = table.querySelector("tr");
+    if (!firstRow) continue;
+    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+    if (headerCells.length < 3) continue; // necesita al menos 3 columnas
+    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+    const headerText = headerTexts.join(" ");
+    // Detectar tabla de actividades: la PRIMERA fila debe contener
+    // "actividad" Y "responsable" Y ("estado" O "mes de ejecucion").
+    // Esto evita que la tabla gigante principal (que tiene "Tipo de Reunión"
+    // como primera celda) se detecte como tabla de actividades.
+    const hasActividad = headerTexts.some(t => t === "actividad" || t.startsWith("actividad"));
+    const hasResponsable = headerTexts.some(t => t === "responsable" || t.startsWith("responsable"));
+    const hasEstado = headerTexts.some(t => t === "estado" || t.startsWith("estado"));
+    const hasMes = headerTexts.some(t => t.includes("mes de ejecucion"));
+    // La tabla debe tener EXACTAMENTE las 4 cabeceras de actividades
+    // (no debe tener "tipo de reunion", "n° acta", "fecha", etc.)
+    const hasTipoReunion = headerTexts.some(t => t.includes("tipo de reunion"));
+    if (hasActividad && hasResponsable && (hasEstado || hasMes) && !hasTipoReunion) {
       activityTables.push(table);
     }
   }
@@ -1061,10 +1090,19 @@ function replaceTopicsTableInDoc(
       ancestor = ancestor.parentElement;
     }
     if (isInjected) continue;
-    const headerCells = Array.from(table.querySelectorAll("thead td, thead th, tr:first-child td, tr:first-child th"));
-    if (headerCells.length === 0) continue;
-    const headerText = headerCells.map((c) => normalizeText(c.textContent || "")).join(" ");
-    if (headerText.includes("tema") && headerText.includes("aspecto")) {
+    // Obtener las celdas de la PRIMERA fila
+    const firstRow = table.querySelector("tr");
+    if (!firstRow) continue;
+    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+    if (headerCells.length < 3) continue;
+    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+    // Detectar tabla de temas: la PRIMERA fila debe contener "tema"
+    // Y "aspecto". NO debe contener "tipo de reunion" (que es la
+    // tabla principal del documento).
+    const hasTema = headerTexts.some(t => t === "tema" || t.startsWith("tema"));
+    const hasAspecto = headerTexts.some(t => t.includes("aspecto"));
+    const hasTipoReunion = headerTexts.some(t => t.includes("tipo de reunion"));
+    if (hasTema && hasAspecto && !hasTipoReunion) {
       const newTable = buildTopicsTableElement(field, topics);
       if (!newTable) continue;
       const parent = table.parentElement;
