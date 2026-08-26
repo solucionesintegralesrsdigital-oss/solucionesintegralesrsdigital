@@ -1363,8 +1363,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^abierta$/i,
     /^cerrada$/i,
     /^proxima\s+reunion\s+del\s+ccl/i,
+    /^proxima\s+reunion\s+del\s+copasst/i,
     /^proxima\s+reunion/i,
     /^capacitacion\s+al\s+ccl/i,
+    /^capacitacion\s+al\s+copasst/i,
+    /^registro\s+de\s+indicadores/i,
     /^proponer\s+acciones\s+preventivas/i,
     /^seguimiento\s+a\s+(proposiciones|la\s+vigencia|los\s+casos)/i,
     /^seguimiento\s+a\s+proposiciones\s+y\s+varios/i,
@@ -1400,6 +1403,17 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^seguimiento\s+a\s+las\s+acciones/i,
     /^seguimiento\s+al\s+cumplimiento/i,
     /^verificacion\s+de\s+las\s+condiciones/i,
+    // COPASST: temas de la tabla de temas detectados como campos individuales
+    /^gestion\s+de\s+riesgos/i,
+    /^comunicacion\s+preventiva/i,
+    /^accidentalidad$/i,
+    /^lecciones\s+aprendidas/i,
+    /^ausentismo\s+y\s+salud/i,
+    /^item$/i,
+    // COPASST: textos del Desarrollo que el parser detecta como campos
+    /^verificacion\s+del\s+quorum/i,
+    /^lectura\s+revision\s+y\s+aprobacion/i,
+    /^acto\s+seguido/i,
   ];
 
   let enriched = limited.filter((f) => {
@@ -1413,12 +1427,18 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return !SPURIOUS_LABELS.some((rx) => rx.test(lbl));
   });
 
-  // Detectar si el documento es un Acta CCL (por el texto o por el nombre del archivo)
-  // Buscamos: "Comité Convivencia Laboral", "CCL", "N° acta" o "Tipo de Reunión".
+  // Detectar si el documento es un Acta (CCL o COPASST) por el texto.
+  // Buscamos: "Comité Convivencia Laboral", "CCL", "COPASST",
+  // "Comité Paritario", "N° acta" o "Tipo de Reunión".
   const isActaCCL = /n\s*°\s*acta/i.test(text.slice(0, 2000)) ||
     /comite\s+convivencia/i.test(text.slice(0, 5000)) ||
     /tipo\s+de\s+reunion/i.test(text.slice(0, 2000)) ||
-    /\bccl\b/i.test(text.slice(0, 5000));
+    /\bccl\b/i.test(text.slice(0, 5000)) ||
+    /copasst/i.test(text.slice(0, 5000)) ||
+    /comite\s+paritario/i.test(text.slice(0, 5000));
+  // Detectar si es COPASST específicamente (para usar labels correctos)
+  const isCopasst = /copasst/i.test(text.slice(0, 5000)) ||
+    /comite\s+paritario/i.test(text.slice(0, 5000));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1441,35 +1461,38 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   if (hasActivityTableHeader || isActaCCL) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
+    // Usamos actividades de CCL o COPASST según el documento.
+    const defaultActivities = isCopasst
+      ? [
+          { actividad: "Próxima reunión del COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Capacitación al COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Registro de indicadores 0312 – Vigencia 2026", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a las acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        ]
+      : [
+          { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        ];
     enriched.push({
       id: crypto.randomUUID(),
       label: "Tabla de actividades",
       type: "activities-table" as FieldType,
       required: false,
-      defaultValue: JSON.stringify([
-        { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
-      ]),
+      defaultValue: JSON.stringify(defaultActivities),
     });
 
     // Tabla de compromisos próxima reunión (segunda tabla de actividades):
-    // vacía para que el usuario la diligencie con los compromisos que
-    // quedan pendientes para la próxima reunión.
+    // pre-rellenada con las mismas actividades para que el usuario las diligencie.
     enriched.push({
       id: crypto.randomUUID(),
       label: "Compromisos próxima reunión",
       type: "activities-table" as FieldType,
       required: false,
-      defaultValue: JSON.stringify([
-        { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
-      ]),
+      defaultValue: JSON.stringify(defaultActivities),
     });
 
     // Campo "Próxima Reunión" — fecha mes/año para indicar cuándo será
@@ -1493,7 +1516,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .replace(/[^a-z0-9\s]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    return lbl === "tema" || lbl.startsWith("aspecto para revisar");
+    return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
   if (hasTopicsTableHeader || isActaCCL) {
@@ -1528,48 +1551,64 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         .trim();
       // Eliminar la versión "text" detectada por el parser para reemplazarla
       // por una versión "notepad" o "textarea" más abajo.
-      if (/^capacitacion\s+al\s+(comite|ccl)/i.test(lbl)) return false;
-      if (/^seguimiento\s+y\s+gestion\s+del\s+ccl/i.test(lbl)) return false;
-      if (/^seguimiento\s+del\s+ccl/i.test(lbl)) return false;
+      if (/^capacitacion\s+al\s+(comite|ccl|copasst)/i.test(lbl)) return false;
+      if (/^seguimiento\s+y\s+gestion\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
+      if (/^seguimiento\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
       if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
+      if (/^orden\s+del\s+dia/i.test(lbl)) return false;
       // "Compromisos próxima reunión": solo filtramos si es tipo "text"
-      // (versión espuria del parser general). Si es tipo "activities-table"
-      // (nuestro campo creado arriba), lo conservamos.
       if (f.type === "text" && /^compromisos\s+(proxima|pro[xpima]+a)\s+reunion/i.test(lbl)) return false;
       return true;
     });
 
-    // Capacitación al CCL
+    // Capacitación al CCL o COPASST
     // Buscamos específicamente "Capacitación al Comité de Convivencia Laboral"
-    // (cabecera de la sección de texto), NO "Capacitación al CCL" que
-    // aparece como fila de la tabla de compromisos.
-    const capacitacionContent = extractSectionContent(text, [
-      /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
-    ], [
-      /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
-      /^seguimiento\s+del\s+ccl/i,
-      /^tema$/i,
-      /^compromisos/i,
-    ]);
+    // (CCL) o "Capacitación al COPASST" (COPASST).
+    // Usamos la variable isCopasst definida anteriormente.
+    const capacitacionContent = isCopasst
+      ? extractSectionContent(text, [
+          /^capacitacion\s+al\s+copasst/i,
+        ], [
+          /^seguimiento\s+y\s+gestion\s+del\s+copasst/i,
+          /^seguimiento\s+del\s+copasst/i,
+          /^tema$/i,
+          /^compromisos/i,
+        ])
+      : extractSectionContent(text, [
+          /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
+        ], [
+          /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+          /^seguimiento\s+del\s+ccl/i,
+          /^tema$/i,
+          /^compromisos/i,
+        ]);
     enriched.push({
       id: crypto.randomUUID(),
-      label: "Capacitación al Comité de Convivencia Laboral – CCL",
+      label: isCopasst ? "Capacitación al COPASST" : "Capacitación al Comité de Convivencia Laboral – CCL",
       type: "notepad" as FieldType,
       required: false,
       defaultValue: capacitacionContent || "",
     });
 
-    // Seguimiento y gestión del CCL
-    const seguimientoContent = extractSectionContent(text, [
-      /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
-    ], [
-      /^tema$/i,
-      /^proposiciones\s+y\s+varios/i,
-      /^compromisos/i,
-    ]);
+    // Seguimiento y gestión del CCL o COPASST
+    const seguimientoContent = isCopasst
+      ? extractSectionContent(text, [
+          /^seguimiento\s+y\s+gestion\s+del\s+copasst/i,
+        ], [
+          /^tema$/i,
+          /^proposiciones\s+y\s+varios/i,
+          /^compromisos/i,
+        ])
+      : extractSectionContent(text, [
+          /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+        ], [
+          /^tema$/i,
+          /^proposiciones\s+y\s+varios/i,
+          /^compromisos/i,
+        ]);
     enriched.push({
       id: crypto.randomUUID(),
-      label: "Seguimiento y gestión del CCL",
+      label: isCopasst ? "Seguimiento y gestión del COPASST" : "Seguimiento y gestión del CCL",
       type: "notepad" as FieldType,
       required: false,
       defaultValue: seguimientoContent || "",
@@ -1689,7 +1728,9 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       return predicate(lbl);
     });
 
-  // Asegurar que existe el campo "Objetivo de la Reunión"
+  // Asegurar que existe el campo "Objetivo de la Reunión" o
+  // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
+  // COPASST usa "Orden del día").
   const hasObjetivo = hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
@@ -1697,6 +1738,17 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
+      type: "notepad",
+      required: false,
+    });
+  }
+  const hasOrdenDia = hasField(
+    (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
+  );
+  if (!hasOrdenDia) {
+    enriched.push({
+      id: crypto.randomUUID(),
+      label: "Orden del día",
       type: "notepad",
       required: false,
     });
@@ -1743,6 +1795,26 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         f.defaultValue = content;
       }
     }
+    // Detectar "ORDEN DEL DIA" / "Orden del día"
+    if (
+      lbl.startsWith("orden del dia") ||
+      lbl.startsWith("orden del d") ||
+      lbl === "ordendeldiadelareunion"
+    ) {
+      const ordenStopPatterns: RegExp[] = [
+        /^orden\s+del\s+dia/i,
+        /^desarrollo\s+de\s+la\s+reunion/i,
+        /^evidencias\s+fotograf/i,
+        /^proposiciones\s+y\s+varios/i,
+        /^compromisos\s+proxima\s+reunion/i,
+        /^tema$/i,
+      ];
+      const content = extractContentUntilNextHeader(contentLines, f.label, ordenStopPatterns);
+      if (content) {
+        f.type = "notepad";
+        f.defaultValue = content;
+      }
+    }
     // Detectar "DESARROLLO DE LA REUNIÓN" / "Desarrollo de la reunión"
     if (
       (lbl.startsWith("desarrollo") && lbl.includes("reunion")) ||
@@ -1771,6 +1843,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
   }
+
+  // Eliminar notepads que no tienen contenido (defaultValue vacío).
+  // Esto pasa con "Objetivo de la reunión" en documentos COPASST que
+  // usan "Orden del día" en su lugar.
+  enriched = enriched.filter((f) => {
+    if (f.type === "notepad" && !f.defaultValue) return false;
+    return true;
+  });
 
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
@@ -1816,7 +1896,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       (f) => norm(f.label) === "lugar",
       // 7. Participantes
       (f) => f.type === "participants",
-      // 8. OBJETIVO DE LA REUNIÓN
+      // 8. ORDEN DEL DIA (COPASST) u OBJETIVO DE LA REUNIÓN (CCL)
+      (f) => {
+        const l = norm(f.label);
+        return l.startsWith("orden del dia") || l.startsWith("orden del d");
+      },
       (f) => {
         const l = norm(f.label);
         return l.startsWith("objetivo") && l.includes("reunion");
@@ -1828,15 +1912,15 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       },
       // 10. Tabla de actividades (primera)
       (f) => f.type === "activities-table" && norm(f.label) === "tabla de actividades",
-      // 11. Capacitación al Comité de Convivencia Laboral – CCL
+      // 11. Capacitación (CCL o COPASST)
       (f) => {
         const l = norm(f.label);
-        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl");
+        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl") || l.startsWith("capacitacion al copasst");
       },
-      // 12. Seguimiento y gestión del CCL
+      // 12. Seguimiento y gestión (CCL o COPASST)
       (f) => {
         const l = norm(f.label);
-        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl");
+        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl") || l.startsWith("seguimiento del copasst") || l.startsWith("seguimiento y gestion del copasst");
       },
       // 13. Temas a tratar
       (f) => f.type === "topics-table",
@@ -1879,6 +1963,22 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = reordered;
+  }
+
+  // Forzar las columnas de la tabla de participantes para Actas (CCL/COPASST).
+  // Esto se hace al final para asegurar que se aplique incluso después del
+  // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
+  // Asistió (Sí/No), Firma.
+  if (isActaCCL) {
+    enriched = enriched.map((f) => {
+      if (f.type === "participants") {
+        return {
+          ...f,
+          columns: ["Nombres y Apellidos", "Cargo", "Asistió", "Firma"],
+        };
+      }
+      return f;
+    });
   }
 
   return {
@@ -2046,13 +2146,14 @@ export function extractTopicsFromText(text: string): Topic[] {
     .filter((l) => l.length > 0);
 
   // Cabeceras de columnas a ignorar
-  const HEADER_RE = /^(tema|aspecto\s+para\s+revisar|revisado|observaciones?)$/i;
+  const HEADER_RE = /^(tema|aspecto\s+para\s+revisar|item|[íi]tem|revisado|observaciones?)$/i;
 
   // Stop: cuando encontramos esta línea, terminamos la tabla de temas
   const STOP_RE = /^proposiciones\s+y\s+varios/i;
 
-  // Verbos típicos al inicio de un aspecto (línea larga)
-  const ASPECT_VERB_RE = /^(evaluacion|analisis|revision|identificacion|verificacion|seguimiento|deteccion|revisión|análisis|identificación|verificación|seguimiento|detecci)/i;
+  // Verbos típicos al inicio de un aspecto (línea larga).
+  // Incluimos "¿" para detectar preguntas del COPASST como aspectos.
+  const ASPECT_VERB_RE = /^(\u00bf|evaluacion|analisis|revision|identificacion|verificacion|seguimiento|deteccion|revisión|análisis|identificación|verificación|seguimiento|detecci|se\s)/i;
 
   // Patrones de nombre de tema (líneas cortas que NO empiezan con verbos
   // de aspecto y NO son cabeceras ni stops)
@@ -2061,6 +2162,11 @@ export function extractTopicsFromText(text: string): Topic[] {
     /^comunicacion\s+y\s+convivencia/i,
     /^acoso\s+laboral/i,
     /^gestion\s+del\s+ccl/i,
+    /^gestion\s+de\s+riesgos/i,
+    /^comunicacion\s+preventiva/i,
+    /^accidentalidad/i,
+    /^lecciones\s+aprendidas/i,
+    /^ausentismo\s+y\s+salud/i,
   ];
 
   const topics: Topic[] = [];
@@ -2172,45 +2278,44 @@ function extractSectionContent(
       .replace(/\s+/g, " ")
       .trim();
 
-  // Buscar el índice de la cabecera de inicio. Si hay múltiples ocurrencias
-  // (típico en Acta CCL, donde "Capacitación al CCL" aparece como fila de
-  // la tabla de compromisos Y como cabecera de la sección de texto),
-  // usamos la ÚLTIMA ocurrencia — suele ser la cabecera de la sección.
-  let startIdx = -1;
+  // Buscar TODAS las ocurrencias de la cabecera de inicio. Para cada
+  // una, extraeremos el contenido y nos quedaremos con el que tenga
+  // más texto (la sección real, no una fila de tabla vacía).
+  const startIndices: number[] = [];
   for (let i = 0; i < lines.length; i++) {
     const ln = norm(lines[i]);
     if (startPatterns.some((p) => p.test(lines[i])) || startPatterns.some((p) => p.test(ln))) {
-      startIdx = i + 1;
-      // NO rompemos — seguimos buscando para encontrar la última ocurrencia.
+      startIndices.push(i + 1);
     }
   }
-  if (startIdx === -1) return "";
+  if (startIndices.length === 0) return "";
 
-  // Consumir líneas hasta encontrar un patrón de stop o hasta 80 líneas.
-  const content: string[] = [];
+  // Para cada ocurrencia, extraer contenido y quedarse con el más largo
+  let bestContent = "";
   const maxLines = 80;
-  let emptyStreak = 0;
-  // Permitir hasta 7 líneas vacías consecutivas (en el DOCX original hay
-  // muchos saltos de párrafo vacíos entre los párrafos de una sección).
   const maxEmptyStreak = 7;
-  for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
-    const line = lines[i].trim();
-    if (!line) {
-      emptyStreak++;
-      if (emptyStreak >= maxEmptyStreak) break;
-      continue;
+  for (const startIdx of startIndices) {
+    const content: string[] = [];
+    let emptyStreak = 0;
+    for (let i = startIdx; i < Math.min(startIdx + maxLines, lines.length); i++) {
+      const line = lines[i].trim();
+      if (!line) {
+        emptyStreak++;
+        if (emptyStreak >= maxEmptyStreak) break;
+        continue;
+      }
+      emptyStreak = 0;
+      const ln = norm(line);
+      if (stopPatterns.some((p) => p.test(line)) || stopPatterns.some((p) => p.test(ln))) break;
+      if (/^x$/i.test(line)) continue;
+      content.push(line);
     }
-    emptyStreak = 0;
-    // Si la línea coincide con un patrón de stop, terminamos.
-    const ln = norm(line);
-    if (stopPatterns.some((p) => p.test(line)) || stopPatterns.some((p) => p.test(ln))) break;
-    // Saltar "X" (marcas de casilla)
-    if (/^x$/i.test(line)) continue;
-    content.push(line);
+    if (content.length === 0) continue;
+    const result = content.join("\n");
+    const trimmed = result.length > 2000 ? result.slice(0, 2000) + "…" : result;
+    if (trimmed.length > bestContent.length) {
+      bestContent = trimmed;
+    }
   }
-
-  if (content.length === 0) return "";
-  // Unir con saltos de línea. Limitar a 2000 chars para no inflar el JSON.
-  const result = content.join("\n");
-  return result.length > 2000 ? result.slice(0, 2000) + "…" : result;
+  return bestContent;
 }
