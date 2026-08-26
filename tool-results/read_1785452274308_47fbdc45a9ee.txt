@@ -1,0 +1,385 @@
+     1→     1→# R&S DIGITAL — Worklog
+     2→     2→
+     3→     3→---
+     4→     4→Task ID: autodetect-fields
+     5→     5→Agent: main
+     6→     6→Task: Al subir una plantilla, detectar automáticamente los campos/datos que pide el documento y generar el formulario automáticamente.
+     7→     7→
+     8→     8→Work Log:
+     9→     9→- Inspeccioné `templates-view.tsx` y `types.ts` para entender el flujo actual (campos manuales).
+    10→    10→- Instalé `pdfjs-dist@6.1.200` y `mammoth@1.12.0` para parsear PDFs y DOCX respectivamente.
+    11→    11→- Creé `/home/z/my-project/src/lib/template-parser.ts` con:
+    12→    12→  - `parseTemplateFields(file)` — API pública async que recibe un File y devuelve `{ fields, extractedText, source, warnings }`.
+    13→    13→  - Extracción de texto multi-formato: PDF (pdfjs-dist), DOCX (mammoth), TXT/MD/CSV (File.text).
+    14→    14→  - Patrones de detección de "huecos" en formularios: `Label: ____`, `Label:`, `Label: [ ]`, `Label: ( )`, `Label: A / B / C` (select).
+    15→    15→  - `cleanLabel()`: quita numeración, prefijos comunes ("Ingrese", "Digite", etc.) y asteriscos.
+    16→    16→  - `inferType()`: normaliza acentos y símbolos, prueba contra versión con espacios y compacta para tolerar PDFs que pierden caracteres ("Teléfono" → "TelØfono"). Mapea a email/tel/date/number/company/activity/textarea/text.
+    17→    17→  - `tryParseOptions()`: detecta listas separadas por "/" o "," para tipo select.
+    18→    18→  - Deduplicación por etiqueta (case/acento insensible) y límite de 40 campos.
+    19→    19→  - SSR-safe: usa `pdfjs-dist/legacy/build/pdf.mjs` en Node, build principal en navegador con worker desde CDN.
+    20→    20→- Modifiqué `/home/z/my-project/src/components/views/templates-view.tsx`:
+    21→    21→  - Al subir un archivo, llama `runAutoDetect(file)` automáticamente.
+    22→    22→  - Muestra spinner "Analizando documento…" mientras parsea.
+    23→    23→  - Banner de estado: "PDF analizado · N campos en el formulario" + advertencias si las hay.
+    24→    24→  - Botón "Volver a analizar" (RefreshCw) para re-ejecutar la detección sin re-subir el archivo.
+    25→    25→  - Conserva campos agregados manualmente al re-analizar (evita duplicados).
+    26→    26→  - Toast informativo: "Se detectaron N campos automáticamente" o "No se detectaron campos".
+    27→    27→  - Empty state actualizado con icono Wand2 explicando la detección automática.
+    28→    28→- Script de prueba: `/home/z/my-project/scripts/build-sample-pdf.ts` genera un PDF de inspección técnica de muestra con 12 campos.
+    29→    29→- Script de prueba: `/home/z/my-project/scripts/test-parser.ts` verifica el parser en Node (usando legacy build).
+    30→    30→
+    31→    31→Verificación en navegador (Agent Browser, iPhone 14):
+    32→    32→- Cargué la app, registré un usuario Administrador y entré.
+    33→    33→- Fui a Plantillas → Subir nueva plantilla → subí `sample-template.pdf`.
+    34→    34→- El parser detectó automáticamente 12 campos:
+    35→    35→  - Nombre del inspector → texto
+    36→    36→  - Fecha → date
+    37→    37→  - Empresa → company (lista desplegable)
+    38→    38→  - Actividad → activity (lista desplegable)
+    39→    39→  - Correo electrónico → email
+    40→    40→  - Teléfono → tel
+    41→    41→  - Número de documento → number
+    42→    42→  - Descripción de la novedad → textarea
+    43→    43→  - Estado del equipo → select con opciones Operativo / Averiado / En reparación
+    44→    44→  - Prioridad → select con opciones Baja / Media / Alta
+    45→    45→  - Observaciones → textarea
+    46→    46→  - Firma → text
+    47→    47→- Guardé la plantilla → aparece en lista con badge "12 campos".
+    48→    48→- Fui a Formularios → abrí la plantilla → el formulario se generó con TODOS los campos detectados y los selects mostraron las opciones automáticas correctamente.
+    49→    49→- Sin errores en consola del navegador.
+    50→    50→
+    51→    51→Stage Summary:
+    52→    52→- Funcionalidad completada: al subir una plantilla (PDF/DOCX/TXT/MD/CSV), se detectan automáticamente los campos del formulario con su tipo inferido y se generan las opciones para los select.
+    53→    53→- Para imágenes (PNG/JPG) se muestra advertencia amigable pidiendo agregar campos manualmente.
+    54→    54→- Los campos detectados son editables (cambiar etiqueta, tipo, opciones, obligatoriedad) y se pueden agregar más manualmente.
+    55→    55→- Botón "Volver a analizar" permite re-ejecutar la detección sin re-subir el archivo.
+    56→    56→- El flujo completo subir → detectar → guardar → diligenciar funciona end-to-end en el navegador.
+    57→    57→
+    58→    58→---
+    59→    59→Task ID: improve-detection-and-logo
+    60→    60→Agent: main
+    61→    61→Task: Mejorar la detección de campos para identificar TODOS los campos del documento subido, y agregar el logo de la empresa al encabezado del PDF generado.
+    62→    62→
+    63→    63→Work Log:
+    64→    64→- Extraje el texto del DOCX real del usuario (`FORMATO DE ASISTENCIA GENERAL.docx`) usando mammoth para entender la estructura completa.
+    65→    65→- Identifiqué los problemas de detección:
+    66→    66→  1. Muchas etiquetas NO tenían `:` (TEMA A TRATAR, TEMATICA, LUGAR, RESPONSABLE DE ACTIVIDAD, Fecha, Hora inicio, Hora fin, FIRMA, OBJETIVO).
+    67→    67→  2. Las opciones de TIPO DE ACTIVIDAD estaban como `Capacitación____`, `Socialización_____`, etc. (palabra + underscore) y debían agruparse como un campo select con opciones.
+    68→    68→  3. La tabla con datos de asistentes pre-existentes (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA seguidos de 60 filas de datos) debía ignorarse.
+    69→    69→- Reescribí `template-parser.ts` con las siguientes mejoras:
+    70→    70→  - `matchHeaderLine()`: detecta etiquetas sin `:` en MAYÚSCULAS o Title Case (TEMA A TRATAR, LUGAR, FIRMA, etc.).
+    71→    71→  - `matchCheckboxOption()`: detecta patrones `Palabra____` y los agrupa con `peek-ahead` desde `Etiqueta:` para crear un select con opciones.
+    72→    72→  - Detección de bloque de tabla: cuando se ven >=2 cabeceras de columna consecutivas (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA), se entra en modo "tabla" y se ignoran todas las líneas subsiguientes hasta encontrar 2+ líneas vacías.
+    73→    73→  - `inferType()` mejorado: usa `testWord()` (palabra completa) en vez de prefijos sueltos para evitar falsos positivos (ej: "Diaz" ya no se interpreta como "día" → date).
+    74→    74→  - Sanitización de etiquetas mejorada con `cleanLabel()` que también elimina `:` finales.
+    75→    75→- Reescribí completamente `pdf-generator.ts`:
+    76→    76→  - Nuevo parámetro `options.company` con `{ name, logoDataUrl }`.
+    77→    77→  - Encabezado con logo a la izquierda (máx 80x80 pt) + nombre empresa (Helvetica-Bold 14pt) + título del formato (Helvetica 11pt).
+    78→    78→  - Línea separadora horizontal entre encabezado y cuerpo.
+    79→    79→  - Embebe el logo como XObject JPEG (`/Filter /DCTDecode`) en el PDF.
+    80→    80→  - Cálculo de xref por BYTES (no por caracteres) para evitar corrupción con datos binarios.
+    81→    81→  - Sanitiza NBSP → espacio normal para evitar problemas con parsers PDF.
+    82→    82→  - Solo soporta JPEG; PNG se convierte antes vía canvas.
+    83→    83→- Creé `image-convert.ts` con `convertToJpegDataUrl()` que usa `<canvas>` en el navegador para convertir cualquier imagen (PNG/JPEG) a JPEG con fondo blanco, escalado máximo a 400px.
+    84→    84→- Modifiqué `forms-view.tsx`:
+    85→    85→  - Agregué un selector de empresa "Empresa para el encabezado" arriba del formulario (independiente de los campos de la plantilla), con preview del logo.
+    86→    86→  - En `handleSave()`: busca el primer campo tipo `company` diligenciado; si no hay, usa el selector de encabezado.
+    87→    87→  - Convierte el logo PNG→JPEG antes de pasarlo a `generateSubmissionPdf()`.
+    88→    88→- Scripts de prueba:
+    89→    89→  - `scripts/extract-docx.ts` extrae texto de cualquier DOCX.
+    90→    90→  - `scripts/test-real-docx.ts` verifica el parser contra el DOCX real.
+    91→    91→  - `scripts/test-pdf-gen.ts` verifica el generador de PDF con logo de prueba.
+    92→    92→  - `scripts/test-pdf-real-logo.ts` verifica el generador con el logo REAL del usuario.
+    93→    93→- Verificación end-to-end en navegador:
+    94→    94→  - Subí el DOCX real → detectó 11 campos (todos los del formulario, sin las filas de tabla).
+    95→    95→  - TIPO DE ACTIVIDAD quedó como select con las 5 opciones: Capacitación, Socialización, Charla, Pausa Activa, Otro.
+    96→    96→  - Guardé la plantilla, abrí el formulario, seleccioné "Soluciones NEW S.A.S." en el selector de empresa → apareció preview del logo.
+    97→    97→  - El PDF generado incluye el logo en el encabezado (verificado con pdftoppm + análisis de píxeles) y el nombre de la empresa.
+    98→    98→  - qpdf confirma: "No syntax or stream encoding errors found".
+    99→    99→
+   100→   100→Stage Summary:
+   101→   101→- Detección de campos mejorada: ahora reconoce etiquetas sin `:` (headers en mayúsculas/Title Case), agrupa opciones `Palabra____` en selects, e ignora tablas con datos pre-existentes.
+   102→   102→- PDF con logo de empresa: el encabezado del PDF generado incluye el logo de la empresa seleccionada (convertido a JPEG si es PNG) junto al nombre de la empresa y el título del formato.
+   103→   103→- Selector de empresa siempre visible en el formulario, independiente de los campos de la plantilla.
+   104→   104→- PDFs válidos según qpdf/pdftotext/pdfinfo.
+   105→   105→
+   106→   106→---
+   107→   107→Task ID: rename-app-rs-digital
+   108→   108→Agent: main
+   109→   109→Task: Cambiar el nombre visible de la aplicación a "R&S DIGITAL".
+   110→   110→
+   111→   111→Work Log:
+   112→   112→- Busqué todas las referencias a "DocFlow" / "DocFlow Móvil" en el proyecto.
+   113→   113→- Clasifiqué las referencias en dos grupos:
+   114→   114→  1. Cadenas visibles para el usuario (título del navegador, encabezados, login, registro, ajustes, usuarios, pie del PDF) → RENOMBRADAS.
+   115→   115→  2. Identificadores internos NO visibles que romperían sesiones/datos existentes → CONSERVADOS:
+   116→   116→     - Modelo Prisma `docflowUser` (requeriría migración).
+   117→   117→     - Cookie de sesión `docflow_session` (rompería sesiones activas).
+   118→   118→     - Secreto de sesión `docflow-movil-dev-secret-change-in-prod`.
+   119→   119→     - Clave de localStorage `docflow-movil-store` (rompería datos guardados localmente).
+   120→   120→     - Boundary multipart `-------docflow-` (irrelevante para el usuario).
+   121→   121→- Archivos modificados (cadenas visibles):
+   122→   122→  - `src/app/layout.tsx`: title, keywords, openGraph.
+   123→   123→  - `src/components/mobile-shell.tsx`: texto "Cargando…" y título en el header.
+   124→   124→  - `src/components/views/settings-view.tsx`: pie con la versión.
+   125→   125→  - `src/components/views/users-view.tsx`: descripción de la vista.
+   126→   126→  - `src/components/auth/login-view.tsx`: h1 y copyright.
+   127→   127→  - `src/components/auth/register-view.tsx`: texto de políticas.
+   128→   128→  - `src/lib/pdf-generator.ts`: pie del PDF generado.
+   129→   129→  - `package.json`: campo `name` → "rs-digital".
+   130→   130→- Archivos modificados (comentarios internos): `src/lib/types.ts`, `src/lib/template-parser.ts`, `src/lib/auth.ts`, `worklog.md`.
+   131→   131→- Verifiqué con `npx tsc --noEmit`: no se introdujeron errores nuevos (los únicos errores reportados son preexistentes en `examples/`, `skills/` y un issue de tipos `BufferSource` en `auth.ts` ajeno a este cambio).
+   132→   132→
+   133→   133→Stage Summary:
+   134→   134→- La aplicación ahora se muestra como "R&S DIGITAL" en todas las superficies visibles para el usuario (pestaña del navegador, header, login, registro, ajustes, usuarios, pie de PDF).
+   135→   135→- Se conservan intactos los identificadores internos (modelo de DB, cookies, secreto, localStorage) para no romper sesiones ni datos locales existentes.
+   136→   136→
+   137→   137→---
+   138→   138→Task ID: titles-and-participants
+   139→   139→Agent: main
+   140→   140→Task: Si el documento a subir tiene títulos, no agregarlos como campos del formulario; y si hay datos de varios participantes, identificarlos e incluirlos en el formulario.
+   141→   141→
+   142→   142→Work Log:
+   143→   143→- Leí el parser actual (`template-parser.ts`) y entendí el flujo:
+   144→   144→  1. isBlacklistedTitle (skip)
+   145→   145→  2. matchLabelColon (campo con ":")
+   146→   146→  3. matchCheckboxOption (opciones con underscore)
+   147→   147→  4. matchHeaderLine (campo sin ":")
+   148→   148→  5. Tabla: al detectar cabeceras, entraba en "table block mode" e ignoraba todo.
+   149→   149→- Leí `types.ts`, `forms-view.tsx`, `templates-view.tsx` y `pdf-generator.ts` para entender el modelo de datos y la generación de PDF.
+   150→   150→
+   151→   151→Cambios realizados:
+   152→   152→
+   153→   153→1. **types.ts**: agregué `"participants"` al tipo `FieldType` y un campo `columns?: string[]` a `TemplateField` para almacenar las columnas de la tabla.
+   154→   154→
+   155→   155→2. **template-parser.ts** (reescrito):
+   156→   156→   - Agregué `TITLE_PATTERNS` con regex para detectar títulos de documento (FORMATO DE…, ACTA DE…, INFORME DE…) y encabezados de sección (DATOS DEL…, INFORMACIÓN DE…, SECCIÓN…). Estas líneas se omiten.
+   157→   157→   - Agregué `BLACKLIST_EXACT_TITLES` con títulos típicos completos (FORMATO DE ASISTENCIA GENERAL, ACTA DE REUNIÓN, etc.).
+   158→   158→   - Agregué `PARTICIPANT_COLUMN_HINTS` con cabeceras típicas de tablas de participantes: NOMBRE, CÉDULA, CARGO, FIRMA, etc.
+   159→   159→   - Agregué `isParticipantColumnHeader()` que detecta si una línea es cabecera de participante.
+   160→   160→   - Agregué `tryParseParticipantBlock()` que detecta bloques de tabla de participantes:
+   161→   161→     - Fase 1: recolecta cabeceras (acepta líneas vacías intermedias, como las que aparecen en DOCX).
+   162→   162→     - Fase 2: consume filas de datos hasta encontrar una señal de parada (etiqueta con ":", opción con underscore, línea > 80 chars, ALL CAPS que no sea cabecera de participante, etc.).
+   163→   163→     - Acepta tablas con cabeceras en una sola línea (separadas por 2+ espacios o "|") o en líneas separadas.
+   164→   164→   - Reordené el flujo del parser para que matchLabelColon se verifique ANTES que isParticipantColumnHeader (así "Observaciones:" y "Firma:" se tratan como campos normales, no como columnas).
+   165→   165→   - Cambié `isSectionDivider()`: ahora sólo retorna true si la siguiente línea no vacía es una etiqueta con ":" o una opción con underscore. Ya NO retorna true si la siguiente es otro header sin colon (eso era muy agresivo y descartaba secuencias válidas de campos como TEMA A TRATAR / TEMATICA / LUGAR).
+   166→   166→
+   167→   167→3. **templates-view.tsx**:
+   168→   168→   - Agregué etiqueta "Tabla de participantes" e icono `Users` al tipo `participants`.
+   169→   169→   - Creé componente `ParticipantsColumnsEditor` que permite agregar/quitar columnas (badges con X).
+   170→   170→
+   171→   171→4. **forms-view.tsx**:
+   172→   172→   - Agregué utilidades `parseParticipantsValue` y `serializeParticipants` para manejar el valor JSON del campo participants.
+   173→   173→   - Actualicé `validate()` para requerir al menos un participante si el campo es obligatorio.
+   174→   174→   - Creé componente `ParticipantsEditor` que renderiza cada participante como una tarjeta con sus columnas. Si una columna se llama "Firma", renderiza un `SignaturePad`. Botón "Añadir participante" para agregar filas.
+   175→   175→
+   176→   176→5. **pdf-generator.ts**:
+   177→   177→   - Agregué `parseParticipantsForPdf()` para parsear el JSON.
+   178→   178→   - En el bucle de campos, agregué rama para `participants` que genera líneas con jerarquía:
+   179→   179→     ```
+   180→   180→     Participantes:
+   181→   181→       Participante 1:
+   182→   182→         Nombre: Juan Pérez
+   183→   183→         Cédula: 12345678
+   184→   184→         Cargo: Operario
+   185→   185→         Firma: (firma adjunta abajo)
+   186→   186→       Participante 2:
+   187→   187→         ...
+   188→   188→     ```
+   189→   189→   - Las firmas de cada participante se coleccionan en el array `signatures` con etiqueta única ("Participantes - Participante 1 - Firma") para embeberlas como imágenes en el PDF.
+   190→   190→
+   191→   191→Verificación:
+   192→   192→- DOCX real (`FORMATO DE ASISTENCIA GENERAL.docx`):
+   193→   193→  - Antes: 40 campos, incluyendo todos los nombres de participantes como campos de texto.
+   194→   194→  - Ahora: 11 campos + 1 tabla de participantes con columnas: N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA.
+   195→   195→  - Los nombres de los 38 participantes ya no aparecen como campos individuales.
+   196→   196→- PDF de muestra (`sample-template.pdf`):
+   197→   197→  - 12 campos correctamente identificados (Nombre del inspector, Fecha, Empresa, Actividad, Correo, Teléfono, Número, Descripción, Estado del equipo, Prioridad, Observaciones, Firma).
+   198→   198→  - NO se generó un falso bloque de participantes.
+   199→   199→- Prueba de generación de PDF con 3 participantes: el PDF resultante muestra la tabla de participantes correctamente con jerarquía, nombres, cédulas, cargos y firmas. Tamaño 1.7 KB, PDF válido según pdfinfo.
+   200→   200→- Type-check: sin errores nuevos.
+   201→   201→
+   202→   202→Stage Summary:
+   203→   203→- Los títulos del documento (FORMATO DE…, ACTA DE…, DATOS DEL…, INFORMACIÓN DE…) se omiten automáticamente y no se agregan como campos.
+   204→   204→- Las tablas de participantes se detectan (incluso si las cabeceras están separadas por líneas vacías, como en DOCX) y se devuelven como un único campo de tipo "participants" con sus columnas.
+   205→   205→- El formulario permite agregar N participantes dinámicamente, con firmas individuales por participante si la columna se llama "Firma".
+   206→   206→- El PDF generado incluye la tabla de participantes con jerarquía clara y las firmas embebidas como imágenes.
+   207→   207→
+   208→   208→---
+   209→   209→Task ID: parser-multi-participants-grid
+   210→   210→Agent: main
+   211→   211→Task: Al subir una plantilla (Acta de Reunión CCL.docx) con varios participantes listados como rejilla de etiquetas repetidas (Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:), identificar que son varios participantes y permitir agregarlos al formulario. Además, no agregar los títulos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión) como campos.
+   212→   212→
+   213→   213→Work Log:
+   214→   214→- Leí `src/lib/template-parser.ts` (962 líneas) y entendí la arquitectura: el parser ya detecta títulos (FORMATO, ACTA, DATOS DEL…) y tablas de participantes tabulares (N°|NOMBRE|CEDULA|CARGO|FIRMA con filas), pero NO detectaba rejillas de etiquetas repetidas como las del Acta de Reunión CCL.
+   215→   215→- Extraje el texto del DOCX subido con mammoth y verifiqué que la estructura era:
+   216→   216→  - Campos simples: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin.
+   217→   217→  - Sección "PARTICIPANTES EN LA REUNIÓN" con dos sub-secciones: "Miembros del Comité" (4 grupos de 2 firmantes) e "Invitados a la reunión" (1 grupo de 2 firmantes).
+   218→   218→  - Cada grupo era una rejilla: "Firma: Firma:" / "Nombre: Nombre:" / "Cargo en el comité: Cargo en el comité:" (o "Cargo: Cargo:").
+   219→   219→- Antes del cambio, el parser producía 9 campos: 6 simples + 3 títulos falsos (PARTICIPANTES EN LA REUNIÓN, Miembros del Comité, Invitados a la reunión). Las rejillas de participantes se ignoraban completamente.
+   220→   220→- Escribí script de prueba `scripts/test-parser.mjs` para ejecutar el parser en Node contra el DOCX real.
+   221→   221→- Implementé en `src/lib/template-parser.ts`:
+   222→   222→  1. **Nuevos patrones de título** en `TITLE_PATTERNS`: añadí `^(participantes|miembros|invitados|asistentes|firmantes)\b`, `^(lista de…)\b` y `^(relación de…)\b` para que las secciones de participantes se omitan como campos.
+   223→   223→  2. **Constante `PARTICIPANT_LABEL_BASES`** con palabras base (firma, nombre, cargo, cédula, email, etc.) para reconocer etiquetas de participantes.
+   224→   224→  3. **Función `normalizeLabel()`** para comparar etiquetas sin distinguir acentos ni mayúsculas.
+   225→   225→  4. **Función `isParticipantLabel(label)`**: devuelve true si la etiqueta empieza con una base conocida.
+   226→   226→  5. **Función `extractLabelColonTokens(line)`**: extrae todas las "etiqueta:" de una línea con regex `\b([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{1,40}?):` global.
+   227→   227→  6. **Constante `PARTICIPANT_SECTION_TITLE_PATTERNS`** y función `isParticipantSectionTitle(line)` para detectar títulos que sirven como etiqueta del bloque.
+   228→   228→  7. **Función `findPrecedingParticipantSectionTitle(lines, endIdx)`**: busca hacia atrás el título de sección más cercano (hasta 10 líneas no vacías) para usarlo como etiqueta del bloque de participantes. Se detiene si encuentra primero una etiqueta de campo (con colon) u opción con underscore.
+   229→   229→  8. **Función `tryParseLabelGrid(lines, startIdx)`**: detecta y consume una rejilla de etiquetas repetidas. Criterios: primera línea con 2+ tokens "etiqueta:", al menos uno participante, y (2+ tokens idénticos o todos participante). Escanea hacia adelante consumiendo líneas con tokens de participante, se detiene en título de sección, etiqueta ajena, o línea >100 chars. Reordena columnas para poner FIRMA al final.
+   230→   230→  9. **Integración en el loop principal** (regla 4, entre matchLabelColon y matchCheckboxOption): si `tryParseLabelGrid` detecta rejilla, crea un campo "participants" usando como etiqueta el título de sección anterior (o "Participantes" si no hay).
+   231→   231→- Actualicé el header del archivo con la regla 4 documentada.
+   232→   232→
+   233→   233→Verificación:
+   234→   234→- `Acta de Reunión CCL.docx`:
+   235→   235→  - Antes: 9 campos (6 simples + 3 títulos falsos). Sin bloque de participantes.
+   236→   236→  - Ahora: 8 campos: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin, **Miembros del Comité** (participants, cols: Nombre, Cargo en el comité, Firma), **Invitados a la reunión** (participants, cols: Nombre, Cargo, Firma).
+   237→   237→  - Los 3 títulos se omiten correctamente.
+   238→   238→  - Cada grupo de participantes se convierte en su propio campo "participants" con su etiqueta específica.
+   239→   239→- `FORMATO DE ASISTENCIA GENERAL.docx` (regresión): sigue produciendo 11 campos + 1 tabla de participantes con columnas N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA. Sin cambios.
+   240→   240→- Casos de borde probados con scripts sintéticos:
+   241→   241→  - Single label con contenido ("Cargo: Supervisor") → no es rejilla → campo normal. ✓
+   242→   242→  - 2 etiquetas participantes diferentes ("Nombre: Apellido:") → rejilla con 2 columnas. ✓
+   243→   243→  - Etiquetas no-participantes ("Hola: Mundo: Test:") → no es rejilla → ignorado. ✓
+   244→   244→  - Etiquetas repetidas no-participantes ("Color: Color:") → no es rejilla → ignorado. ✓
+   245→   245→- Type-check: sin errores nuevos.
+   246→   246→
+   247→   247→Stage Summary:
+   248→   248→- El parser ahora reconoce dos estructuras de participantes: (a) tablas con cabeceras N°|NOMBRE|CEDULA|CARGO|FIRMA (regla 3, existente) y (b) rejillas de etiquetas repetidas tipo "Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:" (regla 4, nueva).
+   249→   249→- Los títulos de sección de participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES, FIRMANTES, LISTA DE…, RELACIÓN DE…) se omiten como campos y se usan como etiqueta del bloque "participants" que les sigue.
+   250→   250→- Cuando un documento tiene múltiples grupos de participantes (p.ej. Miembros del Comité + Invitados), cada grupo se convierte en su propio campo "participants" con su etiqueta específica, preservando la estructura del documento.
+   251→   251→- En el formulario, cada campo "participants" renderiza el editor con botón "Añadir participante" para que el usuario agregue los que necesite.
+   252→   252→
+   253→   253→---
+   254→   254→Task ID: image-field-type
+   255→   255→Agent: main
+   256→   256→Task: Al formulario del documento FORMATO DE ASISTENCIA GENERAL.docx, permitir agregar campos con el nombre "Foto" de tipo de dato imagen.
+   257→   257→
+   258→   258→Work Log:
+   259→   259→- Leí `src/lib/types.ts` para entender el FieldType union (text, textarea, number, date, time, email, tel, select, company, activity, signature, participants) — confirmé que NO existía el tipo "image".
+   260→   260→- Agregué `"image"` al FieldType union en `src/lib/types.ts` con comentario: "foto / imagen subida por el usuario (cámara o galería)".
+   261→   261→- Actualicé `src/components/views/templates-view.tsx`:
+   262→   262→  - Importé el icono `Image as ImageIcon` de lucide-react.
+   263→   263→  - Agregué `image: "Imagen / Foto (cámara o galería)"` en `FIELD_TYPE_LABELS` (aparece en el selector de tipo al editar/agregar campos).
+   264→   264→  - Agregué `image: ImageIcon` en `FIELD_TYPE_ICONS` (icono mostrado junto al tipo en la lista de campos).
+   265→   265→- Creé `src/components/image-uploader.tsx`: componente reutilizable para capturar/cargar imágenes. Características:
+   266→   266→  - Dos botones grandes: "Tomar foto" (usa `<input capture="environment">` para abrir la cámara trasera en móviles) y "Cargar imagen" (selector de archivos tradicional).
+   267→   267→  - Vista previa de la imagen cargada (max-h-64) con opciones para "Tomar otra foto", "Cambiar imagen" y "Quitar".
+   268→   268→  - Valida tipo (image/*) y tamaño (máx 8 MB).
+   269→   269→  - Reescala la imagen a un máximo de 1024 px en el lado mayor usando <canvas>, con fondo blanco para PNGs transparentes.
+   270→   270→  - Devuelve siempre un data URL JPEG (calidad 0.85) listo para embeber en el PDF.
+   271→   271→  - Compatible con móvil (cámara) y escritorio (selector de archivos).
+   272→   272→- Actualicé `src/components/views/forms-view.tsx`:
+   273→   273→  - Importé `ImageUploader` desde `@/components/image-uploader`.
+   274→   274→  - Agregué `case "image": return <ImageUploader value={value} onChange={onChange} />;` en el switch `renderField()` (entre `signature` y `participants`).
+   275→   275→  - Actualicé `validate()` para tratar `image` y `signature` igual: el valor debe ser un data URL que empiece con "data:image". Si el campo es obligatorio y no hay imagen, muestra "El campo X es obligatorio".
+   276→   276→- Actualicé `src/lib/pdf-generator.ts` para manejar el nuevo tipo `image`:
+   277→   277→  - Agregué array `photos` paralelo a `signatures` (mismo shape: `{ label, jpegBase64, width, height }`).
+   278→   278→  - Agregué rama `else if (field.type === "image")` en el loop de campos que:
+   279→   279→    - Parsea el data URL con `parseDataUrlImage` (acepta PNG o JPEG).
+   280→   280→    - Si es PNG, lo convierte a JPEG con `pngToJpegOnWhite` (existente).
+   281→   281→    - Si es JPEG, lo re-escala con la nueva función `jpegScaleIfNeeded` (máx 480x360 px, calidad 0.85).
+   282→   282→    - Empuja el JPEG resultante a `photos` y agrega al body la línea "Foto: (foto adjunta abajo)".
+   283→   283→  - Agregué función helper `jpegScaleIfNeeded(jpegBase64, width, height)` que re-escala un JPEG data URL si supera los límites (480x360). Usa canvas con fondo blanco. Devuelve null si no hay canvas (SSR) o error.
+   284→   284→  - Actualicé `BuildPdfArgs` para aceptar `photos: SignatureImage[]`.
+   285→   285→  - En `buildPdf()`:
+   286→   286→    - Sanitizo `safePhotos` igual que `safeSignatures`.
+   287→   287→    - Asigno `photoObjNums` (un PDF XObject por foto).
+   288→   288→    - Agregué una "FOTOS" page opcional, paralela a la página de "FIRMAS". Las fotos se muestran más grandes (hasta 280pt de alto por bloque vs 110pt para firmas) y con un marco ligero alrededor.
+   289→   289→    - Cada foto se referencia como `/Photo1`, `/Photo2`, etc. en los recursos de la página de fotos.
+   290→   290→    - Build de Photo XObjects paralelo a Signature XObjects (DCTDecode JPEG).
+   291→   291→- Verifiqué type-check: sin errores nuevos en archivos modificados (sólo preexistente de auth.ts BufferSource).
+   292→   292→
+   293→   293→Stage Summary:
+   294→   294→- Existe un nuevo tipo de campo `image` ("Imagen / Foto") que se puede seleccionar al agregar/editar campos de cualquier plantilla.
+   295→   295→- Para la plantilla "FORMATO DE ASISTENCIA GENERAL.docx" (y cualquier otra), el usuario puede:
+   296→   296→  1. Abrir la plantilla en el editor.
+   297→   297→  2. Clic en "Agregar campo".
+   298→   298→  3. Escribir "Foto" como etiqueta.
+   299→   299→  4. Seleccionar tipo "Imagen / Foto (cámara o galería)" en el desplegable.
+   300→   300→  5. Guardar la plantilla.
+   301→   301→- Al diligenciar el formulario, el campo Foto muestra dos botones: "Tomar foto" (cámara en móvil) y "Cargar imagen" (galería). La imagen se re-escala a máx 1024px y se guarda como JPEG.
+   302→   302→- Al generar el PDF, las fotos se embeben en una página "FOTOS" dedicada (después del cuerpo y opcionalmente después de la página de firmas), con etiqueta y marco.
+   303→   303→- La validación del formulario exige una imagen (data URL) si el campo Foto es obligatorio.
+   304→   304→
+   305→   305→---
+   306→   306→Task ID: parser-induccion-mcq
+   307→   307→Agent: main
+   308→   308→Task: Al subir el documento "FORMATO DE INDUCCION O REINDUCCION.docx" como plantilla, generar el formulario correctamente (detectar preguntas de opción múltiple, no agregar opciones como campos separados, no omitir FECHA, detectar tabla de participantes con NOMBRES Y APELLIDOS).
+   309→   309→
+   310→   310→Work Log:
+   311→   311→- Extraje el texto del DOCX con mammoth para entender la estructura:
+   312→   312→  - Cabecera: RESPONSABLE DE LA ACTIVIDAD, FIRMA, FECHA, CALIFICACIÓN:, Soluciones Integrales RYS S.A.S.
+   313→   313→  - 8 preguntas de opción múltiple (¿Cuál es el objetivo…?, ¿Cuál es el marco normativo…?, etc.) cada una seguida de 4-5 opciones.
+   314→   314→  - Sección "Relaciona la letra…" con definiciones (matching exercise, no son campos).
+   315→   315→  - Sección "¿ME FUERON SOCIALIZADO LOS SIGUIENTES TEMAS?" con lista de tópicos y SI/NO como cabeceras de tabla.
+   316→   316→  - Sección "TALENTO HUMANO" con 2 preguntas SI/NO.
+   317→   317→  - Tabla final: PARTICIPANTES DE LA INDUCCIÓN Y/O REINDUCCIÓN con columnas NOMBRES Y APELLIDOS, CÉDULA, FIRMA.
+   318→   318→- Verifiqué el parser actual y encontré estos problemas:
+   319→   319→  1. Las opciones de cada pregunta MCQ se agregaban como campos de texto separados (Decreto 1443 de 2014, Resolución 1111 de 2017, etc.).
+   320→   320→  2. FECHA se omitía porque `isSectionDivider()` veía que la siguiente línea (CALIFICACIÓN:) era una etiqueta con ":".
+   321→   321→  3. "NOMBRES Y APELLIDOS" (plural) no estaba en `PARTICIPANT_COLUMN_HINTS`, así que se agregaba como campo de texto en vez de ir a la tabla de participantes.
+   322→   322→  4. Líneas de instrucción como "Marque con una X las respuestas correctas:" y "Doy constancia que he recibido…" se agregaban como campos.
+   323→   323→  5. "TALENTO HUMANO" se agregaba como campo (no estaba en TITLE_PATTERNS).
+   324→   324→- Cambios realizados en `src/lib/template-parser.ts`:
+   325→   325→
+   326→   326→  1. **PARTICIPANT_COLUMN_HINTS**: agregué "NOMBRES Y APELLIDOS", "NOMBRES", "APELLIDOS" para reconocer la variante plural usada en este documento.
+   327→   327→
+   328→   328→  2. **TITLE_PATTERNS**: agregué `^(talento\s+humano)\b/i` y `^(evaluaci[oó]n|cuestionario|encuesta)\b/i` para omitir estos encabezados de sección típicos de formularios de inducción.
+   329→   329→
+   330→   330→  3. **addField()**: aumenté el límite de longitud de etiqueta de 80 a 200 caracteres, para acomodar las preguntas MCQ (algunas de 109-122 chars).
+   331→   331→
+   332→   332→  4. **isSectionDivider()**: agregué verificación inicial — si la línea actual es un nombre de campo reconocido (inferType() no devuelve "text"), NO se trata como divisor. Esto permite que "FECHA" se reconozca como campo incluso si la siguiente línea tiene ":".
+   333→   333→
+   334→   334→  5. **Nueva función `looksLikeInstruction(line)`**: detecta líneas que son instrucciones de diligenciamiento, no campos. Patrones: `^(marque|seleccione|escriba|escribir|relacione|relaciona|indique|diligencie|subraye|encierre|señale|responda|responde)\b`, `^(doy constancia|declaro que|certifico que|manifiesto que|he recibido)\b`, `^(marque con una [xX✓])`.
+   335→   335→
+   336→   336→  6. **Nueva función `tryParseMCQ(lines, startIdx)`**: detecta preguntas de opción múltiple. Disparadores:
+   337→   337→     - La línea termina con "?" (con o sin ":" final), O
+   338→   338→     - La línea empieza con "¿", O
+   339→   339→     - La línea termina con ":" Y es larga (≥15 chars) Y la siguiente línea no vacía es una opción corta válida.
+   340→   340→     Recolecta opciones (2-8) saltando líneas vacías, se detiene al encontrar: otra pregunta, etiqueta con ":", opción con underscore, título de sección, instrucción, línea >80 chars, o cabecera de participante. Devuelve `{ label, options, nextIdx }`.
+   341→   341→
+   342→   342→  7. **Nueva función `tryParseYesNoChecklist(lines, startIdx)`**: detecta si un header sin colon es un tópico de checklist SI/NO (siguientes líneas contienen "SI" y "NO"). Devuelve select con opciones ["SI", "NO"].
+   343→   343→
+   344→   344→  8. **Loop principal** — agregué nuevas reglas en este orden:
+   345→   345→     - 2.5) `looksLikeInstruction(line)` → omitir.
+   346→   346→     - 2.7) `tryParseMCQ(lines, i)` → si retorna, agregar select con las opciones.
+   347→   347→     - 8.5) Dentro de `matchHeaderLine`, antes de agregar como campo de texto, probar `tryParseYesNoChecklist`.
+   348→   348→     - También actualicé la regla 7 (tryParseParticipantBlock) para usar `findPrecedingParticipantSectionTitle()` como etiqueta del bloque (en vez del hardcoded "Participantes"), así el campo se llama "PARTICIPANTES DE LA INDUCCIÓN Y/O REINDUCCIÓN".
+   349→   349→
+   350→   350→  9. **Encabezado del archivo**: actualicé el comentario con las nuevas reglas 5 (MCQ), 6 (instrucciones) y 7 (checklist SI/NO).
+   351→   351→
+   352→   352→- Cambios en `src/lib/pdf-generator.ts`:
+   353→   353→  - Agregué función `wrapLine(line)` que envuelve líneas largas en palabra-boundary, preservando la indentación (para "  Participante 1:" y similares).
+   354→   354→  - `maxCharsPerLine = 88` (basado en ancho útil de página 495 pt / Helvetica 10pt ≈ 5.5 pt por char).
+   355→   355→  - `wrapBody(lines)` aplica `wrapLine` a cada línea.
+   356→   356→  - `safeBody` ahora usa `wrapBody(args.bodyLines.map(sanitize))` para que las etiquetas MCQ largas (hasta 200 chars) se envuelvan correctamente en el PDF.
+   357→   357→
+   358→   358→- Verificación:
+   359→   359→  - **FORMATO DE INDUCCION O REINDUCCION.docx**:
+   360→   360→    - Antes: 30 campos con mucho ruido (opciones de MCQ como campos de texto separados, FECHA faltante, "Marque con una X..." como campo, "TALENTO HUMANO" como campo, "NOMBRES Y APELLIDOS" como campo separado).
+   361→   361→    - Ahora: 17 campos bien estructurados:
+   362→   362→      - 4 de cabecera: RESPONSABLE DE LA ACTIVIDAD (textarea), FIRMA (signature), FECHA (date), CALIFICACIÓN (text).
+   363→   363→      - 8 preguntas MCQ como selects con sus 4-5 opciones cada una.
+   364→   364→      - 4 tópicos residuales como texto (Reglamento Interno de Trabajo, Manual de Funciones, Plan de Emergencia, Actos y condiciones inseguras) — el usuario puede convertirlos manualmente a selects SI/NO si lo desea.
+   365→   365→      - 1 tabla de participantes: PARTICIPANTES DE LA INDUCCIÓN Y/O REINDUCCIÓN (cols: NOMBRES Y APELLIDOS, CÉDULA, FIRMA).
+   366→   366→  - **Sin regresiones**:
+   367→   367→    - `FORMATO DE ASISTENCIA GENERAL.docx`: 12 campos (igual que antes).
+   368→   368→    - `Acta de Reunión CCL.docx`: 8 campos (igual que antes).
+   369→   369→    - `sample-template.pdf`: 12 campos (igual que antes).
+   370→   370→  - **PDF con etiquetas largas**: generé un PDF de prueba con las 2 preguntas MCQ más largas (95 y 109 chars). La etiqueta de 109 chars se envolvió correctamente en 2 líneas con salto en palabra boundary. PDF válido según pdftotext.
+   371→   371→  - **Type-check**: sin errores nuevos en archivos modificados (sólo preexistentes en examples/, skills/ y auth.ts BufferSource).
+   372→   372→  - **Next.js build**: compila exitosamente.
+   373→   373→
+   374→   374→Stage Summary:
+   375→   375→- Al subir "FORMATO DE INDUCCION O REINDUCCION.docx" como plantilla, el parser genera automáticamente un formulario con 17 campos bien estructurados: 4 de cabecera, 8 preguntas de opción múltiple como selects con sus opciones, y 1 tabla de participantes con las columnas NOMBRES Y APELLIDOS, CÉDULA, FIRMA.
+   376→   376→- El parser ahora detecta automáticamente:
+   377→   377→  1. Preguntas de opción múltiple (terminadas en "?" o que empiezan con "¿") y las convierte en selects con sus opciones.
+   378→   378→  2. Preguntas de opción múltiple terminadas en ":" (como "NO es una responsabilidad del trabajador:") cuando la siguiente línea es una opción corta.
+   379→   379→  3. Tablas de participantes con la variante "NOMBRES Y APELLIDOS" (plural).
+   380→   380→  4. Encabezados de sección "TALENTO HUMANO" (se omiten como campos).
+   381→   381→  5. Instrucciones de diligenciamiento ("Marque con una X…", "Escriba debajo…", "Relaciona la letra…", "Doy constancia…") — se omiten.
+   382→   382→- El campo FECHA ya no se omite cuando va seguido de una etiqueta con ":".
+   383→   383→- El generador de PDF envuelve líneas largas (>88 chars) en palabra-boundary, preservando la indentación, para que las preguntas MCQ largas no desborden el ancho de página.
+   384→   384→
+   385→   385→

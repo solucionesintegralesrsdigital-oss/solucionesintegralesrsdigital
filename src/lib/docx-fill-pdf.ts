@@ -802,7 +802,13 @@ function injectFieldValue(
         }
       }
       if (!injected) {
-        while (cell.firstChild) cell.removeChild(cell.firstChild);
+        // NO reemplazar el contenido de la celda del label. En su lugar,
+        // añadir el valor DESPUÉS del contenido existente (preservando
+        // el título de la sección). Esto evita que los títulos como
+        // "OBJETIVO DE LA REUNIÓN" o "DESARROLLO DE LA REUNIÓN" se
+        // pierdan al inyectar el texto del notepad.
+        const br = document.createElement("br");
+        cell.appendChild(br);
         if (field.type === "textarea" || field.type === "notepad") {
           const lines = displayValue.split(/\r?\n/);
           for (let j = 0; j < lines.length; j++) {
@@ -873,7 +879,10 @@ function injectFieldValue(
         const li = el.closest("li, p, td, div");
         if (li) targetEl = li;
       }
-      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+      // NO reemplazar el contenido existente. Añadir el valor DESPUÉS
+      // para preservar el título de la sección.
+      const br = document.createElement("br");
+      targetEl.appendChild(br);
       if (field.type === "textarea" || field.type === "notepad") {
         const lines = displayValue.split(/\r?\n/);
         for (let j = 0; j < lines.length; j++) {
