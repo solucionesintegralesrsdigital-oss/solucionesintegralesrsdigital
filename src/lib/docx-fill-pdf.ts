@@ -704,56 +704,142 @@ function injectFieldValue(
     return;
   }
 
-  // Caso especial: notepad → inyectar el texto multilínea preservando
-  // los saltos de línea (no colapsarlos a una sola línea).
-  if (field.type === "notepad") {
-    const labelMatches = findCellsMatchingLabel(root, field.label);
-    if (labelMatches.length === 0) return;
-    for (const match of labelMatches) {
-      const targetCell = findTargetCellForLabel(root, tableModels, match);
-      if (!targetCell) continue;
-      injectTextIntoCell(targetCell, value);
-      break;
-    }
-    return;
-  }
-
-  // Caso especial: month-year → formatear "2026-08" como "Agosto 2026"
-  // antes de inyectarlo.
-  if (field.type === "month-year") {
-    const formatted = formatMonthYearForDocx(value);
-    const labelMatches = findCellsMatchingLabel(root, field.label);
-    if (labelMatches.length === 0) return;
-    for (const match of labelMatches) {
-      const targetCell = findTargetCellForLabel(root, tableModels, match);
-      if (!targetCell) continue;
-      injectTextIntoCell(targetCell, formatted);
-      break;
-    }
-    return;
-  }
+  // Los campos notepad, month-year, text, textarea, date, time, etc.
+  // se manejan todos en el bloque genérico al final de esta función,
+  // que usa una estrategia simple y robusta con startsWith matching.
 
   // Para "select": buscar la celda que contiene la opción
   // seleccionada y marcarla (✓ + resaltado)
   if (field.type === "select" && field.options && field.options.length > 0) {
-    markSelectedOption(root, field, value);
-    // También intentar inyectar como valor si no se encontró opción
-    return;
+    const marked = markSelectedOption(root, field, value);
+    if (marked) return;
+    // Si markSelectedOption no pudo inyectar, continuar con el bloque
+    // genérico de abajo.
   }
 
-  // Para el resto: buscar la celda con la etiqueta y luego
-  // la celda destino (siguiente celda vacía en la misma fila o
-  // celda correspondiente en la siguiente fila).
-  const labelMatches = findCellsMatchingLabel(root, field.label);
-  if (labelMatches.length === 0) return;
+  // Para el resto (text, textarea, date, time, number, month-year, notepad,
+  // y select si markSelectedOption falló):
+  // Estrategia SIMPLE y ROBUSTA:
+  // 1. Buscar el elemento que contiene el label (en td, th, p, li, strong)
+  // 2. Si está en una celda de tabla, poner el valor en la SIGUIENTE celda
+  //    de la misma fila (si está vacía) o REEMPLAZAR el contenido del
+  //    elemento si no hay siguiente celda.
+  // 3. Si está en un <li>, <p> fuera de tabla, REEMPLAZAR el contenido.
+  // IMPORTANTE: usamos startsWith para matching — el texto de la celda
+  // debe EMPEZAR con el label. Esto evita que "Capacitación al Comité..."
+  // coincida con celdas de la tabla de actividades que dicen
+  // "Capacitación al CCL" (que es más corto).
+  {
+    const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+    let displayValue = value;
+    if (field.type === "month-year") {
+      displayValue = formatMonthYearForDocx(value);
+    }
 
-  for (const match of labelMatches) {
-    const targetCell = findTargetCellForLabel(root, tableModels, match);
-    if (!targetCell) continue;
+    // Buscar en celdas de tabla
+    const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+    let injected = false;
+    for (const cell of allCells) {
+      if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+      const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+      if (!cellText) continue;
+      // Coincidencia: el texto de la celda EMPIEZA con el label Y el
+      // label tiene al menos 5 caracteres, O coincidencia exacta.
+      const isExact = cellText === normLabel;
+      const startsWith = normLabel.length >= 5 && cellText.startsWith(normLabel);
+      if (!isExact && !startsWith) continue;
 
-    injectValueIntoCell(targetCell, field, value);
-    // Solo inyectar en la primera coincidencia válida
-    break;
+      // Buscar la siguiente celda en la misma fila
+      const tr = cell.closest("tr");
+      if (tr) {
+        const rowCells = Array.from(tr.querySelectorAll("td, th")) as HTMLTableCellElement[];
+        const cellIdx = rowCells.indexOf(cell);
+        for (let i = cellIdx + 1; i < rowCells.length; i++) {
+          const target = rowCells[i];
+          const targetText = (target.textContent || "").replace(/\s/g, "");
+          if (targetText.length === 0) {
+            while (target.firstChild) target.removeChild(target.firstChild);
+            if (field.type === "textarea" || field.type === "notepad") {
+              const lines = displayValue.split(/\r?\n/);
+              for (let j = 0; j < lines.length; j++) {
+                if (j > 0) target.appendChild(document.createElement("br"));
+                const span = document.createElement("span");
+                span.textContent = lines[j];
+                target.appendChild(span);
+              }
+            } else {
+              const span = document.createElement("span");
+              span.textContent = displayValue;
+              target.appendChild(span);
+            }
+            injected = true;
+            break;
+          }
+        }
+      }
+      // Si no se pudo inyectar en la siguiente celda, REEMPLAZAR el
+      // contenido de la celda del label
+      if (!injected) {
+        while (cell.firstChild) cell.removeChild(cell.firstChild);
+        if (field.type === "textarea" || field.type === "notepad") {
+          const lines = displayValue.split(/\r?\n/);
+          for (let j = 0; j < lines.length; j++) {
+            if (j > 0) cell.appendChild(document.createElement("br"));
+            const span = document.createElement("span");
+            span.textContent = lines[j];
+            cell.appendChild(span);
+          }
+        } else {
+          const span = document.createElement("span");
+          span.textContent = displayValue;
+          cell.appendChild(span);
+        }
+        injected = true;
+      }
+      break;
+    }
+
+    if (injected) return;
+
+    // Si no se encontró en celdas, buscar en <li>, <p>, <strong>
+    const allElements = Array.from(root.querySelectorAll("li, p, strong, b, div, span, h1, h2, h3, h4, h5, h6"));
+    for (const el of allElements) {
+      if (el.querySelector(".rs-filled-value") || el.querySelector(".rs-injected-img")) continue;
+      const elText = normalizeText(el.textContent || "").replace(/[:;\s]+$/, "").trim();
+      if (!elText) continue;
+      const isExact = elText === normLabel;
+      const startsWith = normLabel.length >= 5 && elText.startsWith(normLabel);
+      if (!isExact && !startsWith) continue;
+
+      let targetEl: Element = el;
+      if (el.tagName === "STRONG" || el.tagName === "B") {
+        const li = el.closest("li, p, td, div");
+        if (li) targetEl = li;
+      }
+      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+      if (field.type === "textarea" || field.type === "notepad") {
+        const lines = displayValue.split(/\r?\n/);
+        for (let j = 0; j < lines.length; j++) {
+          if (j > 0) targetEl.appendChild(document.createElement("br"));
+          const span = document.createElement("span");
+          span.textContent = lines[j];
+          targetEl.appendChild(span);
+        }
+      } else {
+        const span = document.createElement("span");
+        span.textContent = displayValue;
+        targetEl.appendChild(span);
+      }
+      injected = true;
+      break;
+    }
+
+    if (!injected) {
+      console.log(
+        `[docx-fill-pdf] campo "${field.label}" (type: ${field.type}): NO se encontró el label en el documento.`
+      );
+    }
+    return;
   }
 }
 
@@ -938,12 +1024,77 @@ function markSelectedOption(
   root: HTMLElement,
   field: TemplateField,
   selectedValue: string
-): void {
+): boolean {
   const normSel = normalizeText(selectedValue);
-  if (!normSel) return;
+  if (!normSel) return false;
 
   const options = field.options ?? [];
-  // Buscar todas las celdas <td>/<th> en el documento
+
+  // CASO ESPECIAL: "Tipo de Reunión" con opciones Ordinaria/Extraordinaria.
+  // El DOCX original tiene "Ordinaria _X_, Extraordinaria __." en una sola
+  // celda. REEMPLAZAMOS todo el contenido por solo la opción seleccionada.
+  const normLabel = normalizeText(field.label);
+  if (
+    normLabel.includes("tipo") &&
+    normLabel.includes("reunion") &&
+    options.includes("Ordinaria") &&
+    options.includes("Extraordinaria")
+  ) {
+    const cells = Array.from(
+      root.querySelectorAll("td, th")
+    ) as HTMLTableCellElement[];
+    for (const cell of cells) {
+      const text = cell.textContent || "";
+      const normText = normalizeText(text);
+      if (normText.includes("ordinaria") && normText.includes("extraordinaria")) {
+        while (cell.firstChild) cell.removeChild(cell.firstChild);
+        const span = document.createElement("span");
+        span.className = "rs-filled-value";
+        span.textContent = selectedValue;
+        cell.appendChild(span);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // CASO ESPECIAL: "Estado" con opciones Abierta/Cerrada.
+  // Buscar la celda con el label "Estado" y poner el valor en la
+  // siguiente celda vacía.
+  if (
+    normLabel === "estado" &&
+    options.includes("Abierta") &&
+    options.includes("Cerrada")
+  ) {
+    const normFieldLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+    const cells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+    for (const cell of cells) {
+      if (cell.querySelector(".rs-filled-value")) continue;
+      const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+      if (cellText === normFieldLabel || (normFieldLabel.length >= 5 && cellText.startsWith(normFieldLabel))) {
+        // Buscar la siguiente celda vacía en la misma fila
+        const tr = cell.closest("tr");
+        if (tr) {
+          const rowCells = Array.from(tr.querySelectorAll("td, th")) as HTMLTableCellElement[];
+          const cellIdx = rowCells.indexOf(cell);
+          for (let i = cellIdx + 1; i < rowCells.length; i++) {
+            const target = rowCells[i];
+            const targetText = (target.textContent || "").replace(/\s/g, "");
+            if (targetText.length === 0) {
+              while (target.firstChild) target.removeChild(target.firstChild);
+              const span = document.createElement("span");
+              span.textContent = selectedValue;
+              target.appendChild(span);
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  // Comportamiento estándar para otros selects
   const cells = Array.from(
     root.querySelectorAll("td, th")
   ) as HTMLTableCellElement[];
@@ -953,16 +1104,13 @@ function markSelectedOption(
     const text = cell.textContent || "";
     const normText = normalizeText(text);
     if (!normText) continue;
-    // Coincidencia con alguna de las opciones
     const isOption = options.some(
       (opt) => normalizeText(opt) === normText || normText.includes(normalizeText(opt))
     );
     if (!isOption) continue;
 
     if (normText.includes(normSel) || normSel.includes(normText)) {
-      // Marcar como seleccionada
       cell.classList.add("rs-option-selected");
-      // Anteponer ✓ al texto
       const strong = document.createElement("strong");
       strong.textContent = "✓ ";
       cell.insertBefore(strong, cell.firstChild);
@@ -970,18 +1118,7 @@ function markSelectedOption(
     }
   }
 
-  // Si no se marcó ninguna, inyectar el valor como texto en una
-  // celda genérica
-  if (!marked) {
-    const labelMatches = findCellsMatchingLabel(root, field.label);
-    for (const m of labelMatches) {
-      const target = m.cell.nextElementSibling as HTMLTableCellElement | null;
-      if (target && isEmptyCell(target)) {
-        injectValueIntoCell(target, field, selectedValue);
-        break;
-      }
-    }
-  }
+  return marked;
 }
 
 // ============================================================
@@ -1104,17 +1241,76 @@ function assignImagesToSoportesSlots(
       "[docx-fill-pdf]",
       "  no se encontró tabla SOPORTES, las imágenes se insertarán por label directo"
     );
-    // Fallback: intentar inyección por label directo para cada imagen
+    // Fallback: no se encontró tabla SOPORTES con celdas "FOTO N".
+    // Para image-gallery, buscar la celda con el label "EVIDENCIAS
+    // FOTOGRAFICAS" usando startsWith matching e inyectar las imágenes
+    // ahí. Para image normal, buscar por label directo.
     let count = 0;
     for (const field of imageFields) {
       const value = submission.data[field.id] ?? "";
-      const labelMatches = findCellsMatchingLabel(root, field.label);
-      for (const m of labelMatches) {
-        const target = findTargetCellForLabel(root, tableModels, m);
-        if (target) {
-          injectValueIntoCell(target, field, value);
-          count++;
-          break;
+      if (!value) continue;
+      if (field.type === "image-gallery") {
+        // Deserializar JSON array de data URLs
+        try {
+          const imgs = JSON.parse(value) as string[];
+          if (!Array.isArray(imgs)) continue;
+          // Buscar celda con el label del campo usando startsWith
+          const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+          const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+          let target: HTMLTableCellElement | null = null;
+          for (const cell of allCells) {
+            if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+            const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+            if (!cellText) continue;
+            if (cellText === normLabel || (normLabel.length >= 5 && cellText.startsWith(normLabel))) {
+              target = cell;
+              break;
+            }
+          }
+          if (target) {
+            // Crear galería de imágenes en la celda
+            const galleryWrap = document.createElement("div");
+            galleryWrap.className = "rs-evidencias-gallery";
+            galleryWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 8px; padding: 8px;";
+            for (const url of imgs) {
+              if (typeof url === "string" && url.startsWith("data:image/")) {
+                const imgWrap = document.createElement("div");
+                imgWrap.style.cssText = "display: inline-block; margin: 4px; vertical-align: top;";
+                const img = document.createElement("img");
+                img.src = url;
+                img.style.cssText = "max-width: 240px; max-height: 180px; width: auto; height: auto; object-fit: contain; border: 1px solid #ddd; border-radius: 4px; padding: 2px; background: #fff;";
+                imgWrap.appendChild(img);
+                galleryWrap.appendChild(imgWrap);
+                count++;
+              }
+            }
+            target.appendChild(galleryWrap);
+          }
+        } catch {
+          /* noop */
+        }
+      } else if (value.startsWith("data:image/")) {
+        // image normal: buscar celda con label y inyectar
+        const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+        const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+        for (const cell of allCells) {
+          if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+          const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+          if (!cellText) continue;
+          if (cellText === normLabel || (normLabel.length >= 5 && cellText.startsWith(normLabel))) {
+            const wrap = document.createElement("div");
+            wrap.className = "rs-injected-img";
+            const img = document.createElement("img");
+            img.src = value;
+            img.style.maxWidth = "360px";
+            img.style.maxHeight = "200px";
+            img.style.width = "100%";
+            img.style.objectFit = "contain";
+            wrap.appendChild(img);
+            cell.appendChild(wrap);
+            count++;
+            break;
+          }
         }
       }
     }
