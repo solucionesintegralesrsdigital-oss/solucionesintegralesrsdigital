@@ -298,15 +298,30 @@ function FormFillSheet({
   // Al abrir el sheet, inicializamos los valores con los `defaultValue`
   // de cada campo. Esto carga automáticamente el texto pre-rellenado del
   // DOCX en campos tipo "notepad" y la opción por defecto en selects.
+  // Para campos compuestos (activities-table, topics-table, image-gallery),
+  // NO copiamos el defaultValue aquí porque esos componentes tienen su
+  // propia lógica de inicialización.
+  // IMPORTANTE: solo seteamos defaultValue si la clave NO existe ya,
+  // para no sobrescribir valores editados.
   useEffect(() => {
     if (!open) return;
-    const initial: Record<string, string> = {};
-    for (const f of template.fields) {
-      if (f.defaultValue) {
-        initial[f.id] = f.defaultValue;
+    setValues((prev) => {
+      const next = { ...prev };
+      for (const f of template.fields) {
+        if (!f.defaultValue) continue;
+        if (
+          f.type === "activities-table" ||
+          f.type === "topics-table" ||
+          f.type === "image-gallery"
+        ) {
+          continue;
+        }
+        if (!(f.id in next) || !next[f.id]) {
+          next[f.id] = f.defaultValue;
+        }
       }
-    }
-    setValues(initial);
+      return next;
+    });
     setHeaderCompanyName("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, template.id]);

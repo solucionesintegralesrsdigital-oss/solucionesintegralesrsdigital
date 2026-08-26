@@ -191,12 +191,27 @@ export async function generateFilledPdfFromDocx(
     for (const field of template.fields) {
       // Los campos image y image-gallery ya fueron procesados en 5a
       if (field.type === "image" || field.type === "image-gallery") continue;
+      // Los campos activities-table y topics-table ya fueron procesados
+      // en injectFieldValue (que reemplaza la tabla original). NO deben
+      // pasar por el bloque genérico de inyección porque eso causaría
+      // que el texto se inyecte también en celdas de la tabla original.
+      if (field.type === "activities-table" || field.type === "topics-table") {
+        const value = submission.data[field.id] || field.defaultValue || "";
+        if (value) {
+          try {
+            injectFieldValue(root, tableModel, field, value);
+            injectedCount++;
+          } catch (err) {
+            console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
+          }
+        }
+        continue;
+      }
       const value = submission.data[field.id] ?? "";
-      // Para notepad: si no hay valor, usar defaultValue (texto del DOCX)
-      const effectiveValue = field.type === "notepad" && !value
-        ? (field.defaultValue ?? "")
-        : value;
-      if (!effectiveValue) {
+      // Usar el valor del formulario. Si está vacío, usar defaultValue.
+      // Pero NO usar AMBOS — solo uno para evitar duplicados.
+      const finalValue = value || field.defaultValue || "";
+      if (!finalValue) {
         console.log(
           LOG_PREFIX,
           `  campo "${field.label}" (id=${field.id}, type=${field.type}): sin valor, saltar`
@@ -206,10 +221,10 @@ export async function generateFilledPdfFromDocx(
       console.log(
         LOG_PREFIX,
         `  campo "${field.label}" (id=${field.id}, type=${field.type}): valor=`,
-        typeof effectiveValue === "string" ? effectiveValue.slice(0, 80) : effectiveValue
+        typeof finalValue === "string" ? finalValue.slice(0, 80) : finalValue
       );
       try {
-        injectFieldValue(root, tableModel, field, effectiveValue);
+        injectFieldValue(root, tableModel, field, finalValue);
         injectedCount++;
       } catch (err) {
         console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
@@ -639,53 +654,35 @@ function injectFieldValue(
     return;
   }
 
-  // Caso especial: activities-table → inyectar como texto formateado
-  // (cada fila como una línea con sus columnas) en la celda destino
-  // después del label "Tabla de actividades".
+  // Caso especial: activities-table → REEMPLAZAR la tabla original del
+  // DOCX que tiene cabeceras "Actividad | Responsable | Mes de ejecución
+  // | Estado" con los datos diligenciados.
   if (field.type === "activities-table") {
-    const formatted = formatActivitiesTableForDocx(value);
-    if (!formatted) return;
-    // Buscar una celda vacía cercana a algún label relacionado (Tabla de
-    // actividades, Actividad, Compromisos próxima reunión, etc.) para
-    // inyectar el contenido. Si no encuentra, intenta con el label exacto.
-    const labelCandidates = [
-      "Tabla de actividades",
-      "Compromisos próxima reunión",
-      "Compromisos",
-      "Actividad",
-    ];
-    for (const lbl of labelCandidates) {
-      const labelMatches = findCellsMatchingLabel(root, lbl);
-      if (labelMatches.length === 0) continue;
-      for (const match of labelMatches) {
-        const targetCell = findTargetCellForLabel(root, tableModels, match);
-        if (!targetCell) continue;
-        injectTextIntoCell(targetCell, formatted);
-        return;
-      }
+    const rows = parseActivitiesTableRows(value);
+    if (rows.length === 0) return;
+    const replaced = replaceActivitiesTableInDoc(root, field, rows);
+    if (replaced) return;
+    // Si no se encontró la tabla original, crear una nueva tabla al final
+    const newTable = buildActivitiesTableElement(field, rows);
+    if (newTable) {
+      root.appendChild(document.createElement("hr"));
+      root.appendChild(newTable);
     }
     return;
   }
 
-  // Caso especial: topics-table → inyectar como texto formateado (tema +
-  // aspectos con revisado y observaciones) en la celda destino.
+  // Caso especial: topics-table → REEMPLAZAR la tabla original del DOCX
+  // que tiene cabeceras "Tema | Aspecto para revisar | Revisado |
+  // Observaciones" con los datos diligenciados.
   if (field.type === "topics-table") {
-    const formatted = formatTopicsTableForDocx(value);
-    if (!formatted) return;
-    const labelCandidates = [
-      "Temas a tratar",
-      "Tema",
-      "Aspecto para revisar",
-    ];
-    for (const lbl of labelCandidates) {
-      const labelMatches = findCellsMatchingLabel(root, lbl);
-      if (labelMatches.length === 0) continue;
-      for (const match of labelMatches) {
-        const targetCell = findTargetCellForLabel(root, tableModels, match);
-        if (!targetCell) continue;
-        injectTextIntoCell(targetCell, formatted);
-        return;
-      }
+    const topics = parseTopicsTableRows(value);
+    if (topics.length === 0) return;
+    const replaced = replaceTopicsTableInDoc(root, field, topics);
+    if (replaced) return;
+    const newTable = buildTopicsTableElement(field, topics);
+    if (newTable) {
+      root.appendChild(document.createElement("hr"));
+      root.appendChild(newTable);
     }
     return;
   }
@@ -894,10 +891,243 @@ function formatMonthYearForDocx(value: string): string {
   return `${monthName} ${year}`;
 }
 
+// ============================================================
+// Funciones para REEMPLAZAR tablas originales del DOCX
+// ============================================================
+
+type ActivityRowData = {
+  actividad: string;
+  responsable: string;
+  mesEjecucion: string;
+  estado: string;
+};
+
+type TopicAspectData = {
+  aspecto: string;
+  revisado: string;
+  observaciones: string;
+};
+
+type TopicData = {
+  tema: string;
+  aspectos: TopicAspectData[];
+};
+
+function parseActivitiesTableRows(value: string): ActivityRowData[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item: any) =>
+        item && typeof item === "object" &&
+        typeof item.actividad === "string" &&
+        typeof item.responsable === "string" &&
+        typeof item.mesEjecucion === "string" &&
+        typeof item.estado === "string"
+    ) as ActivityRowData[];
+  } catch {
+    return [];
+  }
+}
+
+function parseTopicsTableRows(value: string): TopicData[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item: any) =>
+        item && typeof item === "object" &&
+        typeof item.tema === "string" &&
+        Array.isArray(item.aspectos)
+    ) as TopicData[];
+  } catch {
+    return [];
+  }
+}
+
+function replaceActivitiesTableInDoc(
+  root: HTMLElement,
+  field: TemplateField,
+  rows: ActivityRowData[]
+): boolean {
+  const tables = Array.from(root.querySelectorAll("table"));
+  const activityTables: HTMLTableElement[] = [];
+  for (const table of tables) {
+    if (table.getAttribute("data-rs-activities-replaced") === "true") continue;
+    if (table.getAttribute("data-rs-injected") === "true") continue;
+    let ancestor: Element | null = table.parentElement;
+    let isInjected = false;
+    while (ancestor && ancestor !== root) {
+      if (ancestor.getAttribute && ancestor.getAttribute("data-rs-injected") === "true") {
+        isInjected = true;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    if (isInjected) continue;
+    const headerCells = Array.from(table.querySelectorAll("thead td, thead th, tr:first-child td, tr:first-child th"));
+    if (headerCells.length === 0) continue;
+    const headerText = headerCells.map((c) => normalizeText(c.textContent || "")).join(" ");
+    if (
+      headerText.includes("actividad") &&
+      (headerText.includes("responsable") || headerText.includes("estado"))
+    ) {
+      activityTables.push(table);
+    }
+  }
+  if (activityTables.length === 0) return false;
+  const isCompromisosProxima = normalizeText(field.label).includes("compromisos");
+  let targetTable: HTMLTableElement | null = null;
+  if (isCompromisosProxima && activityTables.length >= 2) {
+    targetTable = activityTables[1];
+  } else if (!isCompromisosProxima) {
+    targetTable = activityTables[0];
+  } else {
+    targetTable = activityTables[0];
+  }
+  if (!targetTable) return false;
+  const newTable = buildActivitiesTableElement(field, rows);
+  if (!newTable) return false;
+  const parent = targetTable.parentElement;
+  if (parent) {
+    parent.insertBefore(newTable, targetTable);
+    parent.removeChild(targetTable);
+    newTable.setAttribute("data-rs-activities-replaced", "true");
+    return true;
+  }
+  return false;
+}
+
+function buildActivitiesTableElement(
+  field: TemplateField,
+  rows: ActivityRowData[]
+): HTMLTableElement | null {
+  if (rows.length === 0) return null;
+  const table = document.createElement("table");
+  table.className = "rs-activities-table";
+  table.setAttribute("data-rs-injected", "true");
+  table.style.cssText = "border-collapse: collapse; width: 100%; margin: 8px 0;";
+  const thead = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  const headers = ["Actividad", "Responsable", "Mes de ejecución", "Estado"];
+  const widths = ["40%", "25%", "20%", "15%"];
+  for (let i = 0; i < headers.length; i++) {
+    const th = document.createElement("th");
+    th.textContent = headers[i];
+    th.style.cssText = `border: 1px solid #999; padding: 4px 8px; background: #f0f0f0; font-size: 10pt; text-align: left; width: ${widths[i]};`;
+    headerRow.appendChild(th);
+  }
+  thead.appendChild(headerRow);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    const cells = [
+      row.actividad,
+      row.responsable,
+      row.mesEjecucion ? formatMonthYearForDocx(row.mesEjecucion) : "",
+      row.estado,
+    ];
+    for (const cellText of cells) {
+      const td = document.createElement("td");
+      td.textContent = cellText || "";
+      td.style.cssText = "border: 1px solid #ccc; padding: 4px 8px; font-size: 10pt;";
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+
+function replaceTopicsTableInDoc(
+  root: HTMLElement,
+  field: TemplateField,
+  topics: TopicData[]
+): boolean {
+  const tables = Array.from(root.querySelectorAll("table"));
+  for (const table of tables) {
+    if (table.getAttribute("data-rs-topics-replaced") === "true") continue;
+    if (table.getAttribute("data-rs-injected") === "true") continue;
+    let ancestor: Element | null = table.parentElement;
+    let isInjected = false;
+    while (ancestor && ancestor !== root) {
+      if (ancestor.getAttribute && ancestor.getAttribute("data-rs-injected") === "true") {
+        isInjected = true;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    if (isInjected) continue;
+    const headerCells = Array.from(table.querySelectorAll("thead td, thead th, tr:first-child td, tr:first-child th"));
+    if (headerCells.length === 0) continue;
+    const headerText = headerCells.map((c) => normalizeText(c.textContent || "")).join(" ");
+    if (headerText.includes("tema") && headerText.includes("aspecto")) {
+      const newTable = buildTopicsTableElement(field, topics);
+      if (!newTable) continue;
+      const parent = table.parentElement;
+      if (parent) {
+        parent.insertBefore(newTable, table);
+        parent.removeChild(table);
+        newTable.setAttribute("data-rs-topics-replaced", "true");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildTopicsTableElement(
+  field: TemplateField,
+  topics: TopicData[]
+): HTMLTableElement | null {
+  if (topics.length === 0) return null;
+  const table = document.createElement("table");
+  table.className = "rs-topics-table";
+  table.setAttribute("data-rs-injected", "true");
+  table.style.cssText = "border-collapse: collapse; width: 100%; margin: 8px 0;";
+  const thead = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  const headers = ["Aspecto para revisar", "Revisado", "Observaciones"];
+  const widths = ["50%", "15%", "35%"];
+  for (let i = 0; i < headers.length; i++) {
+    const th = document.createElement("th");
+    th.textContent = headers[i];
+    th.style.cssText = `border: 1px solid #999; padding: 4px 8px; background: #f0f0f0; font-size: 10pt; text-align: left; width: ${widths[i]};`;
+    headerRow.appendChild(th);
+  }
+  thead.appendChild(headerRow);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const topic of topics) {
+    const topicRow = document.createElement("tr");
+    const topicCell = document.createElement("td");
+    topicCell.colSpan = 3;
+    topicCell.textContent = `Tema: ${topic.tema}`;
+    topicCell.style.cssText = "border: 1px solid #999; padding: 4px 8px; background: #e8e8e8; font-size: 10pt; font-weight: bold;";
+    topicRow.appendChild(topicCell);
+    tbody.appendChild(topicRow);
+    for (const aspect of topic.aspectos) {
+      const tr = document.createElement("tr");
+      const cells = [aspect.aspecto, aspect.revisado, aspect.observaciones];
+      for (const cellText of cells) {
+        const td = document.createElement("td");
+        td.textContent = cellText || "";
+        td.style.cssText = "border: 1px solid #ccc; padding: 4px 8px; font-size: 10pt;";
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+  table.appendChild(tbody);
+  return table;
+}
+
 /**
  * Formatea el valor JSON de un campo "activities-table" como texto
- * legible para inyectar en el DOCX. Cada fila se convierte en una línea:
- *   "• Actividad | Responsable: X | Mes: Agosto 2026 | Estado: Abierta"
+ * legible para inyectar en el DOCX.
  */
 function formatActivitiesTableForDocx(value: string): string {
   if (!value) return "";
