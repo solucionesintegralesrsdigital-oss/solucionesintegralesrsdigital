@@ -741,12 +741,30 @@ function injectFieldValue(
     let injected = false;
     for (const cell of allCells) {
       if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+      // Saltar celdas dentro de tablas que ya fueron reemplazadas por
+      // replaceActivitiesTableInDoc o replaceTopicsTableInDoc (marcadas
+      // con data-rs-activities-replaced o data-rs-topics-replaced).
+      const tableAncestor = cell.closest("table");
+      if (tableAncestor) {
+        if (
+          tableAncestor.getAttribute("data-rs-activities-replaced") === "true" ||
+          tableAncestor.getAttribute("data-rs-topics-replaced") === "true" ||
+          tableAncestor.getAttribute("data-rs-injected") === "true"
+        ) {
+          continue;
+        }
+      }
       const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
       if (!cellText) continue;
       // Coincidencia: el texto de la celda EMPIEZA con el label Y el
       // label tiene al menos 5 caracteres, O coincidencia exacta.
+      // IMPORTANTE: para notepads, exigimos coincidencia EXACTA en celdas
+      // de tabla para evitar que "Capacitación al COPASST" (notepad)
+      // coincida con una celda de la tabla de actividades que dice
+      // "Capacitación al COPASST" (dato de tabla).
       const isExact = cellText === normLabel;
-      const startsWith = normLabel.length >= 5 && cellText.startsWith(normLabel);
+      const startsWith = normLabel.length >= 5 && cellText.startsWith(normLabel) &&
+        field.type !== "notepad"; // notepads requieren coincidencia exacta en celdas
       if (!isExact && !startsWith) continue;
 
       // Buscar la siguiente celda en la misma fila
@@ -802,11 +820,26 @@ function injectFieldValue(
     if (injected) return;
 
     // Si no se encontró en celdas, buscar en <li>, <p>, <strong>
+    // Para notepads, aquí es donde normalmente están los labels en el
+    // DOCX (dentro de <ol><li><strong>LABEL</strong></li></ol>).
     const allElements = Array.from(root.querySelectorAll("li, p, strong, b, div, span, h1, h2, h3, h4, h5, h6"));
     for (const el of allElements) {
       if (el.querySelector(".rs-filled-value") || el.querySelector(".rs-injected-img")) continue;
+      // Saltar elementos dentro de tablas reemplazadas o inyectadas
+      const tableAncestor = el.closest("table");
+      if (tableAncestor) {
+        if (
+          tableAncestor.getAttribute("data-rs-activities-replaced") === "true" ||
+          tableAncestor.getAttribute("data-rs-topics-replaced") === "true" ||
+          tableAncestor.getAttribute("data-rs-injected") === "true"
+        ) {
+          continue;
+        }
+      }
       const elText = normalizeText(el.textContent || "").replace(/[:;\s]+$/, "").trim();
       if (!elText) continue;
+      // Para notepads: coincidencia exacta o startsWith en <li>/<p>/<strong>
+      // Para otros campos: startsWith
       const isExact = elText === normLabel;
       const startsWith = normLabel.length >= 5 && elText.startsWith(normLabel);
       if (!isExact && !startsWith) continue;

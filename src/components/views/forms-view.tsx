@@ -1668,12 +1668,22 @@ type ActivityRow = {
   estado: string; // "Abierta" | "Cerrada"
 };
 
-const DEFAULT_ACTIVITIES = [
+// Actividades por defecto para CCL y COPASST. El componente determina
+// cuáles usar dinámicamente a partir de las actividades que ya están
+// en las filas pre-rellenadas (defaultValue del campo).
+const CCL_ACTIVITIES = [
   "Próxima reunión del CCL",
   "Seguimiento a la vigencia de los integrantes del CCL",
   "Capacitación al CCL",
   "Seguimiento a los casos de acoso laboral",
   "Proponer acciones preventivas",
+];
+const COPASST_ACTIVITIES = [
+  "Próxima reunión del COPASST",
+  "Seguimiento a la vigencia de los integrantes del Comité",
+  "Capacitación al COPASST",
+  "Registro de indicadores 0312 – Vigencia 2026",
+  "Seguimiento a las acciones preventivas",
 ];
 
 function ActivitiesTableEditor({
@@ -1686,25 +1696,44 @@ function ActivitiesTableEditor({
   defaultRows?: string;
 }) {
   // Parsear el valor actual; si está vacío, usar defaultRows; si no, []
+  // Validación estricta: cada item debe tener actividad/responsable/
+  // mesEjecucion/estado como strings.
   const rows: ActivityRow[] = useMemo(() => {
-    if (value) {
+    const parseSafe = (src: string): ActivityRow[] => {
+      if (!src) return [];
       try {
-        const parsed = JSON.parse(value);
-        if (Array.isArray(parsed)) return parsed as ActivityRow[];
+        const parsed = JSON.parse(src);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(
+          (item) =>
+            item &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            typeof (item as any).actividad === "string" &&
+            typeof (item as any).responsable === "string" &&
+            typeof (item as any).mesEjecucion === "string" &&
+            typeof (item as any).estado === "string"
+        ) as ActivityRow[];
       } catch {
         /* noop */
       }
-    }
-    if (defaultRows) {
-      try {
-        const parsed = JSON.parse(defaultRows);
-        if (Array.isArray(parsed)) return parsed as ActivityRow[];
-      } catch {
-        /* noop */
-      }
-    }
-    return [];
+      return [];
+    };
+    const fromValue = parseSafe(value);
+    if (fromValue.length > 0) return fromValue;
+    return parseSafe(defaultRows ?? "");
   }, [value, defaultRows]);
+
+  // Determinar qué lista de actividades usar en el dropdown basándose
+  // en las actividades que ya están en las filas. Si alguna actividad
+  // contiene "COPASST", usamos COPASST_ACTIVITIES; si no, CCL_ACTIVITIES.
+  const availableActivities = useMemo(() => {
+    const hasCopasst = rows.some((r) =>
+      r.actividad.toLowerCase().includes("copasst") ||
+      r.actividad.toLowerCase().includes("comite paritario")
+    );
+    return hasCopasst ? COPASST_ACTIVITIES : CCL_ACTIVITIES;
+  }, [rows]);
 
   // Si el valor está vacío pero hay defaultRows, inicializar el valor
   // una sola vez.
@@ -1725,7 +1754,7 @@ function ActivitiesTableEditor({
   }
 
   function addRow() {
-    commit([...rows, { actividad: DEFAULT_ACTIVITIES[0], responsable: "", mesEjecucion: "", estado: "Abierta" }]);
+    commit([...rows, { actividad: availableActivities[0], responsable: "", mesEjecucion: "", estado: "Abierta" }]);
   }
 
   function removeRow(idx: number) {
@@ -1771,7 +1800,7 @@ function ActivitiesTableEditor({
                 <SelectValue placeholder="Selecciona la actividad…" />
               </SelectTrigger>
               <SelectContent>
-                {DEFAULT_ACTIVITIES.map((a) => (
+                {availableActivities.map((a) => (
                   <SelectItem key={a} value={a}>
                     {a}
                   </SelectItem>
