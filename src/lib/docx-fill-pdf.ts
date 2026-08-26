@@ -749,9 +749,7 @@ function injectFieldValue(
           continue;
         }
         // También saltar celdas dentro de tablas que SON tablas de
-        // actividades o temas (detectadas por cabeceras). Esto evita
-        // que campos como "Próxima Reunión" coincidan con datos de
-        // la tabla de actividades ("Próxima reunión del CCL").
+        // actividades o temas (detectadas por cabeceras).
         const firstRow = tableAncestor.querySelector("tr");
         if (firstRow) {
           const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
@@ -760,8 +758,6 @@ function injectFieldValue(
             headerTexts.some(t => t === "responsable" || t.startsWith("responsable"));
           const isTopicsTable = headerTexts.some(t => t === "tema" || t.startsWith("tema")) &&
             headerTexts.some(t => t.includes("aspecto"));
-          // Solo saltar si NO es la tabla principal del documento
-          // (que tiene "Tipo de Reunión" como cabecera)
           const isMainTable = headerTexts.some(t => t.includes("tipo de reunion"));
           if ((isActivityTable || isTopicsTable) && !isMainTable) {
             continue;
@@ -770,18 +766,14 @@ function injectFieldValue(
       }
       const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
       if (!cellText) continue;
-      // Coincidencia: el texto de la celda EMPIEZA con el label Y el
-      // label tiene al menos 5 caracteres, O coincidencia exacta.
-      // IMPORTANTE: para notepads, exigimos coincidencia EXACTA en celdas
-      // de tabla para evitar que "Capacitación al COPASST" (notepad)
-      // coincida con una celda de la tabla de actividades que dice
-      // "Capacitación al COPASST" (dato de tabla).
       const isExact = cellText === normLabel;
       const startsWith = normLabel.length >= 5 && cellText.startsWith(normLabel) &&
-        field.type !== "notepad"; // notepads requieren coincidencia exacta en celdas
+        field.type !== "notepad";
       if (!isExact && !startsWith) continue;
 
-      // Buscar la siguiente celda en la misma fila
+      // Marcar TODOS los elementos que coincidan con este label como
+      // ya procesados, para que el paso 2 (búsqueda en <li>/<p>) no
+      // los vuelva a inyectar. Primero inyectamos en este elemento.
       const tr = cell.closest("tr");
       if (tr) {
         const rowCells = Array.from(tr.querySelectorAll("td, th")) as HTMLTableCellElement[];
@@ -809,8 +801,6 @@ function injectFieldValue(
           }
         }
       }
-      // Si no se pudo inyectar en la siguiente celda, REEMPLAZAR el
-      // contenido de la celda del label
       if (!injected) {
         while (cell.firstChild) cell.removeChild(cell.firstChild);
         if (field.type === "textarea" || field.type === "notepad") {
@@ -831,7 +821,27 @@ function injectFieldValue(
       break;
     }
 
-    if (injected) return;
+    if (injected) {
+      // Marcar TODOS los elementos que contengan el label como ya
+      // procesados, para evitar que el mismo texto se inyecte dos veces
+      // (el label puede aparecer tanto en un <td> como en un <li>).
+      const allElements2 = Array.from(root.querySelectorAll("td, th, li, p, strong, b, div, span, h1, h2, h3, h4, h5, h6"));
+      for (const el of allElements2) {
+        if (el.querySelector(".rs-filled-value") || el.querySelector(".rs-injected-img")) continue;
+        const elText2 = normalizeText(el.textContent || "").replace(/[:;\s]+$/, "").trim();
+        if (!elText2) continue;
+        if (elText2 === normLabel || (normLabel.length >= 5 && elText2.startsWith(normLabel))) {
+          // Marcar este elemento con un span vacío para que no se vuelva
+          // a inyectar en él.
+          const marker = document.createElement("span");
+          marker.className = "rs-filled-value";
+          marker.style.display = "none";
+          marker.textContent = "";
+          el.appendChild(marker);
+        }
+      }
+      return;
+    }
 
     // Si no se encontró en celdas, buscar en <li>, <p>, <strong>
     // Para notepads, aquí es donde normalmente están los labels en el
