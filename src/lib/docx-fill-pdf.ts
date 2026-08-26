@@ -138,14 +138,15 @@ export async function generateFilledPdfFromDocx(
     // 5. Detectar si el documento es un Acta CCL/COPASST
     const isActaCCL = detectIsActaCCL(template, submission);
     const isCopasst = detectIsCopasst(template, submission);
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}`);
+    const isVigia = detectIsVigia(template);
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
     if (isActaCCL) {
       // ENFOQUE MODULAR: construir HTML desde cero, módulo por módulo.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR): construyendo HTML modular para Acta...");
-      finalHtml = buildActaModularHtml(template, submission, isCopasst);
+      finalHtml = buildActaModularHtml(template, submission, isCopasst, isVigia);
       console.log(
         LOG_PREFIX,
         "  HTML modular construido, longitud:",
@@ -245,7 +246,8 @@ function detectIsActaCCL(
   // 1. Buscar en el nombre del template
   const name = (template.name || "").toLowerCase();
   const nameMatch = /acta/i.test(name) || /ccl/i.test(name) || /copasst/i.test(name) ||
-    /comite/i.test(name) || /convivencia/i.test(name) || /paritario/i.test(name);
+    /comite/i.test(name) || /convivencia/i.test(name) || /paritario/i.test(name) ||
+    /vigia/i.test(name) || /vig[ií]a/i.test(name);
   if (nameMatch) return true;
 
   // 2. Buscar campos característicos
@@ -281,11 +283,28 @@ function detectIsCopasst(
   const name = (template.name || "").toLowerCase();
   if (/copasst/i.test(name)) return true;
   if (/comite\s+paritario/i.test(name)) return true;
+  // VIGÍA SST NO es COPASST
+  if (/vigia/i.test(name) || /vig[ií]a\s+sst/i.test(name)) return false;
 
   // Si algún campo menciona "copasst" en su label, es COPASST.
   for (const f of template.fields) {
     const lbl = f.label.toLowerCase();
     if (/copasst/i.test(lbl)) return true;
+  }
+  return false;
+}
+
+/**
+ * Detecta si el documento es específicamente VIGÍA SST.
+ */
+function detectIsVigia(
+  template: DocumentTemplate
+): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/vigia\s+sst/i.test(name) || /vig[ií]a\s+de\s+seguridad/i.test(name)) return true;
+  for (const f of template.fields) {
+    const lbl = f.label.toLowerCase();
+    if (/vigia\s+sst/i.test(lbl) || /vig[ií]a\s+sst/i.test(lbl)) return true;
   }
   return false;
 }
@@ -307,7 +326,8 @@ function detectIsCopasst(
 function buildActaModularHtml(
   template: DocumentTemplate,
   submission: FormSubmission,
-  isCopasst: boolean
+  isCopasst: boolean,
+  isVigia: boolean = false
 ): string {
   const fields = template.fields;
   const data = submission.data ?? {};
@@ -346,12 +366,12 @@ function buildActaModularHtml(
   // ============================================================
   // Módulo 2: OBJETIVO DE LA REUNIÓN (CCL) / ORDEN DEL DÍA (COPASST)
   // ============================================================
-  const modulo2 = buildModule2ObjetivoOrden(isCopasst, findField, getValue);
+  const modulo2 = buildModule2ObjetivoOrden(isCopasst, isVigia, findField, getValue);
 
   // ============================================================
   // Módulo 3: DESARROLLO DE LA REUNIÓN (TEMAS A TRATAR)
   // ============================================================
-  const modulo3 = buildModule3Desarrollo(isCopasst, findField, findFieldByType, findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildModule3Desarrollo(isCopasst, isVigia, findField, findFieldByType, findFieldByTypeAndLabel, getValue);
 
   // ============================================================
   // Módulo 4: EVIDENCIAS FOTOGRÁFICAS
@@ -359,7 +379,9 @@ function buildActaModularHtml(
   const modulo4 = buildModule4Evidencias(fields, data);
 
   // Título principal del documento
-  const mainTitle = isCopasst
+  const mainTitle = isVigia
+    ? "ACTA DE REUNIÓN DEL VIGÍA DE SEGURIDAD Y SALUD EN EL TRABAJO (VIGÍA SST)"
+    : isCopasst
     ? "ACTA DE REUNIÓN DEL COMITÉ PARITARIO DE SEGURIDAD Y SALUD EN EL TRABAJO (COPASST)"
     : "ACTA DE REUNIÓN DEL COMITÉ DE CONVIVENCIA LABORAL (CCL)";
 
@@ -534,11 +556,13 @@ function renderSignatureCell(value: string): string {
 
 function buildModule2ObjetivoOrden(
   isCopasst: boolean,
+  isVigia: boolean,
   findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
   getValue: (field: TemplateField | undefined) => string
 ): string {
-  // Para COPASST: "Orden del día"; para CCL: "Objetivo de la reunión"
-  const objetivoField = isCopasst
+  // Para COPASST/VIGÍA SST: "Orden del día"; para CCL: "Objetivo de la reunión"
+  const useOrden = isCopasst || isVigia;
+  const objetivoField = useOrden
     ? findField((l) => l.startsWith("orden del dia") || l.startsWith("orden del d"))
     : findField((l) => (l.startsWith("objetivo") && l.includes("reunion")));
   // Si no se encuentra el campo esperado, intentar con el otro
@@ -546,7 +570,7 @@ function buildModule2ObjetivoOrden(
     findField((l) => l.startsWith("objetivo") || l.startsWith("orden del dia"));
 
   const value = getValue(finalField);
-  const title = isCopasst ? "2. ORDEN DEL DÍA DE LA REUNIÓN" : "2. OBJETIVO DE LA REUNIÓN";
+  const title = useOrden ? "2. ORDEN DEL DÍA DE LA REUNIÓN" : "2. OBJETIVO DE LA REUNIÓN";
 
   return `
     <h2 class="rs-section-title">${escapeHtml(title)}</h2>
@@ -562,6 +586,7 @@ function buildModule2ObjetivoOrden(
 
 function buildModule3Desarrollo(
   isCopasst: boolean,
+  isVigia: boolean,
   findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
   findFieldByType: (type: TemplateField["type"]) => TemplateField | undefined,
   findFieldByTypeAndLabel: (
@@ -589,7 +614,7 @@ function buildModule3Desarrollo(
   //    si existe; si no, usar el contenido del notepad "Desarrollo de la reunión".
   const lecturaField = findField((l) => l.startsWith("lectura") && l.includes("acta anterior"));
   const lecturaContent = getValue(lecturaField) || desarrolloContent;
-  const lecturaTitle = isCopasst
+  const lecturaTitle = (isCopasst || isVigia)
     ? "2. Lectura, revisión y aprobación del acta anterior:"
     : "2. Lectura del acta anterior y verificación de compromisos:";
   parts.push(`
@@ -611,24 +636,28 @@ function buildModule3Desarrollo(
     }
   }
 
-  // 4. Capacitación al CCL/COPASST: + notepad "Capacitación al ..."
-  const capacitacionLabel = isCopasst ? "capacitacion al copasst" : "capacitacion al comite";
+  // 4. Capacitación al CCL/COPASST/VIGÍA SST: + notepad
+  const capacitacionLabel = isVigia ? "capacitacion al vigia sst"
+    : isCopasst ? "capacitacion al copasst"
+    : "capacitacion al comite";
   const capacitacionField = findField((l) => l.startsWith(capacitacionLabel));
   const capacitacionContent = getValue(capacitacionField);
-  const capacitacionTitle = isCopasst
-    ? "3. Capacitación al COPASST:"
+  const capacitacionTitle = isVigia ? "3. Capacitación al VIGÍA SST:"
+    : isCopasst ? "3. Capacitación al COPASST:"
     : "3. Capacitación al Comité de Convivencia Laboral – CCL:";
   parts.push(`
     <p class="rs-desarrollo-item"><strong>${escapeHtml(capacitacionTitle)}</strong></p>
     <div class="rs-notepad-content">${renderMultilineText(capacitacionContent)}</div>
   `);
 
-  // 5. Seguimiento y gestión del CCL/COPASST: + notepad "Seguimiento y gestión del ..."
-  const seguimientoLabel = isCopasst ? "seguimiento y gestion del copasst" : "seguimiento y gestion del ccl";
+  // 5. Seguimiento y gestión del CCL/COPASST/VIGÍA SST: + notepad
+  const seguimientoLabel = isVigia ? "seguimiento y gestion del vigia sst"
+    : isCopasst ? "seguimiento y gestion del copasst"
+    : "seguimiento y gestion del ccl";
   const seguimientoField = findField((l) => l.startsWith(seguimientoLabel));
   const seguimientoContent = getValue(seguimientoField);
-  const seguimientoTitle = isCopasst
-    ? "4. Seguimiento y gestión del COPASST:"
+  const seguimientoTitle = isVigia ? "4. Seguimiento y gestión del VIGÍA SST:"
+    : isCopasst ? "4. Seguimiento y gestión del COPASST:"
     : "4. Seguimiento y gestión del CCL:";
   parts.push(`
     <p class="rs-desarrollo-item"><strong>${escapeHtml(seguimientoTitle)}</strong></p>

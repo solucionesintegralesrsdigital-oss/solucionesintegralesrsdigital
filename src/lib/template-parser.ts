@@ -1367,6 +1367,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /^proxima\s+reunion/i,
     /^capacitacion\s+al\s+ccl/i,
     /^capacitacion\s+al\s+copasst/i,
+    /^capacitacion\s+al\s+vig[ií]a\s+sst/i,
     /^registro\s+de\s+indicadores/i,
     /^proponer\s+acciones\s+preventivas/i,
     /^seguimiento\s+a\s+(proposiciones|la\s+vigencia|los\s+casos)/i,
@@ -1428,18 +1429,20 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return !SPURIOUS_LABELS.some((rx) => rx.test(lbl));
   });
 
-  // Detectar si el documento es un Acta (CCL o COPASST) por el texto.
-  // Buscamos: "Comité Convivencia Laboral", "CCL", "COPASST",
-  // "Comité Paritario", "N° acta" o "Tipo de Reunión".
+  // Detectar si el documento es un Acta (CCL, COPASST o VIGÍA SST) por el texto.
   const isActaCCL = /n\s*°\s*acta/i.test(text.slice(0, 2000)) ||
     /comite\s+convivencia/i.test(text.slice(0, 5000)) ||
     /tipo\s+de\s+reunion/i.test(text.slice(0, 2000)) ||
     /\bccl\b/i.test(text.slice(0, 5000)) ||
     /copasst/i.test(text.slice(0, 5000)) ||
-    /comite\s+paritario/i.test(text.slice(0, 5000));
-  // Detectar si es COPASST específicamente (para usar labels correctos)
+    /comite\s+paritario/i.test(text.slice(0, 5000)) ||
+    /vig[ií]a\s+sst/i.test(text.slice(0, 5000)) ||
+    /vigia\s+de\s+seguridad/i.test(text.slice(0, 5000));
+  // Detectar tipo específico (para usar labels correctos)
   const isCopasst = /copasst/i.test(text.slice(0, 5000)) ||
     /comite\s+paritario/i.test(text.slice(0, 5000));
+  const isVigia = /vig[ií]a\s+sst/i.test(text.slice(0, 5000)) ||
+    /vigia\s+de\s+seguridad/i.test(text.slice(0, 5000));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1463,7 +1466,15 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
-    const defaultActivities = isCopasst
+    const defaultActivities = isVigia
+      ? [
+          { actividad: "Próxima reunión del VIGÍA SST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Capacitación al VIGÍA SST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Registro de indicadores 0312 – Vigencia 2026", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Seguimiento a las acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+        ]
+      : isCopasst
       ? [
           { actividad: "Próxima reunión del COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
           { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
@@ -1552,9 +1563,9 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         .trim();
       // Eliminar la versión "text" detectada por el parser para reemplazarla
       // por una versión "notepad" más abajo.
-      if (/^capacitacion\s+al\s+(comite|ccl|copasst)/i.test(lbl)) return false;
-      if (/^seguimiento\s+y\s+gestion\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
-      if (/^seguimiento\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
+      if (/^capacitacion\s+al\s+(comite|ccl|copasst|vigia)/i.test(lbl)) return false;
+      if (/^seguimiento\s+y\s+gestion\s+del\s+(ccl|copasst|vigia)/i.test(lbl)) return false;
+      if (/^seguimiento\s+del\s+(ccl|copasst|vigia)/i.test(lbl)) return false;
       if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
       if (/^orden\s+del\s+dia/i.test(lbl)) return false;
       if (/^lectura\s+(revision|del)\s+acta/i.test(lbl)) return false;
@@ -1563,11 +1574,22 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       return true;
     });
 
-    // Capacitación al CCL o COPASST
-    // Buscamos específicamente "Capacitación al Comité de Convivencia Laboral"
-    // (CCL) o "Capacitación al COPASST" (COPASST).
-    // Usamos la variable isCopasst definida anteriormente.
-    const capacitacionContent = isCopasst
+    // Capacitación al CCL, COPASST o VIGÍA SST
+    const capacitacionLabel = isVigia
+      ? "Capacitación al VIGÍA SST"
+      : isCopasst
+      ? "Capacitación al COPASST"
+      : "Capacitación al Comité de Convivencia Laboral – CCL";
+    const capacitacionContent = isVigia
+      ? extractSectionContent(text, [
+          /^capacitacion\s+al\s+vig[ií]a\s+sst/i,
+        ], [
+          /^seguimiento\s+y\s+gestion\s+del\s+vig[ií]a\s+sst/i,
+          /^seguimiento\s+del\s+vig[ií]a\s+sst/i,
+          /^tema$/i,
+          /^compromisos/i,
+        ])
+      : isCopasst
       ? extractSectionContent(text, [
           /^capacitacion\s+al\s+copasst/i,
         ], [
@@ -1586,14 +1608,27 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         ]);
     enriched.push({
       id: crypto.randomUUID(),
-      label: isCopasst ? "Capacitación al COPASST" : "Capacitación al Comité de Convivencia Laboral – CCL",
+      label: capacitacionLabel,
       type: "notepad" as FieldType,
       required: false,
       defaultValue: capacitacionContent || "",
     });
 
-    // Seguimiento y gestión del CCL o COPASST
-    const seguimientoContent = isCopasst
+    // Seguimiento y gestión del CCL, COPASST o VIGÍA SST
+    const seguimientoLabel = isVigia
+      ? "Seguimiento y gestión del VIGÍA SST"
+      : isCopasst
+      ? "Seguimiento y gestión del COPASST"
+      : "Seguimiento y gestión del CCL";
+    const seguimientoContent = isVigia
+      ? extractSectionContent(text, [
+          /^seguimiento\s+y\s+gestion\s+del\s+vig[ií]a\s+sst/i,
+        ], [
+          /^tema$/i,
+          /^proposiciones\s+y\s+varios/i,
+          /^compromisos/i,
+        ])
+      : isCopasst
       ? extractSectionContent(text, [
           /^seguimiento\s+y\s+gestion\s+del\s+copasst/i,
         ], [
@@ -1610,7 +1645,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         ]);
     enriched.push({
       id: crypto.randomUUID(),
-      label: isCopasst ? "Seguimiento y gestión del COPASST" : "Seguimiento y gestión del CCL",
+      label: seguimientoLabel,
       type: "notepad" as FieldType,
       required: false,
       defaultValue: seguimientoContent || "",
@@ -1826,14 +1861,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   }
   // Asegurar que existe el campo de lectura del acta anterior como notepad.
   // El label depende del tipo de acta:
-  //   - COPASST: "Lectura, revisión y aprobación del acta anterior"
+  //   - COPASST/VIGÍA SST: "Lectura, revisión y aprobación del acta anterior"
   //   - CCL:     "Lectura del acta anterior y verificación de compromisos"
   // El defaultValue depende del tipo de acta:
-  //   - COPASST: texto extraído del DOCX entre "Lectura, revisión..." y "Capacitación al"
+  //   - COPASST/VIGÍA SST: texto extraído del DOCX entre "Lectura, revisión..." y "Capacitación al"
   //   - CCL:     "Posteriormente, se lleva a cabo la lectura del acta de la reunión
   //              anterior, con el propósito de verificar el cumplimiento y
   //              seguimiento de los compromisos establecidos previamente."
-  const lecturaLabelForType = isCopasst
+  const lecturaLabelForType = (isCopasst || isVigia)
     ? "Lectura, revisión y aprobación del acta anterior"
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
@@ -1852,14 +1887,12 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
-      if (isCopasst) {
+      if (isCopasst || isVigia) {
         const lecturaContent = extractSectionContent(text, [
           /^lectura\s+revision\s+y\s+aprobacion/i,
           /^lectura\s+del\s+acta\s+anterior/i,
         ], [
-          /^capacitacion\s+al\s+copasst/i,
-          /^capacitacion\s+al\s+comite/i,
-          /^capacitacion\s+al\s+ccl/i,
+          /^capacitacion\s+al\s+(copasst|comite|ccl|vig[ií]a)/i,
           /^tema$/i,
           /^compromisos/i,
         ]);
@@ -1870,14 +1903,12 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     }
   } else {
     let lecturaContent = "";
-    if (isCopasst) {
+    if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
         /^lectura\s+revision\s+y\s+aprobacion/i,
         /^lectura\s+del\s+acta\s+anterior/i,
       ], [
-        /^capacitacion\s+al\s+copasst/i,
-        /^capacitacion\s+al\s+comite/i,
-        /^capacitacion\s+al\s+ccl/i,
+        /^capacitacion\s+al\s+(copasst|comite|ccl|vig[ií]a)/i,
         /^tema$/i,
         /^compromisos/i,
       ]);
@@ -2058,12 +2089,12 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       // 11. Capacitación (CCL o COPASST)
       (f) => {
         const l = norm(f.label);
-        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl") || l.startsWith("capacitacion al copasst");
+        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl") || l.startsWith("capacitacion al copasst") || l.startsWith("capacitacion al vigia");
       },
       // 12. Seguimiento y gestión (CCL o COPASST)
       (f) => {
         const l = norm(f.label);
-        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl") || l.startsWith("seguimiento del copasst") || l.startsWith("seguimiento y gestion del copasst");
+        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl") || l.startsWith("seguimiento del copasst") || l.startsWith("seguimiento y gestion del copasst") || l.startsWith("seguimiento y gestion del vigia") || l.startsWith("seguimiento del vigia");
       },
       // 13. Temas a tratar
       (f) => f.type === "topics-table",
