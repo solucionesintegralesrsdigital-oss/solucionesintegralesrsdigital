@@ -802,47 +802,81 @@ function injectFieldValue(
         }
       }
       if (!injected) {
-        // REEMPLAZAR el contenido de la SIGUIENTE fila (<tr>) si existe,
-        // porque en el DOCX del Acta, el título está en una fila y el
-        // contenido en la siguiente. Si no hay siguiente fila, añadir
-        // el valor después del título (preservando el título).
+        // REEMPLAZAR el contenido de TODAS las filas siguientes que
+        // pertenezcan a esta sección (hasta encontrar otra cabecera de
+        // sección o una tabla de actividades/temas). En el DOCX del Acta,
+        // el título está en una fila y el contenido puede ocupar varias
+        // filas más. Necesitamos eliminar TODO ese contenido original
+        // y reemplazarlo por el valor del notepad.
         const currentTr = cell.closest("tr");
         if (currentTr) {
           const table = currentTr.closest("table");
           if (table) {
             const allTableRows = Array.from(table.querySelectorAll("tr"));
             const currentTrIdx = allTableRows.indexOf(currentTr);
-            // Buscar la siguiente fila que tenga contenido
+            // Patrones que indican que llegamos a OTRA sección:
+            // - "Actividad" + "Responsable" (tabla de actividades)
+            // - "Tema" + "Aspecto" (tabla de temas)
+            // - "Capacitación al" (notepad)
+            // - "Seguimiento y gestión" (notepad)
+            // - "Proposiciones y varios"
+            // - "Compromisos próxima reunión"
+            // - "EVIDENCIAS"
+            const isOtherSection = (rowText: string): boolean => {
+              const t = normalizeText(rowText);
+              if (t.includes("actividad") && t.includes("responsable")) return true;
+              if (t.includes("tema") && t.includes("aspecto")) return true;
+              if (t.startsWith("capacitacion al")) return true;
+              if (t.startsWith("seguimiento y gestion")) return true;
+              if (t.startsWith("proposiciones y varios")) return true;
+              if (t.startsWith("compromisos proxima")) return true;
+              if (t.startsWith("evidencias")) return true;
+              return false;
+            };
+            // Recoger todas las filas siguientes hasta encontrar otra sección
+            const rowsToReplace: HTMLTableRowElement[] = [];
             for (let r = currentTrIdx + 1; r < allTableRows.length; r++) {
               const nextTr = allTableRows[r];
-              const nextTrText = normalizeText(nextTr.textContent || "").trim();
-              if (nextTrText.length > 0) {
-                // REEMPLAZAR el contenido de esta fila por el valor del notepad
-                while (nextTr.firstChild) nextTr.removeChild(nextTr.firstChild);
-                const td = document.createElement("td");
-                td.colSpan = cell.colSpan || 5;
-                if (field.type === "textarea" || field.type === "notepad") {
-                  const lines = displayValue.split(/\r?\n/);
-                  for (let j = 0; j < lines.length; j++) {
-                    if (j > 0) td.appendChild(document.createElement("br"));
-                    const span = document.createElement("span");
-                    span.textContent = lines[j];
-                    td.appendChild(span);
-                  }
-                } else {
-                  const span = document.createElement("span");
-                  span.textContent = displayValue;
-                  td.appendChild(span);
-                }
-                nextTr.appendChild(td);
-                injected = true;
-                break;
+              const nextTrText = nextTr.textContent || "";
+              // Si la fila está vacía, saltarla (puede ser separador)
+              if (!nextTrText.trim()) continue;
+              // Si es otra sección, parar
+              if (isOtherSection(nextTrText)) break;
+              // Si tiene contenido, marcarla para reemplazo
+              rowsToReplace.push(nextTr);
+            }
+            // Si hay filas para reemplazar, eliminarlas todas y poner
+            // el valor del notepad en una nueva fila
+            if (rowsToReplace.length > 0) {
+              // Eliminar todas las filas de contenido original
+              for (const row of rowsToReplace) {
+                row.parentElement?.removeChild(row);
               }
+              // Crear una nueva fila con el valor del notepad
+              const newTr = document.createElement("tr");
+              const newTd = document.createElement("td");
+              newTd.colSpan = cell.colSpan || 5;
+              if (field.type === "textarea" || field.type === "notepad") {
+                const lines = displayValue.split(/\r?\n/);
+                for (let j = 0; j < lines.length; j++) {
+                  if (j > 0) newTd.appendChild(document.createElement("br"));
+                  const span = document.createElement("span");
+                  span.textContent = lines[j];
+                  newTd.appendChild(span);
+                }
+              } else {
+                const span = document.createElement("span");
+                span.textContent = displayValue;
+                newTd.appendChild(span);
+              }
+              newTr.appendChild(newTd);
+              // Insertar la nueva fila después de la fila del título
+              currentTr.parentElement?.insertBefore(newTr, currentTr.nextSibling);
+              injected = true;
             }
           }
         }
-        // Si no se pudo inyectar en la siguiente fila, añadir DESPUÉS
-        // del contenido existente (preservando el título).
+        // Si no se pudo inyectar en filas siguientes, añadir DESPUÉS
         if (!injected) {
           const br = document.createElement("br");
           cell.appendChild(br);
