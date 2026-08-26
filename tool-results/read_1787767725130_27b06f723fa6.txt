@@ -1,0 +1,2002 @@
+     1→// ============================================================
+     2→// Generador de PDF a partir de una plantilla DOCX
+     3→// ------------------------------------------------------------
+     4→// PRESERVA EL DISEÑO ORIGINAL del documento subido:
+     5→//   1. Convierte el DOCX a HTML con mammoth (preserva tablas,
+     6→//      párrafos, encabezados, imágenes, listas).
+     7→//   2. Inyecta los valores diligenciados en el HTML, en las
+     8→//      celdas vacías que siguen a cada etiqueta. Para ello
+     9→//      calcula posiciones de columna (acumulando colspan) y
+    10→//      ubica la celda destino correcta.
+    11→//   3. Para campos tipo "select" (p.ej. TIPO DE ACTIVIDAD con
+    12→//      opciones Capacitación/Socialización/Charla/Pausa Activa/
+    13→//      Otro), marca la opción seleccionada con ✓ y resaltado.
+    14→//   4. Para tablas de participantes, encuentra la fila de
+    15→//      encabezado (N° | NOMBRE | CEDULA | CARGO | FIRMA) y
+    16→//      agrega las filas diligenciadas al final.
+    17→//   5. Para firmas, inserta un <img> con la imagen.
+    18→//   6. Aplica CSS tipo formulario (bordes azules, encabezado
+    19→//      de tabla con fondo, padding, etc.) para que el resultado
+    20→//      se vea estructurado y profesional.
+    21→//   7. Renderiza el HTML final a un PDF multi-página A4 usando
+    22→//      html2canvas + jsPDF.
+    23→//
+    24→// NO guarda copia del documento original: solo se produce y
+    25→// sube el PDF resultante con los valores diligenciados.
+    26→// ============================================================
+    27→
+    28→import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "./types";
+    29→
+    30→/**
+    31→ * Genera un PDF que conserva el diseño del DOCX original, con
+    32→ * los valores del formulario inyectados en sus posiciones.
+    33→ *
+    34→ * Si se provee `headerConfig`, se dibuja un encabezado de 3 columnas
+    35→ * (logo + título + metadata) al principio de TODAS las páginas.
+    36→ *
+    37→ * Devuelve { content: base64, dataUrl } o null si no se pudo generar.
+    38→ */
+    39→export async function generateFilledPdfFromDocx(
+    40→  template: DocumentTemplate,
+    41→  submission: FormSubmission,
+    42→  headerConfig?: HeaderConfig
+    43→): Promise<{ content: string; dataUrl: string } | null> {
+    44→  const LOG_PREFIX = "[docx-fill-pdf]";
+    45→  console.log(LOG_PREFIX, "=== INICIO generateFilledPdfFromDocx ===");
+    46→  console.log(LOG_PREFIX, "Template:", {
+    47→    id: template.id,
+    48→    name: template.name,
+    49→    fileName: template.fileName,
+    50→    mimeType: template.mimeType,
+    51→    fileSize: template.fileSize,
+    52→    fileDataUrlLength: template.fileDataUrl?.length ?? 0,
+    53→    fieldsCount: template.fields?.length ?? 0,
+    54→  });
+    55→  console.log(LOG_PREFIX, "Submission:", {
+    56→    id: submission.id,
+    57→    dataKeys: Object.keys(submission.data ?? {}),
+    58→    dataValues: Object.entries(submission.data ?? {}).map(([k, v]) => ({
+    59→      key: k,
+    60→      valuePreview: typeof v === "string" ? v.slice(0, 80) : typeof v,
+    61→      valueLength: typeof v === "string" ? v.length : 0,
+    62→    })),
+    63→  });
+    64→
+    65→  try {
+    66→    // 1. DOCX → HTML con mammoth
+    67→    console.log(LOG_PREFIX, "Paso 1: importando mammoth...");
+    68→    const mammoth: any = await import("mammoth");
+    69→    console.log(LOG_PREFIX, "  mammoth importado, tipo:", typeof mammoth);
+    70→    console.log(LOG_PREFIX, "  mammoth.convertToHtml existe?", typeof mammoth.convertToHtml);
+    71→
+    72→    console.log(LOG_PREFIX, "Paso 1b: convirtiendo dataUrl → arrayBuffer...");
+    73→    const arrayBuffer = dataUrlToArrayBuffer(template.fileDataUrl);
+    74→    console.log(LOG_PREFIX, "  arrayBuffer listo, bytes:", arrayBuffer.byteLength);
+    75→
+    76→    console.log(LOG_PREFIX, "Paso 1c: mammoth.convertToHtml...");
+    77→    let result;
+    78→    try {
+    79→      result = await mammoth.convertToHtml({ arrayBuffer });
+    80→      console.log(LOG_PREFIX, "  mammoth OK (arrayBuffer)");
+    81→    } catch (e1) {
+    82→      console.warn(LOG_PREFIX, "  mammoth con arrayBuffer falló:", e1);
+    83→      console.log(LOG_PREFIX, "  reintentando con buffer...");
+    84→      result = await mammoth.convertToHtml({ buffer: arrayBuffer });
+    85→      console.log(LOG_PREFIX, "  mammoth OK (buffer)");
+    86→    }
+    87→
+    88→    const html = result?.value || "";
+    89→    console.log(
+    90→      LOG_PREFIX,
+    91→      "  HTML extraído, longitud:",
+    92→      html.length,
+    93→      "primeros 300 chars:",
+    94→      html.slice(0, 300)
+    95→    );
+    96→    console.log(LOG_PREFIX, "  mammoth messages:", result?.messages);
+    97→
+    98→    if (!html.trim()) {
+    99→      console.warn(LOG_PREFIX, "  HTML vacío, return null");
+   100→      return null;
+   101→    }
+   102→
+   103→    // 2. Parsear el HTML a un documento DOM para manipularlo
+   104→    console.log(LOG_PREFIX, "Paso 2: parseando HTML con DOMParser...");
+   105→    const parser = new DOMParser();
+   106→    const doc = parser.parseFromString(
+   107→      `<div id="rs-root">${html}</div>`,
+   108→      "text/html"
+   109→    );
+   110→    const root = doc.getElementById("rs-root");
+   111→    if (!root) {
+   112→      console.warn(LOG_PREFIX, "  root no encontrado, return null");
+   113→      return null;
+   114→    }
+   115→    console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
+   116→
+   117→    // 2b. Las imágenes del DOCX original se conservan porque ahora son
+   118→    // parte del cuestionario (cada imagen está asociada a una pregunta
+   119→    // y se muestra al usuario cuando diligencia el formulario).
+   120→    // Si más adelante se quiere que una imagen concreta NO aparezca,
+   121→    // basta con eliminarla en el editor de la plantilla.
+   122→    console.log(
+   123→      LOG_PREFIX,
+   124→      `  Paso 2b: conservando imágenes originales del DOCX (son parte del cuestionario)`
+   125→    );
+   126→
+   127→    // 3. Reestructurar tablas: mover todas las filas excepto la
+   128→    // primera a <tbody> (mammoth pone todo en <thead> cuando la
+   129→    // primera fila del DOCX tiene estilo "fila de encabezado").
+   130→    console.log(LOG_PREFIX, "Paso 3: normalizando tablas...");
+   131→    normalizeTables(root);
+   132→    const tablesAfter = root.querySelectorAll("table");
+   133→    console.log(
+   134→      LOG_PREFIX,
+   135→      "  tablas:",
+   136→      tablesAfter.length,
+   137→      "filas en tabla[0]:",
+   138→      tablesAfter[0]?.querySelectorAll("tr").length
+   139→    );
+   140→
+   141→    // 3b. Extraer metadatos (código, versión, fecha) del HTML del DOCX
+   142→    // para usarlos en el encabezado de cada página del PDF.
+   143→    // IMPORTANTE: mammoth NO extrae los headers/footers del DOCX, por
+   144→    // eso también leemos el archivo como ZIP y buscamos word/header*.xml.
+   145→    console.log(LOG_PREFIX, "Paso 3b: extrayendo metadatos del DOCX...");
+   146→    const docxMetadata = await extractDocxMetadataFull(template.fileDataUrl, root);
+   147→    console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
+   148→    // Sobrescribir headerConfig con los valores del DOCX (si existen)
+   149→    if (headerConfig) {
+   150→      if (docxMetadata.code) headerConfig.code = docxMetadata.code;
+   151→      if (docxMetadata.version) headerConfig.version = docxMetadata.version;
+   152→      if (docxMetadata.date) headerConfig.date = docxMetadata.date;
+   153→      // Si el DOCX tiene un título en el header, usarlo en lugar de template.name
+   154→      if (docxMetadata.title) headerConfig.title = docxMetadata.title;
+   155→    }
+   156→
+   157→    // 4. Construir un mapa de celdas por fila con posiciones
+   158→    // acumuladas de colspan, para poder ubicar celdas destino.
+   159→    console.log(LOG_PREFIX, "Paso 4: construyendo table model...");
+   160→    const tableModel = buildTableModel(root);
+   161→    console.log(LOG_PREFIX, "  table model construido");
+   162→
+   163→    // 5. Inyectar los valores de cada campo
+   164→    console.log(LOG_PREFIX, "Paso 5: inyectando valores en campos...");
+   165→    let injectedCount = 0;
+   166→
+   167→    // 5a. Primero, colectar TODOS los campos tipo "image" y "image-gallery"
+   168→    // y asignarlos a las celdas "FOTO N" de la sección SOPORTES en orden.
+   169→    // Para image-gallery, deserializamos el JSON y emitimos cada imagen
+   170→    // como un slot individual.
+   171→    const imageFields = template.fields.filter(
+   172→      (f) =>
+   173→        (f.type === "image" &&
+   174→          (submission.data[f.id] ?? "").startsWith("data:image/")) ||
+   175→        f.type === "image-gallery"
+   176→    );
+   177→    if (imageFields.length > 0) {
+   178→      console.log(
+   179→        LOG_PREFIX,
+   180→        `  ${imageFields.length} campo(s) tipo image/image-gallery con valor — asignando a sección SOPORTES`
+   181→      );
+   182→      const assigned = assignImagesToSoportesSlots(root, tableModel, imageFields, submission);
+   183→      console.log(
+   184→        LOG_PREFIX,
+   185→        `  asignadas ${assigned} imágenes a slots FOTO N en sección SOPORTES`
+   186→      );
+   187→      injectedCount += assigned;
+   188→    }
+   189→
+   190→    // 5b. Inyectar el resto de campos (text, select, signature, notepad, etc.)
+   191→    for (const field of template.fields) {
+   192→      // Los campos image y image-gallery ya fueron procesados en 5a
+   193→      if (field.type === "image" || field.type === "image-gallery") continue;
+   194→      // Los campos activities-table y topics-table ya fueron procesados
+   195→      // en injectFieldValue (que reemplaza la tabla original). NO deben
+   196→      // pasar por el bloque genérico de inyección porque eso causaría
+   197→      // que el texto se inyecte también en celdas de la tabla original.
+   198→      if (field.type === "activities-table" || field.type === "topics-table") {
+   199→        const value = submission.data[field.id] || field.defaultValue || "";
+   200→        if (value) {
+   201→          try {
+   202→            injectFieldValue(root, tableModel, field, value);
+   203→            injectedCount++;
+   204→          } catch (err) {
+   205→            console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
+   206→          }
+   207→        }
+   208→        continue;
+   209→      }
+   210→      const value = submission.data[field.id] ?? "";
+   211→      // Usar el valor del formulario. Si está vacío, usar defaultValue.
+   212→      // Pero NO usar AMBOS — solo uno para evitar duplicados.
+   213→      const finalValue = value || field.defaultValue || "";
+   214→      if (!finalValue) {
+   215→        console.log(
+   216→          LOG_PREFIX,
+   217→          `  campo "${field.label}" (id=${field.id}, type=${field.type}): sin valor, saltar`
+   218→        );
+   219→        continue;
+   220→      }
+   221→      console.log(
+   222→        LOG_PREFIX,
+   223→        `  campo "${field.label}" (id=${field.id}, type=${field.type}): valor=`,
+   224→        typeof finalValue === "string" ? finalValue.slice(0, 80) : finalValue
+   225→      );
+   226→      try {
+   227→        injectFieldValue(root, tableModel, field, finalValue);
+   228→        injectedCount++;
+   229→      } catch (err) {
+   230→        console.error(LOG_PREFIX, `  ERROR inyectando "${field.label}":`, err);
+   231→      }
+   232→    }
+   233→    console.log(LOG_PREFIX, `  valores inyectados: ${injectedCount}/${template.fields.length}`);
+   234→
+   235→    // 6. Crear contenedor temporal oculto con CSS tipo formulario
+   236→    console.log(LOG_PREFIX, "Paso 6: creando contenedor temporal...");
+   237→    const container = document.createElement("div");
+   238→    container.id = "rs-pdf-container";
+   239→    container.style.position = "fixed";
+   240→    container.style.left = "-99999px";
+   241→    container.style.top = "0";
+   242→    container.style.width = "794px"; // A4 @ 96dpi
+   243→    container.style.padding = "6px 36px 28px 36px"; // padding superior reducido para que la tabla quede cerca del header
+   244→    container.style.background = "#ffffff";
+   245→    container.style.color = "#000000";
+   246→    container.style.fontFamily = "'Calibri', 'Arial', 'Helvetica', sans-serif";
+   247→    container.style.fontSize = "10.5pt";
+   248→    container.style.lineHeight = "1.4";
+   249→    container.style.boxSizing = "border-box";
+   250→    container.innerHTML = `
+   251→      <style>${getFormStyles()}</style>
+   252→      ${root.innerHTML}
+   253→    `;
+   254→    document.body.appendChild(container);
+   255→    console.log(LOG_PREFIX, "  contenedor agregado al DOM");
+   256→
+   257→    try {
+   258→      // 7. Renderizar el contenedor a canvas con html2canvas
+   259→      console.log(LOG_PREFIX, "Paso 7: importando html2canvas...");
+   260→      // html2canvas v1.4.1 es un ESM con `export default` — NO se adjunta
+   261→      // a `window` al importarlo dinámicamente. Hay que leer el módulo.
+   262→      const html2canvasModule: any = await import("html2canvas");
+   263→      const html2canvasFn =
+   264→        html2canvasModule?.default ?? html2canvasModule?.html2canvas ?? html2canvasModule;
+   265→      if (typeof html2canvasFn !== "function") {
+   266→        console.error(
+   267→          LOG_PREFIX,
+   268→          "  html2canvas no es función después del import (module keys:",
+   269→          Object.keys(html2canvasModule ?? {}),
+   270→          ")"
+   271→        );
+   272→        return null;
+   273→      }
+   274→      console.log(LOG_PREFIX, "  html2canvas OK, renderizando container...");
+   275→
+   276→      const canvas = await html2canvasFn(container, {
+   277→        scale: 2,
+   278→        useCORS: true,
+   279→        backgroundColor: "#ffffff",
+   280→        logging: false,
+   281→        windowWidth: 794,
+   282→      });
+   283→      console.log(
+   284→        LOG_PREFIX,
+   285→        "  canvas listo, dimensiones:",
+   286→        canvas.width,
+   287→        "x",
+   288→        canvas.height
+   289→      );
+   290→
+   291→      // 8. Convertir canvas → PDF multi-página con jsPDF
+   292→      console.log(LOG_PREFIX, "Paso 8: importando jsPDF...");
+   293→      const { jsPDF } = await import("jspdf");
+   294→      console.log(LOG_PREFIX, "  jsPDF OK, creando PDF...");
+   295→      const pdf = new jsPDF({
+   296→        unit: "pt",
+   297→        format: "a4",
+   298→        compress: true,
+   299→      });
+   300→      const pageWidth = pdf.internal.pageSize.getWidth();
+   301→      const pageHeight = pdf.internal.pageSize.getHeight();
+   302→      console.log(LOG_PREFIX, "  page size:", pageWidth, "x", pageHeight);
+   303→
+   304→      const imgWidth = pageWidth;
+   305→      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+   306→      console.log(LOG_PREFIX, "  img dimensions:", imgWidth, "x", imgHeight);
+   307→
+   308→      // Si hay headerConfig, reservar espacio para el HEADER (encabezado)
+   309→      // en la parte SUPERIOR de cada página.
+   310→      const hasHeader = !!headerConfig && (
+   311→        !!headerConfig.companyName ||
+   312→        !!headerConfig.title ||
+   313→        !!headerConfig.code ||
+   314→        !!headerConfig.logoDataUrl
+   315→      );
+   316→      const headerHeight = hasHeader ? 72 : 0; // pt reservados al INICIO de cada página (header)
+   317→      const contentHeight = pageHeight - headerHeight;
+   318→      console.log(LOG_PREFIX, "  hasHeader:", hasHeader, "headerHeight:", headerHeight);
+   319→
+   320→      const imgData = canvas.toDataURL("image/jpeg", 0.92);
+   321→      console.log(LOG_PREFIX, "  imgData length:", imgData.length);
+   322→
+   323→      // Pre-cargar el logo como imagen si existe
+   324→      let logoImg: any = null;
+   325→      let logoFormat: "PNG" | "JPEG" = "PNG";
+   326→      if (hasHeader && headerConfig?.logoDataUrl) {
+   327→        try {
+   328→          const logoDataUrl = headerConfig.logoDataUrl;
+   329→          if (logoDataUrl.startsWith("data:image/png")) {
+   330→            logoFormat = "PNG";
+   331→          } else if (logoDataUrl.startsWith("data:image/jpeg") || logoDataUrl.startsWith("data:image/jpg")) {
+   332→            logoFormat = "JPEG";
+   333→          }
+   334→          logoImg = logoDataUrl;
+   335→        } catch (e) {
+   336→          console.warn(LOG_PREFIX, "  no se pudo procesar el logo:", e);
+   337→        }
+   338→      }
+   339→
+   340→      // Función para dibujar el encabezado en la página actual
+   341→      const drawHeaderOnCurrentPage = (pageNum: number) => {
+   342→        if (!hasHeader || !headerConfig) return;
+   343→        drawHeader(pdf, headerConfig, pageWidth, pageHeight, headerHeight, logoImg, logoFormat, pageNum);
+   344→      };
+   345→
+   346→      // ============================================================
+   347→      // Paginación con HEADER en cada página + SMART PAGE BREAKS
+   348→      // ============================================================
+   349→      // SISTEMA DE COORDENADAS de jsPDF:
+   350→      //   (0, 0) = esquina SUPERIOR izquierda.
+   351→      //   y crece hacia ABAJO.
+   352→      //   y = 0 → parte SUPERIOR de la página.
+   353→      //   y = pageHeight → parte INFERIOR de la página.
+   354→      //
+   355→      // El HEADER se dibuja en y = 0..headerHeight (parte SUPERIOR).
+   356→      // El área de contenido visible es y = headerHeight..pageHeight.
+   357→      //
+   358→      // SMART PAGE BREAKS (con slicing de canvas):
+   359→      // Cada página muestra EXACTAMENTE el contenido entre [yStart, yEnd]
+   360→      // del canvas, recortando un slice con un canvas temporal. Así:
+   361→      //   - Si cortamos ANTES del teórico (yEnd < theoreticalEnd), el
+   362→      //     espacio sobrante queda como blanco al final de la página
+   363→      //     y NINGÚN elemento se divide entre dos páginas.
+   364→      //   - Si un elemento es más alto que una página completa, no hay
+   365→      //     breakpoint disponible y se corta forzadamente en el teórico
+   366→      //     (única opción, caso extremo).
+   367→      //
+   368→      // IMPORTANTE: el approach previo de "dibujar el canvas completo
+   369→      // a diferentes offsets" NO funciona para smart page breaks, porque
+   370→      // el contenido visible por página siempre es [yStart, yStart +
+   371→      // pageContentCanvasPx] sin importar el yEnd. Eso causa duplicación
+   372→      // o pérdida de contenido. El slicing es la única forma correcta.
+   373→
+   374→      const scaleFactor = imgWidth / canvas.width; // pt por px de canvas
+   375→      const pageContentCanvasPx = contentHeight / scaleFactor; // px de canvas por página
+   376→      console.log(
+   377→        LOG_PREFIX,
+   378→        "  scaleFactor (pt/px):",
+   379→        scaleFactor,
+   380→        "pageContentCanvasPx:",
+   381→        pageContentCanvasPx
+   382→      );
+   383→
+   384→      // ------------------------------------------------------------
+   385→      // Recopilar breakpoints (bordes Y en px de canvas) de elementos
+   386→      // que NO deberían quedar cortados entre páginas.
+   387→      // ------------------------------------------------------------
+   388→      const UNBREAKABLE_SELECTORS = [
+   389→        "tr",
+   390→        "img",
+   391→        "p",
+   392→        "h1",
+   393→        "h2",
+   394→        "h3",
+   395→        "h4",
+   396→        "h5",
+   397→        "h6",
+   398→        ".rs-participants-section",
+   399→        ".rs-injected-img",
+   400→        "table",
+   401→        "hr",
+   402→      ];
+   403→      const containerRect = container.getBoundingClientRect();
+   404→      const domToCanvasScale = canvas.height / containerRect.height;
+   405→      const breakPointsSet = new Set<number>();
+   406→      breakPointsSet.add(0);
+   407→      breakPointsSet.add(canvas.height);
+   408→      for (const sel of UNBREAKABLE_SELECTORS) {
+   409→        const els = container.querySelectorAll(sel);
+   410→        els.forEach((el) => {
+   411→          const r = (el as HTMLElement).getBoundingClientRect();
+   412→          if (r.height === 0) return;
+   413→          const top = (r.top - containerRect.top) * domToCanvasScale;
+   414→          const bottom = (r.bottom - containerRect.top) * domToCanvasScale;
+   415→          if (top >= 0 && top <= canvas.height) breakPointsSet.add(top);
+   416→          if (bottom >= 0 && bottom <= canvas.height) breakPointsSet.add(bottom);
+   417→        });
+   418→      }
+   419→      const breakPoints = Array.from(breakPointsSet).sort((a, b) => a - b);
+   420→      console.log(
+   421→        LOG_PREFIX,
+   422→        "  breakpoints recolectados:",
+   423→        breakPoints.length,
+   424→        "elementos insecables"
+   425→      );
+   426→
+   427→      // ------------------------------------------------------------
+   428→      // Bucle principal de paginación con cortes inteligentes + slicing
+   429→      // ------------------------------------------------------------
+   430→      // Estrategia: para cada página, buscamos el breakpoint más grande
+   431→      // en (yStart + MIN_ADVANCE, theoreticalEnd]. Si lo encontramos,
+   432→      // cortamos ahí — el contenido entre el corte y el final teórico
+   433→      // queda como espacio en blanco al final de la página, pero
+   434→      // NINGÚN elemento queda dividido entre dos páginas.
+   435→      //
+   436→      // Si no encontramos ningún breakpoint antes del corte teórico
+   437→      // (caso raro: un elemento más alto que la página), cortamos
+   438→      // forzadamente en el teórico.
+   439→      //
+   440→      // Con slicing, NUNCA usamos yEnd > theoreticalEnd porque el
+   441→      // contenido más allá del área visible de la página se perdería.
+   442→
+   443→      const MIN_ADVANCE = 100; // px mínimo por página (evita bucle infinito)
+   444→      const MAX_PAGES = 200; // safety counter
+   445→
+   446→      // Pre-crear un canvas reutilizable para los slices (mejor performance)
+   447→      const sliceCanvas = document.createElement("canvas");
+   448→      sliceCanvas.width = canvas.width;
+   449→      const sliceCtx = sliceCanvas.getContext("2d");
+   450→      if (!sliceCtx) {
+   451→        throw new Error("No se pudo obtener contexto 2D para slice de página");
+   452→      }
+   453→
+   454→      let yStart = 0;
+   455→      let pageNum = 0;
+   456→      while (yStart < canvas.height && pageNum < MAX_PAGES) {
+   457→        pageNum++;
+   458→        if (pageNum > 1) pdf.addPage();
+   459→
+   460→        const theoreticalEnd = yStart + pageContentCanvasPx;
+   461→        let yEnd: number;
+   462→
+   463→        // Buscar el breakpoint más grande en (yStart + MIN_ADVANCE, theoreticalEnd]
+   464→        // para cortar ANTES del límite teórico y no partir ningún elemento.
+   465→        let best = -1;
+   466→        for (const bp of breakPoints) {
+   467→          if (bp <= yStart + MIN_ADVANCE) continue;
+   468→          if (bp > theoreticalEnd) break;
+   469→          if (bp > best) best = bp;
+   470→        }
+   471→
+   472→        if (best > 0) {
+   473→          yEnd = best;
+   474→        } else {
+   475→          // No hay breakpoint antes del teórico (elemento más alto que la
+   476→          // página, o gap muy grande entre elementos). Corte forzado.
+   477→          yEnd = theoreticalEnd;
+   478→        }
+   479→
+   480→        if (yEnd > canvas.height) yEnd = canvas.height;
+   481→
+   482→        // Recortar el slice [yStart, yEnd] del canvas original.
+   483→        const sliceHeightPx = Math.max(1, Math.round(yEnd - yStart));
+   484→        sliceCanvas.height = sliceHeightPx;
+   485→        // Fondo blanco (por si hay transparencia)
+   486→        sliceCtx.fillStyle = "#ffffff";
+   487→        sliceCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+   488→        // Dibujar la porción correspondiente del canvas original
+   489→        sliceCtx.drawImage(
+   490→          canvas,
+   491→          0, yStart, canvas.width, sliceHeightPx,
+   492→          0, 0, sliceCanvas.width, sliceCanvas.height
+   493→        );
+   494→
+   495→        const sliceData = sliceCanvas.toDataURL("image/jpeg", 0.92);
+   496→        const sliceHeightPt = sliceHeightPx * scaleFactor;
+   497→        // Colocar el slice en el área de contenido (debajo del header).
+   498→        pdf.addImage(sliceData, "JPEG", 0, headerHeight, imgWidth, sliceHeightPt);
+   499→        drawHeaderOnCurrentPage(pageNum);
+   500→
+   501→        console.log(
+   502→          LOG_PREFIX,
+   503→          `  página ${pageNum}: yStart=${yStart.toFixed(0)} yEnd=${yEnd.toFixed(0)} (teórico=${theoreticalEnd.toFixed(0)}, slice=${sliceHeightPx}px)`
+   504→        );
+   505→
+   506→        yStart = yEnd;
+   507→      }
+   508→      console.log(LOG_PREFIX, `  total páginas: ${pageNum}`);
+   509→
+   510→      const pdfBytes = pdf.output("arraybuffer");
+   511→      const base64 = arrayBufferToBase64(pdfBytes);
+   512→      console.log(LOG_PREFIX, "  PDF generado, base64 length:", base64.length);
+   513→      console.log(LOG_PREFIX, "=== FIN generateFilledPdfFromDocx (OK) ===");
+   514→      return {
+   515→        content: base64,
+   516→        dataUrl: `data:application/pdf;base64,${base64}`,
+   517→      };
+   518→    } finally {
+   519→      if (container.parentNode) {
+   520→        container.parentNode.removeChild(container);
+   521→      }
+   522→    }
+   523→  } catch (err) {
+   524→    console.error(LOG_PREFIX, "=== ERROR en generateFilledPdfFromDocx ===");
+   525→    console.error(LOG_PREFIX, "Error:", err);
+   526→    if (err instanceof Error) {
+   527→      console.error(LOG_PREFIX, "  message:", err.message);
+   528→      console.error(LOG_PREFIX, "  stack:", err.stack);
+   529→    } else {
+   530→      console.error(LOG_PREFIX, "  (no es instancia de Error):", JSON.stringify(err, null, 2));
+   531→    }
+   532→    return null;
+   533→  }
+   534→}
+   535→
+   536→// ============================================================
+   537→// Normalización de tablas
+   538→// ============================================================
+   539→
+   540→/**
+   541→ * Para cada <table>: si todas las filas están dentro de <thead>,
+   542→ * mueve todas excepto la primera a un <tbody> nuevo.
+   543→ */
+   544→function normalizeTables(root: HTMLElement): void {
+   545→  const tables = Array.from(root.querySelectorAll("table"));
+   546→  for (const table of tables) {
+   547→    const thead = table.querySelector("thead");
+   548→    if (!thead) continue;
+   549→    const theadRows = Array.from(thead.querySelectorAll("tr"));
+   550→    if (theadRows.length <= 1) continue;
+   551→
+   552→    // Dejar la primera fila en thead, mover el resto a tbody
+   553→    let tbody = table.querySelector("tbody");
+   554→    if (!tbody) {
+   555→      tbody = document.createElement("tbody");
+   556→      table.appendChild(tbody);
+   557→    }
+   558→    for (let i = 1; i < theadRows.length; i++) {
+   559→      tbody.appendChild(theadRows[i]);
+   560→    }
+   561→  }
+   562→}
+   563→
+   564→// ============================================================
+   565→// Modelo de tabla con posiciones de columna
+   566→// ============================================================
+   567→
+   568→type CellInfo = {
+   569→  el: HTMLTableCellElement;
+   570→  rowIdx: number;
+   571→  colStart: number;
+   572→  colEnd: number; // exclusive
+   573→  rowspan: number;
+   574→};
+   575→
+   576→type TableModel = {
+   577→  cells: CellInfo[]; // aplanadas, en orden
+   578→  rowCount: number;
+   579→};
+   580→
+   581→type TableModels = WeakMap<HTMLTableElement, TableModel>;
+   582→
+   583→function buildTableModel(root: HTMLElement): TableModels {
+   584→  const models: TableModels = new WeakMap();
+   585→  const tables = Array.from(root.querySelectorAll("table"));
+   586→  for (const table of tables) {
+   587→    models.set(table, buildSingleTableModel(table));
+   588→  }
+   589→  return models;
+   590→}
+   591→
+   592→function buildSingleTableModel(table: HTMLTableElement): TableModel {
+   593→  const rows = Array.from(table.querySelectorAll("tr"));
+   594→  const cells: CellInfo[] = [];
+   595→  // Para manejar rowspan: llevar un array de "columnas pendientes"
+   596→  // que indica cuántas filas más está ocupando cada columna.
+   597→  const pending: number[] = []; // pending[colIdx] = filas restantes
+   598→
+   599→  rows.forEach((tr, rowIdx) => {
+   600→    const cellEls = Array.from(
+   601→      tr.querySelectorAll("td, th")
+   602→    ) as HTMLTableCellElement[];
+   603→    let colCursor = 0;
+   604→    for (const cell of cellEls) {
+   605→      // Saltar columnas que todavía están ocupadas por rowspan
+   606→      while (pending[colCursor] > 0) {
+   607→        pending[colCursor] -= 1;
+   608→        colCursor += 1;
+   609→      }
+   610→      const cs = cell.colSpan || 1;
+   611→      const rs = cell.rowSpan || 1;
+   612→      const colStart = colCursor;
+   613→      const colEnd = colCursor + cs;
+   614→      cells.push({
+   615→        el: cell,
+   616→        rowIdx,
+   617→        colStart,
+   618→        colEnd,
+   619→        rowspan: rs,
+   620→      });
+   621→      // Marcar las columnas como ocupadas si hay rowspan
+   622→      if (rs > 1) {
+   623→        for (let c = colStart; c < colEnd; c++) {
+   624→          pending[c] = rs - 1;
+   625→        }
+   626→      }
+   627→      colCursor = colEnd;
+   628→    }
+   629→    // Decrementar pendings al final de la fila
+   630→    for (let c = 0; c < pending.length; c++) {
+   631→      if (pending[c] > 0 && !cellEls.some(() => false)) {
+   632→        // Already decremented above; nothing to do here
+   633→      }
+   634→    }
+   635→  });
+   636→
+   637→  return { cells, rowCount: rows.length };
+   638→}
+   639→
+   640→// ============================================================
+   641→// Inyección de valores
+   642→// ============================================================
+   643→
+   644→function injectFieldValue(
+   645→  root: HTMLElement,
+   646→  tableModels: TableModels,
+   647→  field: TemplateField,
+   648→  value: string
+   649→): void {
+   650→  // Caso especial: participantes → encontrar la tabla con
+   651→  // encabezado que coincida con field.columns y agregar filas
+   652→  if (field.type === "participants") {
+   653→    injectParticipants(root, tableModels, field, value);
+   654→    return;
+   655→  }
+   656→
+   657→  // Caso especial: activities-table → REEMPLAZAR la tabla original del
+   658→  // DOCX que tiene cabeceras "Actividad | Responsable | Mes de ejecución
+   659→  // | Estado" con los datos diligenciados.
+   660→  if (field.type === "activities-table") {
+   661→    const rows = parseActivitiesTableRows(value);
+   662→    if (rows.length === 0) return;
+   663→    const replaced = replaceActivitiesTableInDoc(root, field, rows);
+   664→    if (replaced) return;
+   665→    // Si no se encontró la tabla original, crear una nueva tabla al final
+   666→    const newTable = buildActivitiesTableElement(field, rows);
+   667→    if (newTable) {
+   668→      root.appendChild(document.createElement("hr"));
+   669→      root.appendChild(newTable);
+   670→    }
+   671→    return;
+   672→  }
+   673→
+   674→  // Caso especial: topics-table → REEMPLAZAR la tabla original del DOCX
+   675→  // que tiene cabeceras "Tema | Aspecto para revisar | Revisado |
+   676→  // Observaciones" con los datos diligenciados.
+   677→  if (field.type === "topics-table") {
+   678→    const topics = parseTopicsTableRows(value);
+   679→    if (topics.length === 0) return;
+   680→    const replaced = replaceTopicsTableInDoc(root, field, topics);
+   681→    if (replaced) return;
+   682→    const newTable = buildTopicsTableElement(field, topics);
+   683→    if (newTable) {
+   684→      root.appendChild(document.createElement("hr"));
+   685→      root.appendChild(newTable);
+   686→    }
+   687→    return;
+   688→  }
+   689→
+   690→  // Caso especial: quiz → inyectar como texto formateado (preguntas + respuestas + ✓/✗)
+   691→  if (field.type === "quiz") {
+   692→    const formatted = formatQuizValueForDocx(value);
+   693→    const labelMatches = findCellsMatchingLabel(root, field.label);
+   694→    if (labelMatches.length === 0) return;
+   695→    for (const match of labelMatches) {
+   696→      const targetCell = findTargetCellForLabel(root, tableModels, match);
+   697→      if (!targetCell) continue;
+   698→      injectTextIntoCell(targetCell, formatted);
+   699→      break;
+   700→    }
+   701→    return;
+   702→  }
+   703→
+   704→  // Los campos notepad, month-year, text, textarea, date, time, etc.
+   705→  // se manejan todos en el bloque genérico al final de esta función,
+   706→  // que usa una estrategia simple y robusta con startsWith matching.
+   707→
+   708→  // Para "select": buscar la celda que contiene la opción
+   709→  // seleccionada y marcarla (✓ + resaltado)
+   710→  if (field.type === "select" && field.options && field.options.length > 0) {
+   711→    const marked = markSelectedOption(root, field, value);
+   712→    if (marked) return;
+   713→    // Si markSelectedOption no pudo inyectar, continuar con el bloque
+   714→    // genérico de abajo.
+   715→  }
+   716→
+   717→  // Para el resto (text, textarea, date, time, number, month-year, notepad,
+   718→  // y select si markSelectedOption falló):
+   719→  // Estrategia SIMPLE y ROBUSTA:
+   720→  // 1. Buscar el elemento que contiene el label (en td, th, p, li, strong)
+   721→  // 2. Si está en una celda de tabla, poner el valor en la SIGUIENTE celda
+   722→  //    de la misma fila (si está vacía) o REEMPLAZAR el contenido del
+   723→  //    elemento si no hay siguiente celda.
+   724→  // 3. Si está en un <li>, <p> fuera de tabla, REEMPLAZAR el contenido.
+   725→  // IMPORTANTE: usamos startsWith para matching — el texto de la celda
+   726→  // debe EMPEZAR con el label. Esto evita que "Capacitación al Comité..."
+   727→  // coincida con celdas de la tabla de actividades que dicen
+   728→  // "Capacitación al CCL" (que es más corto).
+   729→  {
+   730→    const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+   731→    let displayValue = value;
+   732→    if (field.type === "month-year") {
+   733→      displayValue = formatMonthYearForDocx(value);
+   734→    }
+   735→
+   736→    // Buscar en celdas de tabla
+   737→    const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+   738→    let injected = false;
+   739→    for (const cell of allCells) {
+   740→      if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+   741→      // Saltar celdas dentro de tablas que ya fueron reemplazadas o inyectadas
+   742→      const tableAncestor = cell.closest("table");
+   743→      if (tableAncestor) {
+   744→        if (
+   745→          tableAncestor.getAttribute("data-rs-activities-replaced") === "true" ||
+   746→          tableAncestor.getAttribute("data-rs-topics-replaced") === "true" ||
+   747→          tableAncestor.getAttribute("data-rs-injected") === "true"
+   748→        ) {
+   749→          continue;
+   750→        }
+   751→        // También saltar celdas dentro de tablas que SON tablas de
+   752→        // actividades o temas (detectadas por cabeceras).
+   753→        const firstRow = tableAncestor.querySelector("tr");
+   754→        if (firstRow) {
+   755→          const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+   756→          const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+   757→          const isActivityTable = headerTexts.some(t => t === "actividad" || t.startsWith("actividad")) &&
+   758→            headerTexts.some(t => t === "responsable" || t.startsWith("responsable"));
+   759→          const isTopicsTable = headerTexts.some(t => t === "tema" || t.startsWith("tema")) &&
+   760→            headerTexts.some(t => t.includes("aspecto"));
+   761→          const isMainTable = headerTexts.some(t => t.includes("tipo de reunion"));
+   762→          if ((isActivityTable || isTopicsTable) && !isMainTable) {
+   763→            continue;
+   764→          }
+   765→        }
+   766→      }
+   767→      const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+   768→      if (!cellText) continue;
+   769→      const isExact = cellText === normLabel;
+   770→      const startsWith = normLabel.length >= 5 && cellText.startsWith(normLabel) &&
+   771→        field.type !== "notepad";
+   772→      if (!isExact && !startsWith) continue;
+   773→
+   774→      // Marcar TODOS los elementos que coincidan con este label como
+   775→      // ya procesados, para que el paso 2 (búsqueda en <li>/<p>) no
+   776→      // los vuelva a inyectar. Primero inyectamos en este elemento.
+   777→      const tr = cell.closest("tr");
+   778→      if (tr) {
+   779→        const rowCells = Array.from(tr.querySelectorAll("td, th")) as HTMLTableCellElement[];
+   780→        const cellIdx = rowCells.indexOf(cell);
+   781→        for (let i = cellIdx + 1; i < rowCells.length; i++) {
+   782→          const target = rowCells[i];
+   783→          const targetText = (target.textContent || "").replace(/\s/g, "");
+   784→          if (targetText.length === 0) {
+   785→            while (target.firstChild) target.removeChild(target.firstChild);
+   786→            if (field.type === "textarea" || field.type === "notepad") {
+   787→              const lines = displayValue.split(/\r?\n/);
+   788→              for (let j = 0; j < lines.length; j++) {
+   789→                if (j > 0) target.appendChild(document.createElement("br"));
+   790→                const span = document.createElement("span");
+   791→                span.textContent = lines[j];
+   792→                target.appendChild(span);
+   793→              }
+   794→            } else {
+   795→              const span = document.createElement("span");
+   796→              span.textContent = displayValue;
+   797→              target.appendChild(span);
+   798→            }
+   799→            injected = true;
+   800→            break;
+   801→          }
+   802→        }
+   803→      }
+   804→      if (!injected) {
+   805→        // REEMPLAZAR el contenido de TODAS las filas siguientes que
+   806→        // pertenezcan a esta sección (hasta encontrar otra cabecera de
+   807→        // sección o una tabla de actividades/temas). En el DOCX del Acta,
+   808→        // el título está en una fila y el contenido puede ocupar varias
+   809→        // filas más. Necesitamos eliminar TODO ese contenido original
+   810→        // y reemplazarlo por el valor del notepad.
+   811→        const currentTr = cell.closest("tr");
+   812→        if (currentTr) {
+   813→          const table = currentTr.closest("table");
+   814→          if (table) {
+   815→            const allTableRows = Array.from(table.querySelectorAll("tr"));
+   816→            const currentTrIdx = allTableRows.indexOf(currentTr);
+   817→            // Patrones que indican que llegamos a OTRA sección:
+   818→            // - "Actividad" + "Responsable" (tabla de actividades)
+   819→            // - "Tema" + "Aspecto" (tabla de temas)
+   820→            // - "Capacitación al" (notepad)
+   821→            // - "Seguimiento y gestión" (notepad)
+   822→            // - "Proposiciones y varios"
+   823→            // - "Compromisos próxima reunión"
+   824→            // - "EVIDENCIAS"
+   825→            const isOtherSection = (rowText: string): boolean => {
+   826→              const t = normalizeText(rowText);
+   827→              if (t.includes("actividad") && t.includes("responsable")) return true;
+   828→              if (t.includes("tema") && t.includes("aspecto")) return true;
+   829→              if (t.startsWith("capacitacion al")) return true;
+   830→              if (t.startsWith("seguimiento y gestion")) return true;
+   831→              if (t.startsWith("proposiciones y varios")) return true;
+   832→              if (t.startsWith("compromisos proxima")) return true;
+   833→              if (t.startsWith("evidencias")) return true;
+   834→              return false;
+   835→            };
+   836→            // Recoger todas las filas siguientes hasta encontrar otra sección
+   837→            const rowsToReplace: HTMLTableRowElement[] = [];
+   838→            for (let r = currentTrIdx + 1; r < allTableRows.length; r++) {
+   839→              const nextTr = allTableRows[r];
+   840→              const nextTrText = nextTr.textContent || "";
+   841→              // Si la fila está vacía, saltarla (puede ser separador)
+   842→              if (!nextTrText.trim()) continue;
+   843→              // Si es otra sección, parar
+   844→              if (isOtherSection(nextTrText)) break;
+   845→              // Si tiene contenido, marcarla para reemplazo
+   846→              rowsToReplace.push(nextTr);
+   847→            }
+   848→            // Si hay filas para reemplazar, eliminarlas todas y poner
+   849→            // el valor del notepad en una nueva fila
+   850→            if (rowsToReplace.length > 0) {
+   851→              // Eliminar todas las filas de contenido original
+   852→              for (const row of rowsToReplace) {
+   853→                row.parentElement?.removeChild(row);
+   854→              }
+   855→              // Crear una nueva fila con el valor del notepad
+   856→              const newTr = document.createElement("tr");
+   857→              const newTd = document.createElement("td");
+   858→              newTd.colSpan = cell.colSpan || 5;
+   859→              if (field.type === "textarea" || field.type === "notepad") {
+   860→                const lines = displayValue.split(/\r?\n/);
+   861→                for (let j = 0; j < lines.length; j++) {
+   862→                  if (j > 0) newTd.appendChild(document.createElement("br"));
+   863→                  const span = document.createElement("span");
+   864→                  span.textContent = lines[j];
+   865→                  newTd.appendChild(span);
+   866→                }
+   867→              } else {
+   868→                const span = document.createElement("span");
+   869→                span.textContent = displayValue;
+   870→                newTd.appendChild(span);
+   871→              }
+   872→              newTr.appendChild(newTd);
+   873→              // Insertar la nueva fila después de la fila del título
+   874→              currentTr.parentElement?.insertBefore(newTr, currentTr.nextSibling);
+   875→              injected = true;
+   876→            }
+   877→          }
+   878→        }
+   879→        // Si no se pudo inyectar en filas siguientes, añadir DESPUÉS
+   880→        if (!injected) {
+   881→          const br = document.createElement("br");
+   882→          cell.appendChild(br);
+   883→          if (field.type === "textarea" || field.type === "notepad") {
+   884→            const lines = displayValue.split(/\r?\n/);
+   885→            for (let j = 0; j < lines.length; j++) {
+   886→              if (j > 0) cell.appendChild(document.createElement("br"));
+   887→              const span = document.createElement("span");
+   888→              span.textContent = lines[j];
+   889→              cell.appendChild(span);
+   890→            }
+   891→          } else {
+   892→            const span = document.createElement("span");
+   893→            span.textContent = displayValue;
+   894→            cell.appendChild(span);
+   895→          }
+   896→          injected = true;
+   897→        }
+   898→      }
+   899→      break;
+   900→    }
+   901→
+   902→    if (injected) {
+   903→      // Marcar TODOS los elementos que contengan el label como ya
+   904→      // procesados, para evitar que el mismo texto se inyecte dos veces
+   905→      // (el label puede aparecer tanto en un <td> como en un <li>).
+   906→      const allElements2 = Array.from(root.querySelectorAll("td, th, li, p, strong, b, div, span, h1, h2, h3, h4, h5, h6"));
+   907→      for (const el of allElements2) {
+   908→        if (el.querySelector(".rs-filled-value") || el.querySelector(".rs-injected-img")) continue;
+   909→        const elText2 = normalizeText(el.textContent || "").replace(/[:;\s]+$/, "").trim();
+   910→        if (!elText2) continue;
+   911→        if (elText2 === normLabel || (normLabel.length >= 5 && elText2.startsWith(normLabel))) {
+   912→          // Marcar este elemento con un span vacío para que no se vuelva
+   913→          // a inyectar en él.
+   914→          const marker = document.createElement("span");
+   915→          marker.className = "rs-filled-value";
+   916→          marker.style.display = "none";
+   917→          marker.textContent = "";
+   918→          el.appendChild(marker);
+   919→        }
+   920→      }
+   921→      return;
+   922→    }
+   923→
+   924→    // Si no se encontró en celdas, buscar en <li>, <p>, <strong>
+   925→    // Para notepads, aquí es donde normalmente están los labels en el
+   926→    // DOCX (dentro de <ol><li><strong>LABEL</strong></li></ol>).
+   927→    const allElements = Array.from(root.querySelectorAll("li, p, strong, b, div, span, h1, h2, h3, h4, h5, h6"));
+   928→    for (const el of allElements) {
+   929→      if (el.querySelector(".rs-filled-value") || el.querySelector(".rs-injected-img")) continue;
+   930→      // Saltar elementos dentro de tablas reemplazadas o inyectadas
+   931→      const tableAncestor = el.closest("table");
+   932→      if (tableAncestor) {
+   933→        if (
+   934→          tableAncestor.getAttribute("data-rs-activities-replaced") === "true" ||
+   935→          tableAncestor.getAttribute("data-rs-topics-replaced") === "true" ||
+   936→          tableAncestor.getAttribute("data-rs-injected") === "true"
+   937→        ) {
+   938→          continue;
+   939→        }
+   940→      }
+   941→      const elText = normalizeText(el.textContent || "").replace(/[:;\s]+$/, "").trim();
+   942→      if (!elText) continue;
+   943→      // Para notepads: coincidencia exacta o startsWith en <li>/<p>/<strong>
+   944→      // Para otros campos: startsWith
+   945→      const isExact = elText === normLabel;
+   946→      const startsWith = normLabel.length >= 5 && elText.startsWith(normLabel);
+   947→      if (!isExact && !startsWith) continue;
+   948→
+   949→      let targetEl: Element = el;
+   950→      if (el.tagName === "STRONG" || el.tagName === "B") {
+   951→        const li = el.closest("li, p, td, div");
+   952→        if (li) targetEl = li;
+   953→      }
+   954→      // REEMPLAZAR el contenido del elemento por el valor del campo.
+   955→      // El elemento puede ser un <li> que contiene el título + texto
+   956→      // original del DOCX. Reemplazamos todo por solo el valor del
+   957→      // notepad. El título se conserva porque está en un elemento
+   958→      // separado (el <strong> que encontramos arriba).
+   959→      while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
+   960→      if (field.type === "textarea" || field.type === "notepad") {
+   961→        const lines = displayValue.split(/\r?\n/);
+   962→        for (let j = 0; j < lines.length; j++) {
+   963→          if (j > 0) targetEl.appendChild(document.createElement("br"));
+   964→          const span = document.createElement("span");
+   965→          span.textContent = lines[j];
+   966→          targetEl.appendChild(span);
+   967→        }
+   968→      } else {
+   969→        const span = document.createElement("span");
+   970→        span.textContent = displayValue;
+   971→        targetEl.appendChild(span);
+   972→      }
+   973→      injected = true;
+   974→      break;
+   975→    }
+   976→
+   977→    if (!injected) {
+   978→      console.log(
+   979→        `[docx-fill-pdf] campo "${field.label}" (type: ${field.type}): NO se encontró el label en el documento.`
+   980→      );
+   981→    }
+   982→    return;
+   983→  }
+   984→}
+   985→
+   986→/**
+   987→ * Convierte "2026-08" → "Agosto 2026" (o el valor original si no coincide).
+   988→ * Usado para campos tipo "month-year" en el DOCX.
+   989→ */
+   990→function formatMonthYearForDocx(value: string): string {
+   991→  if (!value) return "";
+   992→  const m = value.match(/^(\d{4})-(\d{2})$/);
+   993→  if (!m) return value;
+   994→  const year = m[1];
+   995→  const monthNum = parseInt(m[2], 10);
+   996→  const months = [
+   997→    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+   998→    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+   999→  ];
+  1000→  const monthName = months[monthNum - 1] ?? m[2];
+  1001→  return `${monthName} ${year}`;
+  1002→}
+  1003→
+  1004→// ============================================================
+  1005→// Funciones para REEMPLAZAR tablas originales del DOCX
+  1006→// ============================================================
+  1007→
+  1008→type ActivityRowData = {
+  1009→  actividad: string;
+  1010→  responsable: string;
+  1011→  mesEjecucion: string;
+  1012→  estado: string;
+  1013→};
+  1014→
+  1015→type TopicAspectData = {
+  1016→  aspecto: string;
+  1017→  revisado: string;
+  1018→  observaciones: string;
+  1019→};
+  1020→
+  1021→type TopicData = {
+  1022→  tema: string;
+  1023→  aspectos: TopicAspectData[];
+  1024→};
+  1025→
+  1026→function parseActivitiesTableRows(value: string): ActivityRowData[] {
+  1027→  if (!value) return [];
+  1028→  try {
+  1029→    const parsed = JSON.parse(value);
+  1030→    if (!Array.isArray(parsed)) return [];
+  1031→    return parsed.filter(
+  1032→      (item: any) =>
+  1033→        item && typeof item === "object" &&
+  1034→        typeof item.actividad === "string" &&
+  1035→        typeof item.responsable === "string" &&
+  1036→        typeof item.mesEjecucion === "string" &&
+  1037→        typeof item.estado === "string"
+  1038→    ) as ActivityRowData[];
+  1039→  } catch {
+  1040→    return [];
+  1041→  }
+  1042→}
+  1043→
+  1044→function parseTopicsTableRows(value: string): TopicData[] {
+  1045→  if (!value) return [];
+  1046→  try {
+  1047→    const parsed = JSON.parse(value);
+  1048→    if (!Array.isArray(parsed)) return [];
+  1049→    return parsed.filter(
+  1050→      (item: any) =>
+  1051→        item && typeof item === "object" &&
+  1052→        typeof item.tema === "string" &&
+  1053→        Array.isArray(item.aspectos)
+  1054→    ) as TopicData[];
+  1055→  } catch {
+  1056→    return [];
+  1057→  }
+  1058→}
+  1059→
+  1060→function replaceActivitiesTableInDoc(
+  1061→  root: HTMLElement,
+  1062→  field: TemplateField,
+  1063→  rows: ActivityRowData[]
+  1064→): boolean {
+  1065→  const tables = Array.from(root.querySelectorAll("table"));
+  1066→  const activityTables: HTMLTableElement[] = [];
+  1067→  for (const table of tables) {
+  1068→    if (table.getAttribute("data-rs-activities-replaced") === "true") continue;
+  1069→    if (table.getAttribute("data-rs-injected") === "true") continue;
+  1070→    let ancestor: Element | null = table.parentElement;
+  1071→    let isInjected = false;
+  1072→    while (ancestor && ancestor !== root) {
+  1073→      if (ancestor.getAttribute && ancestor.getAttribute("data-rs-injected") === "true") {
+  1074→        isInjected = true;
+  1075→        break;
+  1076→      }
+  1077→      ancestor = ancestor.parentElement;
+  1078→    }
+  1079→    if (isInjected) continue;
+  1080→    // Obtener las celdas de la PRIMERA fila
+  1081→    const firstRow = table.querySelector("tr");
+  1082→    if (!firstRow) continue;
+  1083→    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+  1084→    if (headerCells.length < 3) continue; // necesita al menos 3 columnas
+  1085→    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+  1086→    const headerText = headerTexts.join(" ");
+  1087→    // Detectar tabla de actividades: la PRIMERA fila debe contener
+  1088→    // "actividad" Y "responsable" Y ("estado" O "mes de ejecucion").
+  1089→    // Esto evita que la tabla gigante principal (que tiene "Tipo de Reunión"
+  1090→    // como primera celda) se detecte como tabla de actividades.
+  1091→    const hasActividad = headerTexts.some(t => t === "actividad" || t.startsWith("actividad"));
+  1092→    const hasResponsable = headerTexts.some(t => t === "responsable" || t.startsWith("responsable"));
+  1093→    const hasEstado = headerTexts.some(t => t === "estado" || t.startsWith("estado"));
+  1094→    const hasMes = headerTexts.some(t => t.includes("mes de ejecucion"));
+  1095→    // La tabla debe tener EXACTAMENTE las 4 cabeceras de actividades
+  1096→    // (no debe tener "tipo de reunion", "n° acta", "fecha", etc.)
+  1097→    const hasTipoReunion = headerTexts.some(t => t.includes("tipo de reunion"));
+  1098→    if (hasActividad && hasResponsable && (hasEstado || hasMes) && !hasTipoReunion) {
+  1099→      activityTables.push(table);
+  1100→    }
+  1101→  }
+  1102→  if (activityTables.length === 0) return false;
+  1103→  const isCompromisosProxima = normalizeText(field.label).includes("compromisos");
+  1104→  let targetTable: HTMLTableElement | null = null;
+  1105→  if (isCompromisosProxima && activityTables.length >= 2) {
+  1106→    targetTable = activityTables[1];
+  1107→  } else if (!isCompromisosProxima) {
+  1108→    targetTable = activityTables[0];
+  1109→  } else {
+  1110→    targetTable = activityTables[0];
+  1111→  }
+  1112→  if (!targetTable) return false;
+  1113→  const newTable = buildActivitiesTableElement(field, rows);
+  1114→  if (!newTable) return false;
+  1115→  const parent = targetTable.parentElement;
+  1116→  if (parent) {
+  1117→    parent.insertBefore(newTable, targetTable);
+  1118→    parent.removeChild(targetTable);
+  1119→    newTable.setAttribute("data-rs-activities-replaced", "true");
+  1120→    return true;
+  1121→  }
+  1122→  return false;
+  1123→}
+  1124→
+  1125→function buildActivitiesTableElement(
+  1126→  field: TemplateField,
+  1127→  rows: ActivityRowData[]
+  1128→): HTMLTableElement | null {
+  1129→  if (rows.length === 0) return null;
+  1130→  const table = document.createElement("table");
+  1131→  table.className = "rs-activities-table";
+  1132→  table.setAttribute("data-rs-injected", "true");
+  1133→  table.style.cssText = "border-collapse: collapse; width: 100%; margin: 8px 0;";
+  1134→  const thead = document.createElement("thead");
+  1135→  const headerRow = document.createElement("tr");
+  1136→  const headers = ["Actividad", "Responsable", "Mes de ejecución", "Estado"];
+  1137→  const widths = ["40%", "25%", "20%", "15%"];
+  1138→  for (let i = 0; i < headers.length; i++) {
+  1139→    const th = document.createElement("th");
+  1140→    th.textContent = headers[i];
+  1141→    th.style.cssText = `border: 1px solid #999; padding: 4px 8px; background: #f0f0f0; font-size: 10pt; text-align: left; width: ${widths[i]};`;
+  1142→    headerRow.appendChild(th);
+  1143→  }
+  1144→  thead.appendChild(headerRow);
+  1145→  table.appendChild(thead);
+  1146→  const tbody = document.createElement("tbody");
+  1147→  for (const row of rows) {
+  1148→    const tr = document.createElement("tr");
+  1149→    const cells = [
+  1150→      row.actividad,
+  1151→      row.responsable,
+  1152→      row.mesEjecucion ? formatMonthYearForDocx(row.mesEjecucion) : "",
+  1153→      row.estado,
+  1154→    ];
+  1155→    for (const cellText of cells) {
+  1156→      const td = document.createElement("td");
+  1157→      td.textContent = cellText || "";
+  1158→      td.style.cssText = "border: 1px solid #ccc; padding: 4px 8px; font-size: 10pt;";
+  1159→      tr.appendChild(td);
+  1160→    }
+  1161→    tbody.appendChild(tr);
+  1162→  }
+  1163→  table.appendChild(tbody);
+  1164→  return table;
+  1165→}
+  1166→
+  1167→function replaceTopicsTableInDoc(
+  1168→  root: HTMLElement,
+  1169→  field: TemplateField,
+  1170→  topics: TopicData[]
+  1171→): boolean {
+  1172→  const tables = Array.from(root.querySelectorAll("table"));
+  1173→  for (const table of tables) {
+  1174→    if (table.getAttribute("data-rs-topics-replaced") === "true") continue;
+  1175→    if (table.getAttribute("data-rs-injected") === "true") continue;
+  1176→    let ancestor: Element | null = table.parentElement;
+  1177→    let isInjected = false;
+  1178→    while (ancestor && ancestor !== root) {
+  1179→      if (ancestor.getAttribute && ancestor.getAttribute("data-rs-injected") === "true") {
+  1180→        isInjected = true;
+  1181→        break;
+  1182→      }
+  1183→      ancestor = ancestor.parentElement;
+  1184→    }
+  1185→    if (isInjected) continue;
+  1186→    // Obtener las celdas de la PRIMERA fila
+  1187→    const firstRow = table.querySelector("tr");
+  1188→    if (!firstRow) continue;
+  1189→    const headerCells = Array.from(firstRow.querySelectorAll("td, th"));
+  1190→    if (headerCells.length < 3) continue;
+  1191→    const headerTexts = headerCells.map((c) => normalizeText(c.textContent || "").trim());
+  1192→    // Detectar tabla de temas: la PRIMERA fila debe contener "tema"
+  1193→    // Y "aspecto". NO debe contener "tipo de reunion" (que es la
+  1194→    // tabla principal del documento).
+  1195→    const hasTema = headerTexts.some(t => t === "tema" || t.startsWith("tema"));
+  1196→    const hasAspecto = headerTexts.some(t => t.includes("aspecto"));
+  1197→    const hasTipoReunion = headerTexts.some(t => t.includes("tipo de reunion"));
+  1198→    if (hasTema && hasAspecto && !hasTipoReunion) {
+  1199→      const newTable = buildTopicsTableElement(field, topics);
+  1200→      if (!newTable) continue;
+  1201→      const parent = table.parentElement;
+  1202→      if (parent) {
+  1203→        parent.insertBefore(newTable, table);
+  1204→        parent.removeChild(table);
+  1205→        newTable.setAttribute("data-rs-topics-replaced", "true");
+  1206→        return true;
+  1207→      }
+  1208→    }
+  1209→  }
+  1210→  return false;
+  1211→}
+  1212→
+  1213→function buildTopicsTableElement(
+  1214→  field: TemplateField,
+  1215→  topics: TopicData[]
+  1216→): HTMLTableElement | null {
+  1217→  if (topics.length === 0) return null;
+  1218→  const table = document.createElement("table");
+  1219→  table.className = "rs-topics-table";
+  1220→  table.setAttribute("data-rs-injected", "true");
+  1221→  table.style.cssText = "border-collapse: collapse; width: 100%; margin: 8px 0;";
+  1222→  const thead = document.createElement("thead");
+  1223→  const headerRow = document.createElement("tr");
+  1224→  const headers = ["Aspecto para revisar", "Revisado", "Observaciones"];
+  1225→  const widths = ["50%", "15%", "35%"];
+  1226→  for (let i = 0; i < headers.length; i++) {
+  1227→    const th = document.createElement("th");
+  1228→    th.textContent = headers[i];
+  1229→    th.style.cssText = `border: 1px solid #999; padding: 4px 8px; background: #f0f0f0; font-size: 10pt; text-align: left; width: ${widths[i]};`;
+  1230→    headerRow.appendChild(th);
+  1231→  }
+  1232→  thead.appendChild(headerRow);
+  1233→  table.appendChild(thead);
+  1234→  const tbody = document.createElement("tbody");
+  1235→  for (const topic of topics) {
+  1236→    const topicRow = document.createElement("tr");
+  1237→    const topicCell = document.createElement("td");
+  1238→    topicCell.colSpan = 3;
+  1239→    topicCell.textContent = `Tema: ${topic.tema}`;
+  1240→    topicCell.style.cssText = "border: 1px solid #999; padding: 4px 8px; background: #e8e8e8; font-size: 10pt; font-weight: bold;";
+  1241→    topicRow.appendChild(topicCell);
+  1242→    tbody.appendChild(topicRow);
+  1243→    for (const aspect of topic.aspectos) {
+  1244→      const tr = document.createElement("tr");
+  1245→      const cells = [aspect.aspecto, aspect.revisado, aspect.observaciones];
+  1246→      for (const cellText of cells) {
+  1247→        const td = document.createElement("td");
+  1248→        td.textContent = cellText || "";
+  1249→        td.style.cssText = "border: 1px solid #ccc; padding: 4px 8px; font-size: 10pt;";
+  1250→        tr.appendChild(td);
+  1251→      }
+  1252→      tbody.appendChild(tr);
+  1253→    }
+  1254→  }
+  1255→  table.appendChild(tbody);
+  1256→  return table;
+  1257→}
+  1258→
+  1259→/**
+  1260→ * Formatea el valor JSON de un campo "activities-table" como texto
+  1261→ * legible para inyectar en el DOCX.
+  1262→ */
+  1263→function formatActivitiesTableForDocx(value: string): string {
+  1264→  if (!value) return "";
+  1265→  try {
+  1266→    const rows = JSON.parse(value) as Array<{
+  1267→      actividad?: string;
+  1268→      responsable?: string;
+  1269→      mesEjecucion?: string;
+  1270→      estado?: string;
+  1271→    }>;
+  1272→    if (!Array.isArray(rows) || rows.length === 0) return "";
+  1273→    return rows
+  1274→      .map((r) => {
+  1275→        const mes = r.mesEjecucion ? formatMonthYearForDocx(r.mesEjecucion) : "";
+  1276→        return `• ${r.actividad ?? ""} | Responsable: ${r.responsable ?? ""} | Mes: ${mes} | Estado: ${r.estado ?? ""}`;
+  1277→      })
+  1278→      .join("\n");
+  1279→  } catch {
+  1280→    return "";
+  1281→  }
+  1282→}
+  1283→
+  1284→/**
+  1285→ * Formatea el valor JSON de un campo "topics-table" como texto legible
+  1286→ * para inyectar en el DOCX. Cada tema se muestra como una cabecera y sus
+  1287→ * aspectos como sub-líneas con revisado y observaciones.
+  1288→ */
+  1289→function formatTopicsTableForDocx(value: string): string {
+  1290→  if (!value) return "";
+  1291→  try {
+  1292→    const topics = JSON.parse(value) as Array<{
+  1293→      tema?: string;
+  1294→      aspectos?: Array<{
+  1295→        aspecto?: string;
+  1296→        revisado?: string;
+  1297→        observaciones?: string;
+  1298→      }>;
+  1299→    }>;
+  1300→    if (!Array.isArray(topics) || topics.length === 0) return "";
+  1301→    const out: string[] = [];
+  1302→    for (const topic of topics) {
+  1303→      out.push(`■ TEMA: ${topic.tema ?? ""}`);
+  1304→      for (const aspect of topic.aspectos ?? []) {
+  1305→        const rev = aspect.revisado || "-";
+  1306→        const obs = aspect.observaciones || "";
+  1307→        out.push(`  • ${aspect.aspecto ?? ""} | Revisado: ${rev} | Observaciones: ${obs}`);
+  1308→      }
+  1309→    }
+  1310→    return out.join("\n");
+  1311→  } catch {
+  1312→    return "";
+  1313→  }
+  1314→}
+  1315→
+  1316→/**
+  1317→ * Formatea el valor JSON de un campo "quiz" como texto legible
+  1318→ * para inyectar en el DOCX.
+  1319→ */
+  1320→function formatQuizValueForDocx(value: string): string {
+  1321→  if (!value) return "";
+  1322→  try {
+  1323→    const answers = JSON.parse(value) as Array<{
+  1324→      n: number;
+  1325→      prompt: string;
+  1326→      kind?: string;
+  1327→      selected?: string;
+  1328→      correct?: boolean;
+  1329→    }>;
+  1330→    if (!Array.isArray(answers) || answers.length === 0) return "";
+  1331→    return answers
+  1332→      .map((a) => {
+  1333→        if (a.kind === "short") {
+  1334→          const sel = a.selected && a.selected.trim().length > 0 ? a.selected : "(sin respuesta)";
+  1335→          return `${a.n}. ${a.prompt} → "${sel}"`;
+  1336→        }
+  1337→        const mark = a.correct ? "CORRECTA" : "INCORRECTA";
+  1338→        return `${a.n}. ${a.prompt} → ${a.selected ?? ""} [${mark}]`;
+  1339→      })
+  1340→      .join("\n");
+  1341→  } catch {
+  1342→    return value;
+  1343→  }
+  1344→}
+  1345→
+  1346→/**
+  1347→ * Inyecta texto (posiblemente multilínea) en una celda, preservando
+  1348→ * el formato con saltos de línea.
+  1349→ */
+  1350→function injectTextIntoCell(
+  1351→  cell: HTMLTableCellElement,
+  1352→  text: string
+  1353→): void {
+  1354→  while (cell.firstChild) cell.removeChild(cell.firstChild);
+  1355→  const lines = text.split("\n");
+  1356→  for (let i = 0; i < lines.length; i++) {
+  1357→    if (i > 0) cell.appendChild(document.createElement("br"));
+  1358→    const span = document.createElement("span");
+  1359→    span.className = "rs-filled-value";
+  1360→    span.textContent = lines[i];
+  1361→    cell.appendChild(span);
+  1362→  }
+  1363→}
+  1364→
+  1365→/**
+  1366→ * Inyecta un valor en una celda, reemplazando o agregando
+  1367→ * contenido según el tipo de campo.
+  1368→ */
+  1369→function injectValueIntoCell(
+  1370→  cell: HTMLTableCellElement,
+  1371→  field: TemplateField,
+  1372→  value: string
+  1373→): void {
+  1374→  // Limpiar la celda (preservar cualquier atributo colspan/rowspan)
+  1375→  while (cell.firstChild) cell.removeChild(cell.firstChild);
+  1376→
+  1377→  if (field.type === "signature" || field.type === "image") {
+  1378→    if (value.startsWith("data:image/")) {
+  1379→      const wrap = document.createElement("div");
+  1380→      wrap.className = "rs-injected-img";
+  1381→      const img = document.createElement("img");
+  1382→      img.src = value;
+  1383→      // Fotos de soporte más grandes para que se vean como evidencia
+  1384→      if (field.type === "image") {
+  1385→        img.style.maxWidth = "360px";
+  1386→        img.style.maxHeight = "200px";
+  1387→        img.style.width = "100%";
+  1388→        img.style.objectFit = "contain";
+  1389→        // Asegurar que la celda tenga altura suficiente para la foto
+  1390→        if (cell.tagName.toLowerCase() === "td") {
+  1391→          (cell as HTMLTableCellElement).style.minHeight = "210px";
+  1392→        }
+  1393→      } else {
+  1394→        // signature: tamaño compacto
+  1395→        img.style.maxWidth = "180px";
+  1396→        img.style.maxHeight = "55px";
+  1397→      }
+  1398→      img.style.display = "inline-block";
+  1399→      wrap.appendChild(img);
+  1400→      cell.appendChild(wrap);
+  1401→    } else {
+  1402→      cell.textContent = value;
+  1403→    }
+  1404→  } else {
+  1405→    const span = document.createElement("span");
+  1406→    span.className = "rs-filled-value";
+  1407→    span.textContent = value;
+  1408→    cell.appendChild(span);
+  1409→  }
+  1410→}
+  1411→
+  1412→/**
+  1413→ * Para un campo tipo "select" con opciones, busca todas las
+  1414→ * celdas que contienen alguna de las opciones y marca la que
+  1415→ * coincide con el valor seleccionado.
+  1416→ */
+  1417→function markSelectedOption(
+  1418→  root: HTMLElement,
+  1419→  field: TemplateField,
+  1420→  selectedValue: string
+  1421→): boolean {
+  1422→  const normSel = normalizeText(selectedValue);
+  1423→  if (!normSel) return false;
+  1424→
+  1425→  const options = field.options ?? [];
+  1426→
+  1427→  // CASO ESPECIAL: "Tipo de Reunión" con opciones Ordinaria/Extraordinaria.
+  1428→  // El DOCX original tiene "Ordinaria _X_, Extraordinaria __." en una sola
+  1429→  // celda. REEMPLAZAMOS todo el contenido por solo la opción seleccionada.
+  1430→  const normLabel = normalizeText(field.label);
+  1431→  if (
+  1432→    normLabel.includes("tipo") &&
+  1433→    normLabel.includes("reunion") &&
+  1434→    options.includes("Ordinaria") &&
+  1435→    options.includes("Extraordinaria")
+  1436→  ) {
+  1437→    const cells = Array.from(
+  1438→      root.querySelectorAll("td, th")
+  1439→    ) as HTMLTableCellElement[];
+  1440→    for (const cell of cells) {
+  1441→      const text = cell.textContent || "";
+  1442→      const normText = normalizeText(text);
+  1443→      if (normText.includes("ordinaria") && normText.includes("extraordinaria")) {
+  1444→        while (cell.firstChild) cell.removeChild(cell.firstChild);
+  1445→        const span = document.createElement("span");
+  1446→        span.className = "rs-filled-value";
+  1447→        span.textContent = selectedValue;
+  1448→        cell.appendChild(span);
+  1449→        return true;
+  1450→      }
+  1451→    }
+  1452→    return false;
+  1453→  }
+  1454→
+  1455→  // CASO ESPECIAL: "Estado" con opciones Abierta/Cerrada.
+  1456→  // Buscar la celda con el label "Estado" y poner el valor en la
+  1457→  // siguiente celda vacía.
+  1458→  if (
+  1459→    normLabel === "estado" &&
+  1460→    options.includes("Abierta") &&
+  1461→    options.includes("Cerrada")
+  1462→  ) {
+  1463→    const normFieldLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+  1464→    const cells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1465→    for (const cell of cells) {
+  1466→      if (cell.querySelector(".rs-filled-value")) continue;
+  1467→      const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+  1468→      if (cellText === normFieldLabel || (normFieldLabel.length >= 5 && cellText.startsWith(normFieldLabel))) {
+  1469→        // Buscar la siguiente celda vacía en la misma fila
+  1470→        const tr = cell.closest("tr");
+  1471→        if (tr) {
+  1472→          const rowCells = Array.from(tr.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1473→          const cellIdx = rowCells.indexOf(cell);
+  1474→          for (let i = cellIdx + 1; i < rowCells.length; i++) {
+  1475→            const target = rowCells[i];
+  1476→            const targetText = (target.textContent || "").replace(/\s/g, "");
+  1477→            if (targetText.length === 0) {
+  1478→              while (target.firstChild) target.removeChild(target.firstChild);
+  1479→              const span = document.createElement("span");
+  1480→              span.textContent = selectedValue;
+  1481→              target.appendChild(span);
+  1482→              return true;
+  1483→            }
+  1484→          }
+  1485→        }
+  1486→      }
+  1487→    }
+  1488→    return false;
+  1489→  }
+  1490→
+  1491→  // Comportamiento estándar para otros selects
+  1492→  const cells = Array.from(
+  1493→    root.querySelectorAll("td, th")
+  1494→  ) as HTMLTableCellElement[];
+  1495→
+  1496→  let marked = false;
+  1497→  for (const cell of cells) {
+  1498→    const text = cell.textContent || "";
+  1499→    const normText = normalizeText(text);
+  1500→    if (!normText) continue;
+  1501→    const isOption = options.some(
+  1502→      (opt) => normalizeText(opt) === normText || normText.includes(normalizeText(opt))
+  1503→    );
+  1504→    if (!isOption) continue;
+  1505→
+  1506→    if (normText.includes(normSel) || normSel.includes(normText)) {
+  1507→      cell.classList.add("rs-option-selected");
+  1508→      const strong = document.createElement("strong");
+  1509→      strong.textContent = "✓ ";
+  1510→      cell.insertBefore(strong, cell.firstChild);
+  1511→      marked = true;
+  1512→    }
+  1513→  }
+  1514→
+  1515→  return marked;
+  1516→}
+  1517→
+  1518→// ============================================================
+  1519→// Asignación de imágenes a sección SOPORTES
+  1520→// ============================================================
+  1521→
+  1522→/**
+  1523→ * Normaliza labels tipo "FOTO 1", "FOTO1", "foto 2", etc. a
+  1524→ * "foto1", "foto2" — para matching robusto (sin importar
+  1525→ * espacios o mayúsculas). Maneja typos como "FOTO2".
+  1526→ */
+  1527→function normalizePhotoLabel(s: string): string {
+  1528→  const m = (s || "")
+  1529→    .toLowerCase()
+  1530→    .normalize("NFD")
+  1531→    .replace(/[\u0300-\u036f]/g, "")
+  1532→    .match(/foto\s*(\d+)/);
+  1533→  return m ? `foto${m[1]}` : "";
+  1534→}
+  1535→
+  1536→/**
+  1537→ * Encuentra la sección SOPORTES dentro del documento: la tabla
+  1538→ * que contiene una celda con el texto "SOPORTES". Si no la
+  1539→ * encuentra por texto exacto, busca la tabla con más celdas
+  1540→ * cuyo texto coincida con el patrón "FOTO N".
+  1541→ */
+  1542→function findSoportesTable(root: HTMLElement): HTMLTableElement | null {
+  1543→  const tables = Array.from(root.querySelectorAll("table"));
+  1544→  // 1. Buscar tabla con celda que diga "SOPORTES"
+  1545→  for (const t of tables) {
+  1546→    const cells = Array.from(t.querySelectorAll("td, th"));
+  1547→    if (
+  1548→      cells.some((c) =>
+  1549→        normalizeText(c.textContent || "").replace(/\s+/g, "") === "soportes"
+  1550→      )
+  1551→    ) {
+  1552→      return t;
+  1553→    }
+  1554→  }
+  1555→  // 2. Buscar tabla con más celdas "FOTO N"
+  1556→  let best: HTMLTableElement | null = null;
+  1557→  let bestCount = 0;
+  1558→  for (const t of tables) {
+  1559→    const cells = Array.from(t.querySelectorAll("td, th"));
+  1560→    const count = cells.filter((c) => normalizePhotoLabel(c.textContent || "")).length;
+  1561→    if (count > bestCount) {
+  1562→      bestCount = count;
+  1563→      best = t;
+  1564→    }
+  1565→  }
+  1566→  return best;
+  1567→}
+  1568→
+  1569→/**
+  1570→ * Encuentra todas las celdas "FOTO N" dentro de la tabla
+  1571→ * SOPORTES y las devuelve ordenadas por N. Cada entrada
+  1572→ * incluye la celda etiqueta y la celda destino donde debe
+  1573→ * insertarse la imagen.
+  1574→ *
+  1575→ * Estrategia para encontrar la celda destino:
+  1576→ *   1. Siguiente celda vacía en la misma fila.
+  1577→ *   2. Si no hay, la propia celda "FOTO N" si está vacía.
+  1578→ *   3. Si no, se pasa `targetCell: null` y la asignación
+  1579→ *      creará una nueva celda <td> al lado de "FOTO N".
+  1580→ */
+  1581→function findSoportesSlots(
+  1582→  root: HTMLElement,
+  1583→  tableModels: TableModels,
+  1584→  soportesTable: HTMLTableElement
+  1585→): { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] {
+  1586→  const model = tableModels.get(soportesTable);
+  1587→  if (!model) return [];
+  1588→
+  1589→  const slots: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }[] = [];
+  1590→  const cells = Array.from(soportesTable.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1591→  for (const cell of cells) {
+  1592→    const photoNum = parseInt(normalizePhotoLabel(cell.textContent || "").replace("foto", ""), 10);
+  1593→    if (!photoNum) continue;
+  1594→    const cellInfo = model.cells.find((c) => c.el === cell);
+  1595→    if (!cellInfo) continue;
+  1596→    // 1. Siguiente celda vacía en la misma fila
+  1597→    const sameRowCells = model.cells
+  1598→      .filter((c) => c.rowIdx === cellInfo.rowIdx && c.colStart >= cellInfo.colEnd)
+  1599→      .sort((a, b) => a.colStart - b.colStart);
+  1600→    let targetCell: HTMLTableCellElement | null = null;
+  1601→    for (const c of sameRowCells) {
+  1602→      if (isEmptyCell(c.el)) {
+  1603→        targetCell = c.el;
+  1604→        break;
+  1605→      }
+  1606→    }
+  1607→    // 2. Si no hay celda vacía en la misma fila, usar la celda misma
+  1608→    if (!targetCell && isEmptyCell(cell)) {
+  1609→      targetCell = cell;
+  1610→    }
+  1611→    slots.push({ labelCell: cell, targetCell, photoNum, rowIdx: cellInfo.rowIdx });
+  1612→  }
+  1613→  slots.sort((a, b) => a.photoNum - b.photoNum);
+  1614→  return slots;
+  1615→}
+  1616→
+  1617→/**
+  1618→ * Asigna imágenes de los campos tipo "image" a las celdas "FOTO N"
+  1619→ * de la sección SOPORTES. Estrategia:
+  1620→ *   1. Si el label del campo coincide (con normalizePhotoLabel)
+  1621→ *      con el número de un slot, asignarlo directamente.
+  1622→ *   2. Si no hay coincidencia por label, asignar en orden:
+  1623→ *      primer campo image sin asignar → primer slot libre.
+  1624→ * Devuelve el número de imágenes asignadas.
+  1625→ */
+  1626→function assignImagesToSoportesSlots(
+  1627→  root: HTMLElement,
+  1628→  tableModels: TableModels,
+  1629→  imageFields: TemplateField[],
+  1630→  submission: FormSubmission
+  1631→): number {
+  1632→  const soportesTable = findSoportesTable(root);
+  1633→  if (!soportesTable) {
+  1634→    console.warn(
+  1635→      "[docx-fill-pdf]",
+  1636→      "  no se encontró tabla SOPORTES, las imágenes se insertarán por label directo"
+  1637→    );
+  1638→    // Fallback: no se encontró tabla SOPORTES con celdas "FOTO N".
+  1639→    // Para image-gallery, buscar la celda con el label "EVIDENCIAS
+  1640→    // FOTOGRAFICAS" usando startsWith matching e inyectar las imágenes
+  1641→    // ahí. Para image normal, buscar por label directo.
+  1642→    let count = 0;
+  1643→    for (const field of imageFields) {
+  1644→      const value = submission.data[field.id] ?? "";
+  1645→      if (!value) continue;
+  1646→      if (field.type === "image-gallery") {
+  1647→        // Deserializar JSON array de data URLs
+  1648→        try {
+  1649→          const imgs = JSON.parse(value) as string[];
+  1650→          if (!Array.isArray(imgs)) continue;
+  1651→          // Buscar celda con el label del campo usando startsWith
+  1652→          const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+  1653→          const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1654→          let target: HTMLTableCellElement | null = null;
+  1655→          for (const cell of allCells) {
+  1656→            if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+  1657→            const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+  1658→            if (!cellText) continue;
+  1659→            if (cellText === normLabel || (normLabel.length >= 5 && cellText.startsWith(normLabel))) {
+  1660→              target = cell;
+  1661→              break;
+  1662→            }
+  1663→          }
+  1664→          if (target) {
+  1665→            // Crear galería de imágenes en la celda
+  1666→            const galleryWrap = document.createElement("div");
+  1667→            galleryWrap.className = "rs-evidencias-gallery";
+  1668→            galleryWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 8px; padding: 8px;";
+  1669→            for (const url of imgs) {
+  1670→              if (typeof url === "string" && url.startsWith("data:image/")) {
+  1671→                const imgWrap = document.createElement("div");
+  1672→                imgWrap.style.cssText = "display: inline-block; margin: 4px; vertical-align: top;";
+  1673→                const img = document.createElement("img");
+  1674→                img.src = url;
+  1675→                img.style.cssText = "max-width: 240px; max-height: 180px; width: auto; height: auto; object-fit: contain; border: 1px solid #ddd; border-radius: 4px; padding: 2px; background: #fff;";
+  1676→                imgWrap.appendChild(img);
+  1677→                galleryWrap.appendChild(imgWrap);
+  1678→                count++;
+  1679→              }
+  1680→            }
+  1681→            target.appendChild(galleryWrap);
+  1682→          }
+  1683→        } catch {
+  1684→          /* noop */
+  1685→        }
+  1686→      } else if (value.startsWith("data:image/")) {
+  1687→        // image normal: buscar celda con label y inyectar
+  1688→        const normLabel = normalizeText(field.label).replace(/[:;\s]+$/, "").trim();
+  1689→        const allCells = Array.from(root.querySelectorAll("td, th")) as HTMLTableCellElement[];
+  1690→        for (const cell of allCells) {
+  1691→          if (cell.querySelector(".rs-filled-value") || cell.querySelector(".rs-injected-img")) continue;
+  1692→          const cellText = normalizeText(cell.textContent || "").replace(/[:;\s]+$/, "").trim();
+  1693→          if (!cellText) continue;
+  1694→          if (cellText === normLabel || (normLabel.length >= 5 && cellText.startsWith(normLabel))) {
+  1695→            const wrap = document.createElement("div");
+  1696→            wrap.className = "rs-injected-img";
+  1697→            const img = document.createElement("img");
+  1698→            img.src = value;
+  1699→            img.style.maxWidth = "360px";
+  1700→            img.style.maxHeight = "200px";
+  1701→            img.style.width = "100%";
+  1702→            img.style.objectFit = "contain";
+  1703→            wrap.appendChild(img);
+  1704→            cell.appendChild(wrap);
+  1705→            count++;
+  1706→            break;
+  1707→          }
+  1708→        }
+  1709→      }
+  1710→    }
+  1711→    return count;
+  1712→  }
+  1713→
+  1714→  const slots = findSoportesSlots(root, tableModels, soportesTable);
+  1715→  console.log(
+  1716→    "[docx-fill-pdf]",
+  1717→    `  tabla SOPORTES encontrada, ${slots.length} slots FOTO disponibles`,
+  1718→    slots.map((s) => `FOTO ${s.photoNum}(targetCell=${s.targetCell ? "OK" : "null"})`).join(", ")
+  1719→  );
+  1720→
+  1721→  if (slots.length === 0) return 0;
+  1722→
+  1723→  let assigned = 0;
+  1724→  const usedSlots = new Set<number>();
+  1725→
+  1726→  // Helper: obtiene o crea la celda destino para un slot.
+  1727→  // Si el slot no tiene targetCell, crea una nueva <td> al lado
+  1728→  // de la celda "FOTO N" en la misma fila.
+  1729→  const getOrCreateTargetCell = (slot: { labelCell: HTMLTableCellElement; targetCell: HTMLTableCellElement | null; photoNum: number; rowIdx: number }): HTMLTableCellElement => {
+  1730→    if (slot.targetCell) return slot.targetCell;
+  1731→    // Crear nueva celda al lado de la etiqueta FOTO N
+  1732→    const tr = slot.labelCell.parentElement as HTMLTableRowElement | null;
+  1733→    if (tr) {
+  1734→      const td = document.createElement("td");
+  1735→      td.className = "rs-soporte-target";
+  1736→      // Insertar la nueva celda después de la celda "FOTO N"
+  1737→      if (slot.labelCell.nextSibling) {
+  1738→        tr.insertBefore(td, slot.labelCell.nextSibling);
+  1739→      } else {
+  1740→        tr.appendChild(td);
+  1741→      }
+  1742→      console.log(
+  1743→        "[docx-fill-pdf]",
+  1744→        `  creada nueva celda <td> para FOTO ${slot.photoNum} (no existía celda destino)`
+  1745→      );
+  1746→      slot.targetCell = td;
+  1747→      return td;
+  1748→    }
+  1749→    // Último recurso: usar la propia celda "FOTO N" (limpiándola primero)
+  1750→    console.warn(
+  1751→      "[docx-fill-pdf]",
+  1752→      `  no se pudo crear celda destino para FOTO ${slot.photoNum}, usando celda etiqueta`
+  1753→    );
+  1754→    slot.targetCell = slot.labelCell;
+  1755→    return slot.labelCell;
+  1756→  };
+  1757→
+  1758→  // Construir lista plana de imágenes individuales a partir de los
+  1759→  // campos image e image-gallery. Para image-gallery, deserializamos
+  1760→  // el JSON y emitimos cada imagen como una entrada individual con
+  1761→  // un label tipo "Foto 1", "Foto 2", etc.
+  1762→  type FlatImage = { dataUrl: string; label: string; field: TemplateField };
+  1763→  const flat: FlatImage[] = [];
+  1764→  for (const field of imageFields) {
+  1765→    const raw = submission.data[field.id] ?? "";
+  1766→    if (field.type === "image-gallery") {
+  1767→      // Deserializar JSON array de data URLs
+  1768→      try {
+  1769→        const parsed = JSON.parse(raw);
+  1770→        if (Array.isArray(parsed)) {
+  1771→          parsed.forEach((url, i) => {
+  1772→            if (typeof url === "string" && url.startsWith("data:image/")) {
+  1773→              flat.push({ dataUrl: url, label: `Foto ${i + 1}`, field });
+  1774→            }
+  1775→          });
+  1776→        }
+  1777→      } catch {
+  1778→        /* noop */
+  1779→      }
+  1780→    } else if (raw.startsWith("data:image/")) {
+  1781→      flat.push({ dataUrl: raw, label: field.label, field });
+  1782→    }
+  1783→  }
+  1784→  if (flat.length === 0) return 0;
+  1785→
+  1786→  // Paso 1: matching directo por label (ej: campo "Foto 1" → slot photoNum=1)
+  1787→  for (const img of flat) {
+  1788→    const fieldPhotoNum = parseInt(normalizePhotoLabel(img.label).replace("foto", ""), 10);
+  1789→    if (!fieldPhotoNum) continue;
+  1790→    const slot = slots.find((s) => s.photoNum === fieldPhotoNum && !usedSlots.has(s.photoNum));
+  1791→    if (slot) {
+  1792→      const target = getOrCreateTargetCell(slot);
+  1793→      injectValueIntoCell(target, img.field, img.dataUrl);
+  1794→      usedSlots.add(slot.photoNum);
+  1795→      assigned++;
+  1796→      console.log(
+  1797→        "[docx-fill-pdf]",
+  1798→        `  asignado "${img.label}" → FOTO ${slot.photoNum} (match directo por label)`
+  1799→      );
+  1800→    }
+  1801→  }
+  1802→
+  1803→  // Paso 2: imágenes restantes → asignar al primer slot libre
+  1804→  for (const img of flat) {
+  1805→    const fieldPhotoNum = parseInt(normalizePhotoLabel(img.label).replace("foto", ""), 10);
+  1806→    if (fieldPhotoNum && usedSlots.has(fieldPhotoNum)) continue;
+  1807→    const slot = slots.find((s) => !usedSlots.has(s.photoNum));
+  1808→    if (!slot) {
+  1809→      console.warn(
+  1810→        "[docx-fill-pdf]",
+  1811→        `  no hay más slots FOTO disponibles para "${img.label}"`
+  1812→      );
+  1813→      break;
+  1814→    }
+  1815→    const target = getOrCreateTargetCell(slot);
+  1816→    injectValueIntoCell(target, img.field, img.dataUrl);
+  1817→    usedSlots.add(slot.photoNum);
+  1818→    assigned++;
+  1819→    console.log(
+  1820→      "[docx-fill-pdf]",
+  1821→      `  asignado "${img.label}" → FOTO ${slot.photoNum} (asignación en orden)`
+  1822→    );
+  1823→  }
+  1824→
+  1825→  return assigned;
+  1826→}
+  1827→
+  1828→// ============================================================
+  1829→// Búsqueda de celdas por etiqueta
+  1830→// ============================================================
+  1831→
+  1832→type LabelMatch = {
+  1833→  cell: HTMLTableCellElement;
+  1834→  rowIdx: number;
+  1835→};
+  1836→
+  1837→/**
+  1838→ * Busca celdas cuyo texto (normalizado) coincide con la
+  1839→ * etiqueta del campo. Usa matching tolerante:
+  1840→ *  - Comparación normalizada exacta.
+  1841→ *  - Subcadena en cualquier dirección.
+  1842→ *  - Coincidencia de las primeras N palabras (para typos como
+  1843→ *    "ACITIVDAD" vs "ACTIVIDAD").
+  1844→ */
+  1845→function findCellsMatchingLabel(
+  1846→  root: HTMLElement,
+  1847→  label: string
+  1848→): LabelMatch[] {
+  1849→  const norm = normalizeText(label);
+  1850→  if (!norm) return [];
+  1851→
+  1852→  // Palabras significativas de la etiqueta (ignorando
+  1853→  // conectores comunes)
+  1854→  const stopWords = new Set(["de", "la", "el", "en", "y", "a", "del", "los", "las"]);
+  1855→  const labelWords = norm
+  1856→    .split(/\s+/)
+  1857→    .filter((w) => w.length > 2 && !stopWords.has(w));
+  1858→  // Tomar las primeras 2 palabras significativas como núcleo
+  1859→  const labelCore = labelWords.slice(0, 2).join(" ");
+  1860→  const labelPrefix = norm.split(/\s+/).slice(0, 3).join(" ");
+  1861→
+  1862→  const matches: LabelMatch[] = [];
+  1863→  const cells = Array.from(
+  1864→    root.querySelectorAll("td, th")
+  1865→  ) as HTMLTableCellElement[];
+  1866→
+  1867→  // Calcular rowIdx aproximado contando <tr> previos
+  1868→  for (const cell of cells) {
+  1869→    const text = cell.textContent || "";
+  1870→    const normText = normalizeText(text);
+  1871→    if (!normText) continue;
+  1872→
+  1873→    const rowIdx = getCellRowIndex(cell);
+  1874→
+  1875→    // 1. Coincidencia exacta (normalizada)
+  1876→    if (normText === norm) {
+  1877→      matches.push({ cell, rowIdx });
+  1878→      continue;
+  1879→    }
+  1880→    // 1b. Coincidencia tipo "FOTO N" (maneja typos como "FOTO2")
+  1881→    // Normaliza "FOTO 1", "FOTO1", "foto 1" → "foto1"
+  1882→    const fieldPhoto = normalizePhotoLabel(label);
+  1883→    const cellPhoto = normalizePhotoLabel(text);
+  1884→    if (fieldPhoto && cellPhoto && fieldPhoto === cellPhoto) {
+  1885→      matches.push({ cell, rowIdx });
+  1886→      continue;
+  1887→    }
+  1888→    // 2. La etiqueta es subcadena del texto de la celda
+  1889→    if (normText.includes(norm)) {
+  1890→      matches.push({ cell, rowIdx });
+  1891→      continue;
+  1892→    }
+  1893→    // 3. El texto de la celda es subcadena de la etiqueta
+  1894→    if (norm.includes(normText) && normText.length >= 5) {
+  1895→      matches.push({ cell, rowIdx });
+  1896→      continue;
+  1897→    }
+  1898→    // 4. Coincidencia de prefijo (primeras 3 palabras)
+  1899→    if (labelPrefix && normText.startsWith(labelPrefix)) {
+  1900→      matches.push({ cell, rowIdx });
+  1901→      continue;
+  1902→    }
+  1903→    // 5. Coincidencia de núcleo (primeras 2 palabras significativas)
+  1904→    if (labelCore && normText.includes(labelCore)) {
+  1905→      matches.push({ cell, rowIdx });
+  1906→      continue;
+  1907→    }
+  1908→  }
+  1909→
+  1910→  return matches;
+  1911→}
+  1912→
+  1913→function getCellRowIndex(cell: HTMLTableCellElement): number {
+  1914→  const tr = cell.closest("tr");
+  1915→  if (!tr) return 0;
+  1916→  const table = tr.closest("table");
+  1917→  if (!table) return 0;
+  1918→  const allRows = Array.from(table.querySelectorAll("tr"));
+  1919→  return allRows.indexOf(tr);
+  1920→}
+  1921→
+  1922→// ============================================================
+  1923→// Encontrar la celda destino para inyectar el valor
+  1924→// ============================================================
+  1925→
+  1926→/**
+  1927→ * Dada una celda que contiene la etiqueta, encuentra la celda
+  1928→ * donde debe ir el valor. Estrategia:
+  1929→ *
+  1930→ *   1. Si la siguiente celda en la MISMA fila está vacía,
+  1931→ *      usarla (ej: "TEMA A TRATAR" | <vacío>).
+  1932→ *   2. Si no, buscar en la SIGUIENTE fila una celda cuyas
+  1933→ *      columnas se solapen con las de la etiqueta
+  1934→ *      (ej: fila 1 tiene "LUGAR" en col 0-7; fila 2 tiene
+  1935→ *      <vacío> en col 0-7 → usar esa).
+  1936→ *   3. Si no hay siguiente fila o no hay celda que se solape,
+  1937→ *      devolver null.
+  1938→ */
+  1939→function findTargetCellForLabel(
+  1940→  root: HTMLElement,
+  1941→  tableModels: TableModels,
+  1942→  match: LabelMatch
+  1943→): HTMLTableCellElement | null {
+  1944→  const table = match.cell.closest("table") as HTMLTableElement | null;
+  1945→  if (!table) return null;
+  1946→  const model = tableModels.get(table);
+  1947→  if (!model) return null;
+  1948→
+  1949→  // Posición de columna de la celda etiqueta
+  1950→  const labelCellInfo = model.cells.find((c) => c.el === match.cell);
+  1951→  if (!labelCellInfo) return null;
+  1952→
+  1953→  // Estrategia 1: siguiente celda vacía en la misma fila
+  1954→  const sameRowCells = model.cells
+  1955→    .filter(
+  1956→      (c) =>
+  1957→        c.rowIdx === labelCellInfo.rowIdx &&
+  1958→        c.colStart >= labelCellInfo.colEnd
+  1959→    )
+  1960→    .sort((a, b) => a.colStart - b.colStart);
+  1961→
+  1962→  for (const c of sameRowCells) {
+  1963→    if (isEmptyCell(c.el)) {
+  1964→      return c.el;
+  1965→    }
+  1966→  }
+  1967→
+  1968→  // Estrategia 2: celda en la siguiente fila que se solape
+  1969→  const nextRowIdx = labelCellInfo.rowIdx + 1;
+  1970→  const nextRowCells = model.cells
+  1971→    .filter((c) => c.rowIdx === nextRowIdx)
+  1972→    .sort((a, b) => a.colStart - b.colStart);
+  1973→
+  1974→  // Buscar celda cuyo rango de columnas se solape con el de
+  1975→  // la etiqueta (al menos 1 columna en común)
+  1976→  for (const c of nextRowCells) {
+  1977→    const overlap = Math.min(c.colEnd, labelCellInfo.colEnd) -
+  1978→      Math.max(c.colStart, labelCellInfo.colStart);
+  1979→    if (overlap > 0 && isEmptyCell(c.el)) {
+  1980→      return c.el;
+  1981→    }
+  1982→  }
+  1983→
+  1984→  // Estrategia 3: si la etiqueta ocupa toda la fila (colStart=0,
+  1985→  // colEnd=ancho total), usar la primera celda de la siguiente
+  1986→  // fila
+  1987→  if (labelCellInfo.colStart === 0 && nextRowCells.length > 0) {
+  1988→    const firstEmpty = nextRowCells.find((c) => isEmptyCell(c.el));
+  1989→    if (firstEmpty) return firstEmpty.el;
+  1990→  }
+  1991→
+  1992→  return null;
+  1993→}
+  1994→
+  1995→function isEmptyCell(cell: HTMLTableCellElement): boolean {
+  1996→  const text = (cell.textContent || "").replace(/\s/g, "");
+  1997→  // También considerar vacío si solo tiene <br> o <p></p>
+  1998→  const hasImg = cell.querySelector("img");
+  1999→  return text.length === 0 && !hasImg;
+  2000→}
+
+[showing lines 1-2000 of 3367; use offset=2001 with limit to continue reading]

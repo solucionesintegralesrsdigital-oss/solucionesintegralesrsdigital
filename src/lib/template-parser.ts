@@ -1703,11 +1703,68 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       return { ...f, type: "month-year" as FieldType };
     }
     // Evidencias fotográficas → image-gallery con maxImages=4
-    if (f.type === "image-gallery") {
+    // (Solo para documentos que NO sean Acta CCL/COPASST — esos usan
+    // 4 campos individuales tipo "image" llamados "Foto 1".."Foto 4",
+    // añadidos en el bloque isActaCCL más abajo.)
+    if (f.type === "image-gallery" && !isActaCCL) {
       return { ...f, maxImages: f.maxImages ?? 4 };
     }
     return f;
   });
+
+  // Para Acta CCL/COPASST: reemplazar el campo image-gallery
+  // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
+  // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
+  // tomar una foto o subir una imagen independiente.
+  if (isActaCCL) {
+    // Filtrar cualquier campo image-gallery o cuyo label sea
+    // "Evidencias fotográficas" (lo añade el parser general).
+    enriched = enriched.filter((f) => {
+      if (f.type === "image-gallery") return false;
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (lbl.startsWith("evidencias") && (lbl.includes("fotogra") || lbl.includes("foto"))) {
+        return false;
+      }
+      return true;
+    });
+    // Añadir 4 campos image individuales (solo si no existían ya).
+    // Si el parser ya detectó 4 campos "Foto N" (porque el DOCX los
+    // traía explícitamente), no los duplicamos.
+    const fotoLabels = ["Foto 1", "Foto 2", "Foto 3", "Foto 4"];
+    for (const fotoLabel of fotoLabels) {
+      const normFoto = fotoLabel
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const exists = enriched.some((f) => {
+        const lbl = f.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        return lbl === normFoto && f.type === "image";
+      });
+      if (!exists) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: fotoLabel,
+          type: "image" as FieldType,
+          required: false,
+        });
+      }
+    }
+  }
 
   // Para "Objetivo de la Reunión" y "Desarrollo de la Reunión": los
   // convertimos en tipo "notepad" y les asignamos como defaultValue el
@@ -1936,10 +1993,24 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         const l = norm(f.label);
         return l === "proxima reunion";
       },
-      // 17. EVIDENCIAS FOTOGRAFICAS
+      // 17. EVIDENCIAS FOTOGRÁFICAS → ahora son 4 campos "Foto 1".."Foto 4"
+      //     (tipo image individual). Los ordenamos en orden numérico.
       (f) => {
+        if (f.type !== "image") return false;
         const l = norm(f.label);
-        return l.startsWith("evidencias") && (l.includes("fotogra") || l.includes("foto"));
+        // Acepta "foto 1", "foto 2", "foto 3", "foto 4"
+        return /^foto\s+[1-4]$/.test(l);
+      },
+      // 18. Cualquier campo "Evidencias fotográficas" remanente (image-gallery)
+      //     o cualquier otra imagen suelta que no sea "Foto N".
+      (f) => {
+        if (f.type === "image-gallery") return true;
+        const l = norm(f.label);
+        return (
+          f.type === "image" &&
+          !/^foto\s+[1-4]$/.test(l) &&
+          (l.startsWith("evidencias") || l.includes("fotogra") || l.includes("foto"))
+        );
       },
     ];
 

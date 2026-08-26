@@ -1,0 +1,2002 @@
+     1→// ============================================================
+     2→// R&S DIGITAL - Parser de plantillas
+     3→// Detecta automáticamente los campos de un formulario a partir
+     4→// del contenido de un documento subido (PDF, DOCX, TXT, MD, CSV).
+     5→//
+     6→// Reglas clave:
+     7→//   1. Los TÍTULOS del documento (FORMATO DE…, ACTA DE…, etc.) NO
+     8→//      se convierten en campos.
+     9→//   2. Los ENCABEZADOS DE SECCIÓN (DATOS DEL RESPONSABLE, INFORMACIÓN
+    10→//      DEL EVENTO, PARTICIPANTES EN LA REUNIÓN, MIEMBROS DEL COMITÉ,
+    11→//      INVITADOS A LA REUNIÓN, etc.) NO se convierten en campos.
+    12→//      Se detectan mirando si la siguiente línea no vacía es otra
+    13→//      etiqueta o un encabezado (en cuyo caso esta línea es un título
+    14→//      agrupador).
+    15→//   3. Las TABLAS DE PARTICIPANTES (N° | NOMBRE | CÉDULA | CARGO |
+    16→//      FIRMA con filas de datos) se detectan y se devuelven como un
+    17→//      único campo de tipo "participants" con las columnas halladas.
+    18→//   4. Las REJILLAS DE ETIQUETAS REPETIDAS (típicas de actas con varios
+    19→//      firmantes dispuestos en columnas: "Firma: Firma: / Nombre:
+    20→//      Nombre: / Cargo: Cargo:" repetido N veces) se detectan y se
+    21→//      devuelven como un campo "participants" por grupo (usando como
+    22→//      etiqueta el título de sección más cercano, p.ej. "Miembros del
+    23→//      Comité" o "Invitados a la reunión").
+    24→// ============================================================
+    25→
+    26→import type { FieldType, TemplateField } from "./types";
+    27→
+    28→export type ParseResult = {
+    29→  fields: TemplateField[];
+    30→  extractedText: string;
+    31→  source: string; // "pdf" | "docx" | "text" | "unknown"
+    32→  warnings: string[];
+    33→};
+    34→
+    35→/**
+    36→ * Información de posición de una línea de texto extraída del PDF.
+    37→ * Coordenadas en puntos PDF (origen abajo-izquierda, eje Y hacia arriba).
+    38→ * `page` es 1-indexado.
+    39→ */
+    40→export type TextLinePosition = {
+    41→  page: number;
+    42→  x: number; // coordenada X del primer char de la línea
+    43→  y: number; // coordenada Y de la línea
+    44→  width: number; // ancho aproximado de la línea
+    45→  height: number; // alto aproximado de la línea
+    46→};
+    47→
+    48→/**
+    49→ * Mapa de etiqueta normalizada → posición en el PDF.
+    50→ * Lo usamos para superponer los valores diligenciados sobre el PDF original.
+    51→ * La clave es la línea de texto (post-normalización) tal como aparecía en el PDF.
+    52→ */
+    53→export type PositionMap = Record<string, TextLinePosition>;
+    54→
+    55→// ------------------------------------------------------------
+    56→// Extracción de texto según el tipo de archivo
+    57→// ------------------------------------------------------------
+    58→
+    59→async function extractTextFromFile(file: File): Promise<{
+    60→  text: string;
+    61→  source: ParseResult["source"];
+    62→  warnings: string[];
+    63→  positions: PositionMap;
+    64→}> {
+    65→  const name = file.name.toLowerCase();
+    66→  const type = file.type.toLowerCase();
+    67→  const warnings: string[] = [];
+    68→
+    69→  // --- PDF ---
+    70→  if (type === "application/pdf" || name.endsWith(".pdf")) {
+    71→    try {
+    72→      const { text, positions } = await extractPdfText(file);
+    73→      if (!text.trim()) {
+    74→        warnings.push(
+    75→          "No se pudo extraer texto del PDF. Puede ser un documento escaneado (imagen). En ese caso los campos deben agregarse manualmente."
+    76→        );
+    77→      }
+    78→      return { text, source: "pdf", warnings, positions };
+    79→    } catch (err) {
+    80→      console.error("[parser] PDF error:", err);
+    81→      warnings.push(
+    82→        "No se pudo procesar el PDF. Puedes agregar los campos manualmente."
+    83→      );
+    84→      return { text: "", source: "pdf", warnings, positions: {} };
+    85→    }
+    86→  }
+    87→
+    88→  // --- DOCX ---
+    89→  if (
+    90→    type ===
+    91→      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    92→    name.endsWith(".docx")
+    93→  ) {
+    94→    try {
+    95→      const text = await extractDocxText(file);
+    96→      return { text, source: "docx", warnings, positions: {} };
+    97→    } catch (err) {
+    98→      console.error("[parser] DOCX error:", err);
+    99→      warnings.push(
+   100→        "No se pudo procesar el DOCX. Puedes agregar los campos manualmente."
+   101→      );
+   102→      return { text: "", source: "docx", warnings, positions: {} };
+   103→    }
+   104→  }
+   105→
+   106→  // --- Texto plano ---
+   107→  if (
+   108→    type.startsWith("text/") ||
+   109→    name.endsWith(".txt") ||
+   110→    name.endsWith(".md") ||
+   111→    name.endsWith(".csv")
+   112→  ) {
+   113→    const text = await file.text();
+   114→    return { text, source: "text", warnings, positions: {} };
+   115→  }
+   116→
+   117→  // --- Imagen (sin OCR) ---
+   118→  if (type.startsWith("image/")) {
+   119→    warnings.push(
+   120→      "Las imágenes no se pueden analizar automáticamente. Agrega los campos manualmente."
+   121→    );
+   122→    return { text: "", source: "unknown", warnings, positions: {} };
+   123→  }
+   124→
+   125→  // --- Otros ---
+   126→  warnings.push(
+   127→    "Tipo de archivo no soportado para detección automática. Agrega los campos manualmente."
+   128→  );
+   129→  return { text: "", source: "unknown", warnings, positions: {} };
+   130→}
+   131→
+   132→// ------------------------------------------------------------
+   133→// PDF: usa pdfjs-dist cargado dinámicamente
+   134→// ------------------------------------------------------------
+   135→async function extractPdfText(file: File): Promise<{
+   136→  text: string;
+   137→  positions: PositionMap;
+   138→}> {
+   139→  // En Node/SSR usar el build "legacy" (sin DOMMatrix).
+   140→  // En el navegador usar el build principal.
+   141→  const isBrowser = typeof window !== "undefined" && typeof window.DOMMatrix !== "undefined";
+   142→  const pdfjsLib: any = isBrowser
+   143→    ? await import("pdfjs-dist")
+   144→    : await import("pdfjs-dist/legacy/build/pdf.mjs");
+   145→
+   146→  // Worker desde CDN (mismo versión que la librería instalada)
+   147→  // Solo necesario en el navegador.
+   148→  if (isBrowser) {
+   149→    pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+   150→  } else {
+   151→    // En Node: importar directamente el worker handler para evitar el worker
+   152→    try {
+   153→      const workerModule: any = await import(
+   154→        "pdfjs-dist/legacy/build/pdf.worker.mjs"
+   155→      );
+   156→      pdfjsLib.GlobalWorkerOptions.workerPort = workerModule;
+   157→    } catch {
+   158→      /* noop */
+   159→    }
+   160→    if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
+   161→      pdfjsLib.GlobalWorkerOptions.workerSrc = "data:application/javascript,";
+   162→    }
+   163→  }
+   164→
+   165→  const arrayBuffer = await file.arrayBuffer();
+   166→  const loadingTask = pdfjsLib.getDocument({
+   167→    data: new Uint8Array(arrayBuffer),
+   168→    isEvalSupported: false,
+   169→    useSystemFonts: true,
+   170→    ...(isBrowser ? {} : { disableWorker: true }),
+   171→  });
+   172→  const pdf = await loadingTask.promise;
+   173→
+   174→  let fullText = "";
+   175→  const positions: PositionMap = {};
+   176→  for (let i = 1; i <= pdf.numPages; i++) {
+   177→    const page = await pdf.getPage(i);
+   178→    const viewport = page.getViewport({ scale: 1 });
+   179→    const content = await page.getTextContent();
+   180→    let lastY: number | null = null;
+   181→    let line = "";
+   182→    let lineX: number | null = null;
+   183→    let lineY: number | null = null;
+   184→    let lineWidth = 0;
+   185→    let lineHeightVal = 0;
+   186→    const lines: string[] = [];
+   187→    const flushLine = () => {
+   188→      if (line.trim()) {
+   189→        lines.push(line.trim());
+   190→        // Guardar la posición de la línea (en coords PDF: origen abajo-izquierda)
+   191→        // pdfjs devuelve coords en sistema del viewport (origen arriba-izquierda).
+   192→        // Convertimos a coords PDF restando Y de la altura del viewport.
+   193→        if (lineX !== null && lineY !== null) {
+   194→          const pdfY = viewport.height - lineY;
+   195→          // Clave: la línea normalizada tal cual aparece en el texto
+   196→          const key = line.trim();
+   197→          // Solo guardar la primera ocurrencia (si la etiqueta se repite,
+   198→          // el campo ya se deduplica por label, así que está bien).
+   199→          if (!positions[key]) {
+   200→            positions[key] = {
+   201→              page: i,
+   202→              x: lineX,
+   203→              y: pdfY,
+   204→              width: lineWidth,
+   205→              height: lineHeightVal || 12,
+   206→            };
+   207→          }
+   208→        }
+   209→      }
+   210→      line = "";
+   211→      lineX = null;
+   212→      lineY = null;
+   213→      lineWidth = 0;
+   214→      lineHeightVal = 0;
+   215→    };
+   216→    for (const item of content.items as any[]) {
+   217→      if (!item.str) continue;
+   218→      const y = item.transform?.[5];
+   219→      const x = item.transform?.[4];
+   220→      const h = item.height ?? 12;
+   221→      const w = item.width ?? 0;
+   222→      if (lastY === null) {
+   223→        lastY = y;
+   224→      }
+   225→      if (y !== lastY && line.trim()) {
+   226→        flushLine();
+   227→        lastY = y;
+   228→      }
+   229→      if (lineX === null && x !== undefined) lineX = x;
+   230→      if (lineY === null && y !== undefined) lineY = y;
+   231→      line += item.str;
+   232→      lineWidth += w;
+   233→      lineHeightVal = Math.max(lineHeightVal, h);
+   234→      if (item.hasEOL) {
+   235→        flushLine();
+   236→        lastY = null;
+   237→      }
+   238→    }
+   239→    flushLine();
+   240→    fullText += lines.join("\n") + "\n";
+   241→  }
+   242→  return { text: fullText, positions };
+   243→}
+   244→
+   245→// ------------------------------------------------------------
+   246→// DOCX: usa mammoth cargado dinámicamente
+   247→// ------------------------------------------------------------
+   248→async function extractDocxText(file: File): Promise<string> {
+   249→  const mammoth: any = await import("mammoth");
+   250→  const arrayBuffer = await file.arrayBuffer();
+   251→  // Mammoth acepta `buffer` en Node y `arrayBuffer` en browser bundle.
+   252→  const result = await mammoth.extractRawText({ arrayBuffer }).catch(() =>
+   253→    mammoth.extractRawText({ buffer: arrayBuffer })
+   254→  );
+   255→  return result.value || "";
+   256→}
+   257→
+   258→// ============================================================
+   259→// Utilidades de detección
+   260→// ============================================================
+   261→
+   262→/** Limpia una etiqueta detectada: quita numeración, prefijos, etc. */
+   263→function cleanLabel(raw: string): string {
+   264→  let s = raw.trim();
+   265→  // Quitar numeración inicial: "1.", "1)", "a)", "a.-", "•", "-", "*"
+   266→  s = s.replace(/^\s*(?:\d{1,3}[.)]\s*|[a-zA-Z][.)]\s*|[•\-*]\s*)+/, "");
+   267→  // Quitar prefijos comunes: "Ingrese", "Digite", "Escriba", "Registre", "Indique"
+   268→  s = s.replace(
+   269→    /^(?:ingrese|digite|escriba|registre|indique|diligencie|coloque)\s+(el|la|los|las|su|tus)?\s*/i,
+   270→    ""
+   271→  );
+   272→  // Quitar asteriscos de obligatorio
+   273→  s = s.replace(/\*+\s*$/, "").trim();
+   274→  // Quitar ":" final si quedó
+   275→  s = s.replace(/[:\s]+$/, "").trim();
+   276→  // Capitalizar primera letra
+   277→  if (s.length > 0) {
+   278→    s = s.charAt(0).toUpperCase() + s.slice(1);
+   279→  }
+   280→  return s;
+   281→}
+   282→
+   283→/** Infiere el tipo de campo según el texto de la etiqueta. */
+   284→function inferType(label: string): FieldType {
+   285→  // Normalizar: quitar acentos, lower, colapsar espacios
+   286→  // (algunos PDFs mangle los caracteres acentuados: Teléfono→TelØfono, etc.)
+   287→  const raw = label.toLowerCase();
+   288→  const l = raw
+   289→    .normalize("NFD")
+   290→    .replace(/[\u0300-\u036f]/g, "") // quitar diacríticos estándar
+   291→    .replace(/[^a-z0-9\s]/g, " ") // cualquier otro símbolo raro → espacio
+   292→    .replace(/\s+/g, " ")
+   293→    .trim();
+   294→  const c = l.replace(/\s+/g, "");
+   295→  // "test" prueba contra versión con espacios y compacta
+   296→  // "testExact" exige coincidencia exacta (palabra completa)
+   297→  const test = (rx: RegExp) => rx.test(l) || rx.test(c);
+   298→  const testWord = (word: string) =>
+   299→    new RegExp(`(^|\\s)${word}(\\s|$)`).test(l) ||
+   300→    new RegExp(`(^|\\s)${word}(\\s|$)`).test(c);
+   301→  // testStart: la etiqueta empieza con la palabra indicada (para "telefono", "tel")
+   302→  const testStart = (word: string) =>
+   303→    new RegExp(`^${word}`).test(l) || new RegExp(`^${word}`).test(c);
+   304→
+   305→  // --- Foto / Imagen: debe ir primero, ya que "foto" no debe caer en textarea ---
+   306→  // Detecta "foto", "fotografia", "imagen", "image", "picture", "photo"
+   307→  // Si el label sugiere múltiples fotos (como "Evidencias fotográficas"),
+   308→  // lo devolvemos como "image-gallery" en lugar de "image".
+   309→  if (
+   310→    testWord("evidencias") &&
+   311→    (testWord("foto") || testWord("fotografia") || testWord("fotograficas"))
+   312→  ) {
+   313→    return "image-gallery";
+   314→  }
+   315→  if (
+   316→    testWord("foto") ||
+   317→    testWord("fotografia") ||
+   318→    testWord("imagen") ||
+   319→    testWord("image") ||
+   320→    testWord("picture") ||
+   321→    testWord("photo") ||
+   322→    test(/(foto|imagen|image|picture|photo)/)
+   323→  ) {
+   324→    return "image";
+   325→  }
+   326→
+   327→  // --- Tipo de Reunión: select con Ordinaria/Extraordinaria ---
+   328→  // Debe ir antes que "tipo" genérico (que cae en textarea).
+   329→  if (
+   330→    (testWord("tipo") && testWord("reunion")) ||
+   331→    test(/(tipodereunion|tiporeunion)/)
+   332→  ) {
+   333→    return "select";
+   334→  }
+   335→
+   336→  // --- Firma: debe ir primero, ya que "firma" no debe caer en textarea ---
+   337→  // Detecta "firma", "firmar", "firmante", "rubrica", "signature"
+   338→  if (
+   339→    testWord("firma") ||
+   340→    testWord("firmar") ||
+   341→    testWord("firmante") ||
+   342→    testWord("rubrica") ||
+   343→    testWord("signature") ||
+   344→    test(/(firm)/)
+   345→  ) {
+   346→    return "signature";
+   347→  }
+   348→
+   349→  // --- Hora / Tiempo: distinto de fecha ---
+   350→  // "hora inicio", "hora fin", "hora", "tiempo"
+   351→  // debe verificarse ANTES que "fecha" porque algunos textos traen
+   352→  // "Fecha y Hora" y queremos que "hora" se quede como tiempo.
+   353→  if (
+   354→    testWord("hora") ||
+   355→    testWord("tiempo") ||
+   356→    test(/(horainicio|horafin|horaini|horafin)/)
+   357→  ) {
+   358→    return "time";
+   359→  }
+   360→
+   361→  // --- Responsable: siempre texto largo, según requisito del usuario.
+   362→  //     Debe ir ANTES que la regla de "actividad" para que
+   363→  //     "Responsable de actividad" sea textarea y no activity.
+   364→  if (testWord("responsable")) {
+   365→    return "textarea";
+   366→  }
+   367→
+   368→  if (testWord("correo") || testWord("email") || test(/(electr)/)) return "email";
+   369→
+   370→  // --- Teléfono: aceptar "tel" como prefijo (telefono, telefono, tel)
+   371→  //     o como palabra completa (tel, celular, movil, whatsapp, contacto) ---
+   372→  if (
+   373→    testStart("tel") || // telefono, teléfono, tel, teléfono
+   374→    testWord("tel") ||
+   375→    testWord("celular") ||
+   376→    testWord("movil") ||
+   377→    testWord("whatsapp") ||
+   378→    testWord("contacto")
+   379→  )
+   380→    return "tel";
+   381→
+   382→  // --- Fecha: solo "fecha", NO "dia" suelto (que coincidiría con "Diaz") ---
+   383→  if (testWord("fecha")) return "date";
+   384→
+   385→  if (
+   386→    test(
+   387→      /(numero|cantidad|valor|precio|total|monto|porcentaje|costo|saldo|cuota|documento|identific|cedula)/
+   388→    )
+   389→  )
+   390→    return "number";
+   391→  if (
+   392→    test(/(empresa|compania|razonsocial|nit|proveedor|contratista|cliente)/)
+   393→  )
+   394→    return "company";
+   395→  if (test(/(actividad|proceso|tarea|proyecto|operacion|servicio)/))
+   396→    return "activity";
+   397→
+   398→  // --- Texto largo: descripción, observaciones, cargo, etc. ---
+   399→  //     ("responsable" ya se manejó arriba.)
+   400→  if (
+   401→    test(
+   402→      /(descrip|observ|comenta|detalle|justific|notas|resumen|explic|novedad|anteced|objetivo|tema|tematic|dirigid|lugar|cargo|tipo)/
+   403→    )
+   404→  )
+   405→    return "textarea";
+   406→
+   407→  return "text";
+   408→}
+   409→
+   410→/** Detecta si la etiqueta sugiere campo obligatorio. */
+   411→function inferRequired(label: string): boolean {
+   412→  return /\*/.test(label) || /\(obligatorio\)/i.test(label);
+   413→}
+   414→
+   415→/** Normaliza el texto extraído. */
+   416→function normalizeText(text: string): string {
+   417→  return text
+   418→    .replace(/\r\n?/g, "\n")
+   419→    .replace(/[ \t]+/g, " ")
+   420→    .replace(/\n{3,}/g, "\n\n")
+   421→    .replace(/\u00A0/g, " ")
+   422→    .trim();
+   423→}
+   424→
+   425→// ------------------------------------------------------------
+   426→// Detección de TÍTULes y ENCABEZADOS DE SECCIÓN (para omitirlos)
+   427→// ------------------------------------------------------------
+   428→
+   429→/**
+   430→ * Palabras/frases que indican que la línea es un TÍTULO de documento
+   431→ * o un ENCABEZADO DE SECCIÓN (no un campo a diligenciar).
+   432→ */
+   433→const TITLE_PATTERNS: RegExp[] = [
+   434→  // Títulos de documento
+   435→  /^(formato\s+(de\s+)?|acta\s+(de\s+)?|informe\s+(de\s+)?|registro\s+(de\s+)?|formulario\s+(de\s+)?|ficha\s+(de\s+)?|control\s+(de\s+)?|planilla\s+(de\s+)?|lista\s+(de\s+)?|encuesta\s+(de\s+)?)/i,
+   436→  // Encabezados de sección típicos
+   437→  /^(datos\s+(del|de\s+la|de\s+los|de\s+las|generales))/i,
+   438→  /^(informaci[oó]n\s+(del|de\s+la|de\s+los|de\s+las|general))/i,
+   439→  /^(secci[oó]n\s+)/i,
+   440→  /^(datos\s+del\s+(responsable|evento|proyecto|cliente|asistente|participante|proveedor))/i,
+   441→  /^(datos\s+de\s+la\s+(empresa|actividad|inspecci[oó]n|visita|capacitaci[oó]n|reuni[oó]n))/i,
+   442→  /^(informaci[oó]n\s+(complementaria|adicional|del\s+evento|de\s+la\s+actividad))/i,
+   443→  /^(deta(lles|lles\s+del\s+evento))/i,
+   444→  // Encabezados de sección de PARTICIPANTES (títulos agrupadores
+   445→  // que NO deben convertirse en campos). Estas líneas sí se usan
+   446→  // como ETIQUETA del bloque "participants" que les sigue.
+   447→  /^(participantes|miembros|invitados|asistentes|firmantes)\b/i,
+   448→  /^(lista\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+   449→  /^(relaci[oó]n\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+   450→];
+   451→
+   452→/** ¿La línea parece un título o encabezado de sección por su contenido? */
+   453→function looksLikeTitle(line: string): boolean {
+   454→  const s = line.trim();
+   455→  if (!s) return false;
+   456→  // Coincidencia directa con patrones de título
+   457→  for (const rx of TITLE_PATTERNS) {
+   458→    if (rx.test(s)) return true;
+   459→  }
+   460→  return false;
+   461→}
+   462→
+   463→/** ¿Es una línea de cabecera numérica de tabla? (N°, Nº, N°.) */
+   464→function isNumberHeader(line: string): boolean {
+   465→  return /^(n\s*°\s*\.?|n\s*º\s*\.?|n[oó]\.?\s*|no\.?\s*)$/i.test(line.trim());
+   466→}
+   467→
+   468→/**
+   469→ * ¿Es una cabecera típica de tabla de PARTICIPANTES?
+   470→ * Estas cabeceras se convertirán en columnas de un campo "participants"
+   471→ * en vez de en campos individuales.
+   472→ */
+   473→const PARTICIPANT_COLUMN_HINTS = [
+   474→  "NOMBRES Y APELLIDOS",
+   475→  "NOMBRE Y APELLIDO",
+   476→  "NOMBRES",
+   477→  "APELLIDOS",
+   478→  "NOMBRE COMPLETO",
+   479→  "NOMBRE",
+   480→  "APELLIDO",
+   481→  "CEDULA",
+   482→  "CÉDULA",
+   483→  "DOCUMENTO",
+   484→  "IDENTIFICACION",
+   485→  "IDENTIFICACIÓN",
+   486→  "CARGO",
+   487→  "ROL",
+   488→  "EMPRESA",
+   489→  "DEPENDENCIA",
+   490→  "AREA",
+   491→  "ÁREA",
+   492→  "EMAIL",
+   493→  "CORREO",
+   494→  "TELEFONO",
+   495→  "TELÉFONO",
+   496→  "CELULAR",
+   497→  "CONTACTO",
+   498→  "FIRMA",
+   499→  "RUBRICA",
+   500→  "RÚBRICA",
+   501→  "ASISTENCIA",
+   502→  "OBSERVACIONES",
+   503→];
+   504→
+   505→/** Devuelve true si la línea es una cabecera típica de tabla de participantes. */
+   506→function isParticipantColumnHeader(line: string): boolean {
+   507→  const upper = line.trim().toUpperCase();
+   508→  if (!upper) return false;
+   509→  if (isNumberHeader(line)) return true;
+   510→  // Coincidencia exacta o seguida de espacio (no queremos que "NOMBRES DEL RESPONSABLE" caiga aquí)
+   511→  return PARTICIPANT_COLUMN_HINTS.some(
+   512→    (h) => upper === h || upper.startsWith(h + " ") || upper === h + ":"
+   513→  );
+   514→}
+   515→
+   516→/** ¿Es una fila de tabla con datos pre-existentes (un número solo, típico de "N°")? */
+   517→function isTableNumberRow(line: string): boolean {
+   518→  return /^\d{1,4}$/.test(line.trim());
+   519→}
+   520→
+   521→/** ¿Es una fila de tabla con datos pre-existentes (N° seguido de texto)? */
+   522→function isParticipantDataRow(line: string): boolean {
+   523→  const s = line.trim();
+   524→  // "1  Juan Pérez  12345678  Operario" — empieza con número y tiene texto
+   525→  if (/^\d{1,4}\s+\S/.test(s)) return true;
+   526→  // Solo un número (caso en que cada celda quedó en su propia línea)
+   527→  if (/^\d{1,4}$/.test(s)) return true;
+   528→  return false;
+   529→}
+   530→
+   531→/** Palabras reservadas que NO deben convertirse en campos (títulos principales). */
+   532→const BLACKLIST_EXACT_TITLES = new Set([
+   533→  "FORMATO",
+   534→  "FORMATO DE INSPECCION",
+   535→  "FORMATO DE INSPECCIÓN",
+   536→  "FORMATO DE ASISTENCIA",
+   537→  "FORMATO DE ASISTENCIA GENERAL",
+   538→  "FORMATO DE CAPACITACION",
+   539→  "FORMATO DE CAPACITACIÓN",
+   540→  "FORMATO DE REUNION",
+   541→  "FORMATO DE REUNIÓN",
+   542→  "ACTA DE REUNION",
+   543→  "ACTA DE REUNIÓN",
+   544→  "ACTA DE ASISTENCIA",
+   545→  "ACTA DE CAPACITACION",
+   546→  "ACTA DE CAPACITACIÓN",
+   547→  "INFORMACION DILIGENCIADA",
+   548→  "INFORMACIÓN DILIGENCIADA",
+   549→  "INFORMACION GENERAL",
+   550→  "INFORMACIÓN GENERAL",
+   551→]);
+   552→
+   553→/** ¿La línea es un título principal de documento que debe omitirse siempre? */
+   554→function isBlacklistedTitle(line: string): boolean {
+   555→  const upper = line.trim().toUpperCase();
+   556→  if (!upper) return false;
+   557→  if (BLACKLIST_EXACT_TITLES.has(upper)) return true;
+   558→  for (const t of BLACKLIST_EXACT_TITLES) {
+   559→    if (upper === t || upper.startsWith(t + " ")) return true;
+   560→  }
+   561→  return false;
+   562→}
+   563→
+   564→// ------------------------------------------------------------
+   565→// Patrones de coincidencia de campos
+   566→// ------------------------------------------------------------
+   567→
+   568→/** ¿La línea parece una opción marcada con underscore? (Capacitación____) */
+   569→function matchCheckboxOption(line: string): { label: string } | null {
+   570→  const m = line.match(/^([A-Za-zÀ-ÿ0-9\s]{2,40}?)_{2,}$/);
+   571→  if (m) {
+   572→    const label = m[1].trim();
+   573→    if (label.length >= 2 && label.length <= 40) {
+   574→      return { label };
+   575→    }
+   576→  }
+   577→  return null;
+   578→}
+   579→
+   580→/** ¿La línea es "Etiqueta:" con o sin underscore? */
+   581→function matchLabelColon(
+   582→  line: string
+   583→): { label: string; optionsRaw?: string } | null {
+   584→  // "Etiqueta: ____"
+   585→  let m = line.match(/^([^:\n*]{2,80}?):\s*_{2,}\s*$/);
+   586→  if (m) return { label: m[1] };
+   587→  // "Etiqueta: A / B / C" (opciones)
+   588→  m = line.match(/^([^:\n*]{2,80}?):\s*([^:\n]{3,120})$/);
+   589→  if (m) {
+   590→    return { label: m[1], optionsRaw: m[2].trim() };
+   591→  }
+   592→  // "Etiqueta:" solo
+   593→  m = line.match(/^([^:\n*]{2,80}?):\s*$/);
+   594→  if (m) return { label: m[1] };
+   595→  // "Etiqueta: [____]" o "(____)"
+   596→  m = line.match(/^([^:\n*]{2,80}?):\s*[\[\(]\s*_{0,}\s*[\]\)]\s*$/);
+   597→  if (m) return { label: m[1] };
+   598→  return null;
+   599→}
+   600→
+   601→/** ¿La línea es un encabezado de sección sin colon? (TODO MAYÚSCULAS o Title Case) */
+   602→function matchHeaderLine(line: string): string | null {
+   603→  const s = line.trim();
+   604→  if (s.length < 3 || s.length > 60) return null;
+   605→  // No debe contener números sueltos
+   606→  if (/^\d+$/.test(s)) return null;
+   607→  // No debe ser un párrafo (con puntuación interna)
+   608→  if (/[.]\s+[A-Z]/.test(s)) return null;
+   609→  // No debe contener ":" (esos los maneja matchLabelColon)
+   610→  if (s.includes(":")) return null;
+   611→  // No debe contener guiones bajos solos
+   612→  if (/^_{2,}$/.test(s)) return null;
+   613→  // No debe ser un correo/URL
+   614→  if (/@|https?:\/\//i.test(s)) return null;
+   615→
+   616→  // ¿Todo mayúsculas con letras y espacios?
+   617→  const isAllCaps = /^[A-ZÁÉÍÓÚÑ0-9\s°]+$/.test(s);
+   618→  // ¿Title Case (cada palabra empieza con mayúscula)?
+   619→  const isTitleCase =
+   620→    /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ0-9]*(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ0-9]*)*$/.test(s) ||
+   621→    /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ0-9]*(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]+){0,4}$/.test(s);
+   622→
+   623→  if (isAllCaps || isTitleCase) {
+   624→    // Filtrar títulos principales de documento (FORMATO…)
+   625→    if (isBlacklistedTitle(s)) return null;
+   626→    // Filtrar títulos por patrón ("DATOS DEL…", "INFORMACIÓN DE…", etc.)
+   627→    if (looksLikeTitle(s)) return null;
+   628→    return s;
+   629→  }
+   630→  return null;
+   631→}
+   632→
+   633→/** Intenta parsear opciones separadas por "/" o "," */
+   634→function tryParseOptions(value: string): string[] | null {
+   635→  const cleaned = value.trim();
+   636→  if (/^[^/\n]{1,40}(?:\s*\/\s*[^/\n]{1,40}){1,5}$/.test(cleaned)) {
+   637→    const parts = cleaned
+   638→      .split("/")
+   639→      .map((p) => p.trim())
+   640→      .filter((p) => p.length > 0 && p.length <= 40 && !/[_\.\-]{3,}/.test(p));
+   641→    if (parts.length >= 2 && parts.length <= 6) return parts;
+   642→  }
+   643→  if (/^[^,\n]{1,30}(?:\s*,\s*[^,\n]{1,30}){1,5}$/.test(cleaned)) {
+   644→    const parts = cleaned
+   645→      .split(",")
+   646→      .map((p) => p.trim())
+   647→      .filter((p) => p.length > 0 && p.length <= 30 && !/[_\.\-]{3,}/.test(p));
+   648→    if (parts.length >= 2 && parts.length <= 6) return parts;
+   649→  }
+   650→  return null;
+   651→}
+   652→
+   653→// ------------------------------------------------------------
+   654→// Detección de bloque de participantes
+   655→// ------------------------------------------------------------
+   656→
+   657→/**
+   658→ * Intenta consumir un bloque de tabla de participantes a partir de `startIdx`.
+   659→ * Devuelve { columns, nextIdx } si lo detecta, o null si no.
+   660→ *
+   661→ * Estructura que detecta:
+   662→ *   - Cabeceras separadas por líneas vacías (caso DOCX):
+   663→ *       N°
+   664→ *       NOMBRE Y APELLIDO
+   665→ *       CEDULA
+   666→ *       CARGO
+   667→ *       FIRMA
+   668→ *       1
+   669→ *       Anaya ...
+   670→ *       70529855
+   671→ *       2
+   672→ *       ...
+   673→ *   - Cabeceras en una sola línea separadas por 2+ espacios o "|":
+   674→ *       N°  NOMBRE  CÉDULA  CARGO  FIRMA
+   675→ *       1   Juan    123     Op     ___
+   676→ *       2   María   456     Op     ___
+   677→ *
+   678→ * Criterios de parada de la fase de datos:
+   679→ *   - Una etiqueta con ":"
+   680→ *   - Una opción con underscore ("Palabra____")
+   681→ *   - Una línea que parece un encabezado NO listado como columna
+   682→ *   - Una línea muy larga (>80 chars, párrafo)
+   683→ */
+   684→function tryParseParticipantBlock(
+   685→  lines: string[],
+   686→  startIdx: number
+   687→): { columns: string[]; nextIdx: number } | null {
+   688→  const collected: string[] = [];
+   689→
+   690→  // ---- Fase 1: recolectar cabeceras ----
+   691→  // Avanzamos saltando líneas vacías. Cualquier línea que sea cabecera
+   692→  // de participante se agrega. Si vemos una línea que NO es cabecera,
+   693→  // terminamos la fase 1.
+   694→  let i = startIdx;
+   695→  let firstNonHeaderIdx = -1;
+   696→
+   697→  // Caso especial: varias cabeceras en la misma línea (separadas por 2+ espacios o "|")
+   698→  const firstLine = lines[startIdx].trim();
+   699→  const sameLineParts = firstLine
+   700→    .split(/\s{2,}|\s*\|\s*/)
+   701→    .map((s) => s.trim())
+   702→    .filter(Boolean);
+   703→  if (sameLineParts.length >= 2 && sameLineParts.every(isParticipantColumnHeader)) {
+   704→    for (const p of sameLineParts) {
+   705→      const clean = p.replace(/[:]+$/, "").trim();
+   706→      if (clean && !collected.includes(clean)) collected.push(clean);
+   707→    }
+   708→    i = startIdx + 1;
+   709→  } else {
+   710→    // Cabeceras en líneas separadas (posiblemente con líneas vacías entre ellas)
+   711→    while (i < lines.length) {
+   712→      const trimmed = lines[i].trim();
+   713→      if (!trimmed) {
+   714→        i++;
+   715→        continue;
+   716→      }
+   717→      if (isParticipantColumnHeader(trimmed)) {
+   718→        const clean = trimmed.replace(/[:]+$/, "").trim();
+   719→        if (clean && !collected.includes(clean)) collected.push(clean);
+   720→        i++;
+   721→      } else {
+   722→        firstNonHeaderIdx = i;
+   723→        break;
+   724→      }
+   725→    }
+   726→  }
+   727→
+   728→  if (collected.length < 2) return null;
+   729→
+   730→  // ---- Fase 2: consumir filas de datos ----
+   731→  // Saltamos líneas vacías. Cualquier línea que no sea una señal de parada
+   732→  // se considera dato y se consume.
+   733→  if (firstNonHeaderIdx === -1) {
+   734→    // Consumimos todo hasta el final sin encontrar más cabeceras.
+   735→    // Probablemente era un bloque de sólo cabeceras (raro). Lo aceptamos
+   736→    // sólo si vimos al menos una fila de datos después.
+   737→    // Como no hay datos, mejor rechazar.
+   738→    // Pero si el documento termina justo después de las cabeceras, sí lo
+   739→    // aceptamos (tabla vacía para que el usuario la diligencie).
+   740→    return { columns: collected, nextIdx: i };
+   741→  }
+   742→
+   743→  i = firstNonHeaderIdx;
+   744→  let sawData = false;
+   745→  while (i < lines.length) {
+   746→    const trimmed = lines[i].trim();
+   747→    if (!trimmed) {
+   748→      i++;
+   749→      continue;
+   750→    }
+   751→    // Señales de parada:
+   752→    if (matchLabelColon(trimmed)) break;
+   753→    if (matchCheckboxOption(trimmed)) break;
+   754→    if (trimmed.length > 80) break;
+   755→    if (looksLikeTitle(trimmed)) break;
+   756→    if (isBlacklistedTitle(trimmed)) break;
+   757→    // ALL CAPS que NO es cabecera de participante → probablemente
+   758→    // una nueva sección (ej: "OBSERVACIONES", "ANEXOS").
+   759→    // OJO: NO romper con Title Case, que son típicamente nombres de personas.
+   760→    // OJO: Tampoco romper con números solos ("1", "70529855") que son datos.
+   761→    const hasUpper = /[A-ZÁÉÍÓÚÑ]/.test(trimmed);
+   762→    const hasLower = /[a-záéíóúñ]/.test(trimmed);
+   763→    if (hasUpper && !hasLower && !isParticipantColumnHeader(trimmed)) {
+   764→      break;
+   765→    }
+   766→    // Si no es señal de parada, lo consumimos como dato
+   767→    sawData = true;
+   768→    i++;
+   769→  }
+   770→
+   771→  // Si no vimos ningún dato después de las cabeceras, probablemente no era
+   772→  // una tabla de participantes real. Aun así lo aceptamos: el usuario
+   773→  // puede querer una tabla vacía para diligenciar.
+   774→  void sawData;
+   775→
+   776→  return { columns: collected, nextIdx: i };
+   777→}
+   778→
+   779→// ------------------------------------------------------------
+   780→// ¿La siguiente línea no vacía parece indicar que `headerLine` es
+   781→// un título de sección (no un campo)?
+   782→// ------------------------------------------------------------
+   783→
+   784→/**
+   785→ * Determina si una línea que coincide con matchHeaderLine() es en realidad
+   786→ * un ENCABEZADO DE SECCIÓN (debe omitirse) y no un campo.
+   787→ *
+   788→ * Criterio: si la siguiente línea no vacía también parece:
+   789→ *   - una etiqueta con ":" (campo de formulario con valor a un lado), o
+   790→ *   - una opción con underscore (Capacitación____),
+   791→ * entonces la línea actual es un TÍTULO AGRUPADOR, no un campo.
+   792→ *
+   793→ * Si la siguiente es OTRO encabezado sin colon, NO es un divisor:
+   794→ * son dos campos consecutivos (caso típico: TEMA A TRATAR / TEMATICA / LUGAR).
+   795→ */
+   796→function isSectionDivider(lines: string[], idx: number): boolean {
+   797→  for (let j = idx + 1; j < lines.length; j++) {
+   798→    const next = lines[j].trim();
+   799→    if (!next) continue;
+   800→    if (matchLabelColon(next)) return true;
+   801→    if (matchCheckboxOption(next)) return true;
+   802→    // Cualquier otra cosa (otro header, párrafo, dato, etc.) → NO es divisor
+   803→    return false;
+   804→  }
+   805→  return false;
+   806→}
+   807→
+   808→// ============================================================
+   809→// Detección de REJILLA DE ETIQUETAS REPETIDAS
+   810→// (varios participantes listados como "Firma: Firma: / Nombre:
+   811→//  Nombre: / Cargo: Cargo:" repetido N veces en columnas)
+   812→// ============================================================
+   813→
+   814→/**
+   815→ * Palabras base que identifican etiquetas típicas de un participante.
+   816→ * Se usan para detectar rejillas donde la misma etiqueta se repite
+   817→ * varias veces (una por cada participante) en la misma línea.
+   818→ */
+   819→const PARTICIPANT_LABEL_BASES = [
+   820→  "firma",
+   821→  "firmante",
+   822→  "rubrica",
+   823→  "nombre",
+   824→  "apellido",
+   825→  "cargo",
+   826→  "rol",
+   827→  "funcion",
+   828→  "cedula",
+   829→  "documento",
+   830→  "identificacio",
+   831→  "email",
+   832→  "correo",
+   833→  "telefono",
+   834→  "celular",
+   835→  "contacto",
+   836→  "empresa",
+   837→  "dependencia",
+   838→  "area",
+   839→  "sede",
+   840→  "asistencia",
+   841→  "observacione",
+   842→  "nota",
+   843→];
+   844→
+   845→/** Normaliza una etiqueta para comparación (lowercase, sin acentos). */
+   846→function normalizeLabel(s: string): string {
+   847→  return s
+   848→    .toLowerCase()
+   849→    .normalize("NFD")
+   850→    .replace(/[\u0300-\u036f]/g, "")
+   851→    .trim();
+   852→}
+   853→
+   854→/** ¿La etiqueta parece referirse a un dato de participante? */
+   855→function isParticipantLabel(label: string): boolean {
+   856→  const n = normalizeLabel(label);
+   857→  if (!n) return false;
+   858→  return PARTICIPANT_LABEL_BASES.some((base) => n.startsWith(base));
+   859→}
+   860→
+   861→/**
+   862→ * Extrae todas las "etiqueta:" que aparezcan al inicio de una palabra
+   863→ * en la línea. Devuelve un array de etiquetas (sin el ":"), en orden
+   864→ * de aparición.
+   865→ *
+   866→ * Ejemplos:
+   867→ *   "Firma: Firma:"                                → ["Firma", "Firma"]
+   868→ *   "Cargo en el comité: Cargo en el comité:"      → ["Cargo en el comité", "Cargo en el comité"]
+   869→ *   "Nombre: Juan Pérez"                           → ["Nombre"]
+   870→ *   "Hola mundo"                                   → []
+   871→ */
+   872→function extractLabelColonTokens(line: string): string[] {
+   873→  const tokens: string[] = [];
+   874→  const rx = /\b([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{1,40}?):/g;
+   875→  let m: RegExpExecArray | null;
+   876→  while ((m = rx.exec(line)) !== null) {
+   877→    const label = m[1].trim();
+   878→    if (label.length >= 2 && label.length <= 50) {
+   879→      tokens.push(label);
+   880→    }
+   881→  }
+   882→  return tokens;
+   883→}
+   884→
+   885→/**
+   886→ * Patrones que identifican títulos de sección relacionados con
+   887→ * participantes (PARTICIPANTES, MIEMBROS, INVITADOS, ASISTENTES,
+   888→ * FIRMANTES, LISTA DE…, RELACIÓN DE…). Se usan para detectar el
+   889→ * título que sirve como etiqueta del bloque "participants" que le
+   890→ * sigue.
+   891→ */
+   892→const PARTICIPANT_SECTION_TITLE_PATTERNS: RegExp[] = [
+   893→  /^(participantes|miembros|invitados|asistentes|firmantes)\b/i,
+   894→  /^(lista\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+   895→  /^(relaci[oó]n\s+de\s+(participantes|asistentes|invitados|miembros|firmantes))\b/i,
+   896→];
+   897→
+   898→/** ¿La línea es un título de sección de participantes? */
+   899→function isParticipantSectionTitle(line: string): boolean {
+   900→  const s = line.trim();
+   901→  if (!s) return false;
+   902→  return PARTICIPANT_SECTION_TITLE_PATTERNS.some((rx) => rx.test(s));
+   903→}
+   904→
+   905→/**
+   906→ * Busca hacia atrás el título de sección de participantes más cercano
+   907→ * que preceda a la posición `endIdx`. Devuelve el texto del título o
+   908→ * null si no encuentra ninguno en las últimas ~10 líneas no vacías.
+   909→ *
+   910→ * Se detiene (devolviendo null) si encuentra primero una etiqueta de
+   911→ * campo (con colon) u opción con underscore, porque eso significa que
+   912→ * el título no era inmediatamente precedente.
+   913→ */
+   914→function findPrecedingParticipantSectionTitle(
+   915→  lines: string[],
+   916→  endIdx: number
+   917→): string | null {
+   918→  let nonEmptySeen = 0;
+   919→  for (let j = endIdx - 1; j >= 0; j--) {
+   920→    const t = lines[j].trim();
+   921→    if (!t) continue;
+   922→    nonEmptySeen++;
+   923→    if (nonEmptySeen > 10) return null;
+   924→    // Si vemos una etiqueta de campo u opción, no seguimos buscando:
+   925→    // el título habría estado después de esta línea.
+   926→    if (matchLabelColon(t)) return null;
+   927→    if (matchCheckboxOption(t)) return null;
+   928→    // Si es un título de sección de participantes, lo usamos.
+   929→    if (isParticipantSectionTitle(t)) return t;
+   930→  }
+   931→  return null;
+   932→}
+   933→
+   934→/**
+   935→ * Intenta consumir un bloque de participantes que está estructurado
+   936→ * como una REJILLA DE ETIQUETAS REPETIDAS (típico de actas de reunión
+   937→ * con varios firmantes dispuestos en columnas).
+   938→ *
+   939→ * Estructura que detecta (tras normalizeText):
+   940→ *   "Firma: Firma:"
+   941→ *   "Nombre: Nombre:"
+   942→ *   "Cargo en el comité: Cargo en el comité:"
+   943→ *   ( ... líneas vacías ... )
+   944→ *   "Firma: Firma:"
+   945→ *   "Nombre: Nombre:"
+   946→ *   "Cargo en el comité: Cargo en el comité:"
+   947→ *   ( ... )
+   948→ *
+   949→ * Criterios:
+   950→ *   - La primera línea tiene 2+ tokens "etiqueta:".
+   951→ *   - Al menos uno de los tokens es una etiqueta de participante.
+   952→ *   - Y además: o bien hay 2 tokens idénticos (p.ej. "Firma: Firma:"),
+   953→ *     o bien todos los tokens son etiquetas de participante.
+   954→ *
+   955→ * El bloque se extiende consumiendo líneas consecutivas que también
+   956→ * tengan tokens de participante. Se detiene al encontrar un título de
+   957→ * sección, una etiqueta ajena, o una línea demasiado larga.
+   958→ *
+   959→ * Devuelve { columns, nextIdx } si detecta la rejilla, o null si no.
+   960→ * Las columnas se devuelven con las de FIRMA al final (orden natural
+   961→ * para una tabla de participantes: Nombre, Cargo, ..., Firma).
+   962→ */
+   963→function tryParseLabelGrid(
+   964→  lines: string[],
+   965→  startIdx: number
+   966→): { columns: string[]; nextIdx: number } | null {
+   967→  const firstLine = lines[startIdx];
+   968→  const firstTokens = extractLabelColonTokens(firstLine);
+   969→  if (firstTokens.length < 2) return null;
+   970→
+   971→  const participantTokens = firstTokens.filter(isParticipantLabel);
+   972→  if (participantTokens.length === 0) return null;
+   973→
+   974→  // Aceptamos la línea si hay 2+ tokens idénticos (caso "Firma: Firma:")
+   975→  // o si TODOS los tokens son etiquetas de participante (caso "Nombre: Apellido:").
+   976→  const hasTwoIdentical = firstTokens.some(
+   977→    (t, idx) => firstTokens.indexOf(t) !== idx
+   978→  );
+   979→  const allParticipant = participantTokens.length === firstTokens.length;
+   980→  if (!hasTwoIdentical && !allParticipant) return null;
+   981→
+   982→  const columns: string[] = [];
+   983→  const seen = new Set<string>();
+   984→  const addColumn = (label: string) => {
+   985→    const key = normalizeLabel(label);
+   986→    if (!seen.has(key)) {
+   987→      seen.add(key);
+   988→      // Capitalizar primera letra para presentación consistente.
+   989→      const cap =
+   990→        label.charAt(0).toUpperCase() + label.slice(1);
+   991→      columns.push(cap);
+   992→    }
+   993→  };
+   994→  for (const t of firstTokens) addColumn(t);
+   995→
+   996→  let i = startIdx + 1;
+   997→  let consecutiveEmpty = 0;
+   998→  while (i < lines.length) {
+   999→    const t = lines[i].trim();
+  1000→    if (!t) {
+  1001→      consecutiveEmpty++;
+  1002→      // Tras normalizeText lo normal es 0-1 líneas vacías; permitimos
+  1003→      // hasta 5 por si el documento trae más separación.
+  1004→      if (consecutiveEmpty > 5) break;
+  1005→      i++;
+  1006→      continue;
+  1007→    }
+  1008→    consecutiveEmpty = 0;
+  1009→
+  1010→    // Señales de parada:
+  1011→    if (isParticipantSectionTitle(t)) break;
+  1012→    if (looksLikeTitle(t)) break;
+  1013→    if (isBlacklistedTitle(t)) break;
+  1014→    if (t.length > 100) break;
+  1015→
+  1016→    const tokens = extractLabelColonTokens(t);
+  1017→    // Si no hay tokens, no es parte de la rejilla → parar
+  1018→    if (tokens.length === 0) break;
+  1019→    // Si ningún token es etiqueta de participante → parar
+  1020→    if (!tokens.some(isParticipantLabel)) break;
+  1021→
+  1022→    for (const tok of tokens) addColumn(tok);
+  1023→    i++;
+  1024→  }
+  1025→
+  1026→  // Reordenar columnas: las de FIRMA/RÚBRICA van al final.
+  1027→  const sigRx = /firma|rubrica|rúbrica|signature/i;
+  1028→  const reordered = [
+  1029→    ...columns.filter((c) => !sigRx.test(c)),
+  1030→    ...columns.filter((c) => sigRx.test(c)),
+  1031→  ];
+  1032→
+  1033→  return { columns: reordered, nextIdx: i };
+  1034→}
+  1035→
+  1036→// ------------------------------------------------------------
+  1037→// API pública
+  1038→// ------------------------------------------------------------
+  1039→
+  1040→export async function parseTemplateFields(file: File): Promise<ParseResult> {
+  1041→  const { text, source, warnings, positions } = await extractTextFromFile(file);
+  1042→  const normalized = normalizeText(text);
+  1043→
+  1044→  if (!normalized.trim()) {
+  1045→    return {
+  1046→      fields: [],
+  1047→      extractedText: text,
+  1048→      source,
+  1049→      warnings,
+  1050→    };
+  1051→  }
+  1052→
+  1053→  const fields: TemplateField[] = [];
+  1054→  const seenLabels = new Set<string>();
+  1055→  const dedupeKey = (s: string) =>
+  1056→    s
+  1057→      .toLowerCase()
+  1058→      .normalize("NFD")
+  1059→      .replace(/[\u0300-\u036f]/g, "")
+  1060→      .trim();
+  1061→  const addField = (
+  1062→    labelRaw: string,
+  1063→    type?: FieldType,
+  1064→    options?: string[],
+  1065→    columns?: string[]
+  1066→  ): boolean => {
+  1067→    const label = cleanLabel(labelRaw);
+  1068→    if (label.length < 2 || label.length > 80) return false;
+  1069→    if (/^\d+$/.test(label)) return false;
+  1070→    const key = dedupeKey(label);
+  1071→    if (seenLabels.has(key)) return false;
+  1072→
+  1073→    // Buscar la posición de la etiqueta en el PDF original.
+  1074→    // Probamos varias claves porque el "labelRaw" puede no coincidir
+  1075→    // exactamente con la línea del PDF (p.ej. "Nombre:" vs "Nombre").
+  1076→    let position: TemplateField["position"] | undefined;
+  1077→    if (positions && Object.keys(positions).length > 0) {
+  1078→      const candidates = [
+  1079→        labelRaw.trim(),
+  1080→        labelRaw.trim().replace(/[:]+$/, "").trim(),
+  1081→        label + ":",
+  1082→        label,
+  1083→      ];
+  1084→      for (const c of candidates) {
+  1085→        if (c && positions[c]) {
+  1086→          position = positions[c];
+  1087→          break;
+  1088→        }
+  1089→      }
+  1090→    }
+  1091→
+  1092→    fields.push({
+  1093→      id: crypto.randomUUID(),
+  1094→      label,
+  1095→      type: type ?? inferType(label),
+  1096→      required: inferRequired(labelRaw),
+  1097→      options,
+  1098→      columns,
+  1099→      position,
+  1100→    });
+  1101→    seenLabels.add(key);
+  1102→    return true;
+  1103→  };
+  1104→
+  1105→  const lines = normalized.split("\n");
+  1106→  let i = 0;
+  1107→
+  1108→  while (i < lines.length) {
+  1109→    const line = lines[i].trim();
+  1110→
+  1111→    if (!line) {
+  1112→      i++;
+  1113→      continue;
+  1114→    }
+  1115→
+  1116→    // 1) ¿Título principal de documento? (FORMATO…, ACTA…)
+  1117→    if (isBlacklistedTitle(line)) {
+  1118→      i++;
+  1119→      continue;
+  1120→    }
+  1121→
+  1122→    // 2) ¿Título por patrón? (DATOS DEL…, INFORMACIÓN DE…)
+  1123→    if (looksLikeTitle(line)) {
+  1124→      i++;
+  1125→      continue;
+  1126→    }
+  1127→
+  1128→    // 3) ¿Es "Etiqueta: ..." con o sin opciones?
+  1129→    //    Se verifica ANTES que isParticipantColumnHeader para que las
+  1130→    //    etiquetas con ":" (como "Observaciones:", "Firma:") se traten
+  1131→    //    como campos normales y no como columnas de tabla de participantes.
+  1132→    const colonMatch = matchLabelColon(line);
+  1133→    if (colonMatch) {
+  1134→      // Si trae opciones en la misma línea ("A / B / C"), usar esas
+  1135→      if (colonMatch.optionsRaw) {
+  1136→        const opts = tryParseOptions(colonMatch.optionsRaw);
+  1137→        if (opts && opts.length >= 2) {
+  1138→          addField(colonMatch.label, "select", opts);
+  1139→          i++;
+  1140→          continue;
+  1141→        }
+  1142→        addField(colonMatch.label);
+  1143→        i++;
+  1144→        continue;
+  1145→      }
+  1146→      // Peek-ahead: ¿las siguientes líneas son opciones tipo "Palabra____"?
+  1147→      let peekIdx = i + 1;
+  1148→      while (peekIdx < lines.length && !lines[peekIdx].trim()) peekIdx++;
+  1149→      const firstPeekOpt =
+  1150→        peekIdx < lines.length
+  1151→          ? matchCheckboxOption(lines[peekIdx].trim())
+  1152→          : null;
+  1153→      if (firstPeekOpt) {
+  1154→        const opts: string[] = [firstPeekOpt.label];
+  1155→        i = peekIdx + 1;
+  1156→        while (i < lines.length) {
+  1157→          const next = lines[i].trim();
+  1158→          if (!next) {
+  1159→            const nextNext = (lines[i + 1] ?? "").trim();
+  1160→            const m2 = nextNext ? matchCheckboxOption(nextNext) : null;
+  1161→            if (m2) {
+  1162→              i += 2;
+  1163→              opts.push(m2.label);
+  1164→              continue;
+  1165→            }
+  1166→            break;
+  1167→          }
+  1168→          const m2 = matchCheckboxOption(next);
+  1169→          if (m2) {
+  1170→            opts.push(m2.label);
+  1171→            i++;
+  1172→            continue;
+  1173→          }
+  1174→          break;
+  1175→        }
+  1176→        const uniqueOpts: string[] = [];
+  1177→        const seenOpts = new Set<string>();
+  1178→        for (const o of opts) {
+  1179→          const k = dedupeKey(o);
+  1180→          if (!seenOpts.has(k)) {
+  1181→            seenOpts.add(k);
+  1182→            uniqueOpts.push(o);
+  1183→          }
+  1184→        }
+  1185→        addField(colonMatch.label, "select", uniqueOpts);
+  1186→        continue;
+  1187→      }
+  1188→      // Sin opciones → campo simple
+  1189→      addField(colonMatch.label);
+  1190→      i++;
+  1191→      continue;
+  1192→    }
+  1193→
+  1194→    // 4) ¿Es una REJILLA DE ETIQUETAS DE PARTICIPANTES?
+  1195→    //    (varios "Firma: Firma: / Nombre: Nombre: / Cargo: Cargo:"
+  1196→    //    repetidos, típico de actas con varios firmantes dispuestos
+  1197→    //    en columnas). Se detecta ANTES que matchCheckboxOption y
+  1198→    //    del bloque tabular porque estas líneas tienen varios ":"
+  1199→    //    y no encajan en matchLabelColon.
+  1200→    const labelGrid = tryParseLabelGrid(lines, i);
+  1201→    if (labelGrid) {
+  1202→      const sectionTitle = findPrecedingParticipantSectionTitle(lines, i);
+  1203→      const fieldLabel = sectionTitle ?? "Participantes";
+  1204→      addField(fieldLabel, "participants", undefined, labelGrid.columns);
+  1205→      i = labelGrid.nextIdx;
+  1206→      continue;
+  1207→    }
+  1208→
+  1209→    // 6) ¿Es una opción con underscore? (Capacitación____)
+  1210→    const optMatch = matchCheckboxOption(line);
+  1211→    if (optMatch) {
+  1212→      const groupStartIdx = i;
+  1213→      const opts: string[] = [optMatch.label];
+  1214→      i++;
+  1215→      while (i < lines.length) {
+  1216→        const next = lines[i].trim();
+  1217→        if (!next) {
+  1218→          const nextNext = (lines[i + 1] ?? "").trim();
+  1219→          const m2 = nextNext ? matchCheckboxOption(nextNext) : null;
+  1220→          if (m2) {
+  1221→            i += 2;
+  1222→            opts.push(m2.label);
+  1223→            continue;
+  1224→          }
+  1225→          break;
+  1226→        }
+  1227→        const m2 = matchCheckboxOption(next);
+  1228→        if (m2) {
+  1229→          opts.push(m2.label);
+  1230→          i++;
+  1231→          continue;
+  1232→        }
+  1233→        break;
+  1234→      }
+  1235→      // Buscar la etiqueta del campo: mirar hacia atrás a la última
+  1236→      // línea no vacía ANTES del inicio del grupo
+  1237→      let label = "";
+  1238→      for (let j = groupStartIdx - 1; j >= 0; j--) {
+  1239→        const prev = lines[j].trim();
+  1240→        if (prev) {
+  1241→          if (prev.includes(":")) {
+  1242→            label = prev.replace(/[:]+$/, "").trim();
+  1243→          } else if (prev.length > 3 && prev.length < 60) {
+  1244→            label = prev.replace(/[:]+$/, "").trim();
+  1245→          }
+  1246→          break;
+  1247→        }
+  1248→      }
+  1249→      if (!label) label = "Opción";
+  1250→      const uniqueOpts: string[] = [];
+  1251→      const seenOpts = new Set<string>();
+  1252→      for (const o of opts) {
+  1253→        const k = dedupeKey(o);
+  1254→        if (!seenOpts.has(k)) {
+  1255→          seenOpts.add(k);
+  1256→          uniqueOpts.push(o);
+  1257→        }
+  1258→      }
+  1259→      addField(label, "select", uniqueOpts);
+  1260→      continue;
+  1261→    }
+  1262→
+  1263→    // 7) ¿Inicio de bloque de participantes?
+  1264→    //    Sólo lo intentamos si la línea actual es una cabecera de
+  1265→    //    participante Y la siguiente línea no vacía también lo es o es
+  1266→    //    un dato numerado. Si no se forma un bloque, cae a la regla 8
+  1267→    //    (matchHeaderLine) para ver si es un campo normal.
+  1268→    if (isParticipantColumnHeader(line)) {
+  1269→      // Buscar la siguiente línea no vacía
+  1270→      let peekIdx = i + 1;
+  1271→      while (peekIdx < lines.length && !lines[peekIdx].trim()) peekIdx++;
+  1272→      const nextNonEmpty = peekIdx < lines.length ? lines[peekIdx].trim() : "";
+  1273→
+  1274→      const sameLineHeaders = line
+  1275→        .split(/\s{2,}|\s*\|\s*/)
+  1276→        .map((p) => p.trim())
+  1277→        .filter((p) => p && isParticipantColumnHeader(p));
+  1278→
+  1279→      const looksLikeBlock =
+  1280→        sameLineHeaders.length >= 2 ||
+  1281→        isParticipantColumnHeader(nextNonEmpty) ||
+  1282→        isParticipantDataRow(nextNonEmpty);
+  1283→
+  1284→      if (looksLikeBlock) {
+  1285→        const block = tryParseParticipantBlock(lines, i);
+  1286→        if (block) {
+  1287→          addField("Participantes", "participants", undefined, block.columns);
+  1288→          i = block.nextIdx;
+  1289→          continue;
+  1290→        }
+  1291→      }
+  1292→      // Si no es un bloque de participantes, NO la omitimos:
+  1293→      // cae a la regla 8 (matchHeaderLine).
+  1294→    }
+  1295→
+  1296→    // 7b) ¿Es fila de datos numerados suelta? (1, 2, 3...)
+  1297→    //     (Datos fuera de un bloque de participantes — los omitimos.)
+  1298→    if (isTableNumberRow(line)) {
+  1299→      i++;
+  1300→      continue;
+  1301→    }
+  1302→
+  1303→    // 8) ¿Es un encabezado de sección sin colon? (TEMA A TRATAR, LUGAR, ...)
+  1304→    //    PERO sólo si NO es un divisor de sección (su siguiente línea no vacía
+  1305→    //    no debe ser otra etiqueta/encabezado).
+  1306→    const header = matchHeaderLine(line);
+  1307→    if (header) {
+  1308→      if (isSectionDivider(lines, i)) {
+  1309→        // Es un título agrupador → omitir
+  1310→        i++;
+  1311→        continue;
+  1312→      }
+  1313→      addField(header);
+  1314→      i++;
+  1315→      continue;
+  1316→    }
+  1317→
+  1318→    // Otros: ignorar
+  1319→    i++;
+  1320→  }
+  1321→
+  1322→  // Limitar a 40 campos para evitar ruido excesivo
+  1323→  const limited = fields.slice(0, 40);
+  1324→
+  1325→  if (limited.length === 0) {
+  1326→    warnings.push(
+  1327→      "No se detectaron campos automáticamente. Puedes agregarlos manualmente."
+  1328→    );
+  1329→  }
+  1330→
+  1331→  // Post-procesamiento específico para plantillas tipo "Acta CCL":
+  1332→  //   - Tipo de Reunión → select con opciones ["Ordinaria", "Extraordinaria"]
+  1333→  //     y defaultValue = "Ordinaria".
+  1334→  //   - Objetivo de la Reunión → tipo "notepad" con defaultValue = texto
+  1335→  //     pre-rellenado del DOCX (hasta el siguiente encabezado).
+  1336→  //   - Desarrollo de la Reunión → tipo "notepad" con defaultValue = texto
+  1337→  //     pre-rellenado del DOCX.
+  1338→  //   - Tabla de actividades → un único campo "activities-table" con columnas
+  1339→  //     Actividad (select), Responsable (text), Mes ejecución (month-year),
+  1340→  //     Estado (select Abierta/Cerrada).
+  1341→  //   - image-gallery → maxImages = 4.
+  1342→
+  1343→  // Filtrar campos espurios que el parser detectó como campos individuales
+  1344→  // pero que en realidad son: cabeceras de sección (no campos), datos de la
+  1345→  // tabla de actividades, o cabeceras de columnas.
+  1346→  const SPURIOUS_LABELS: RegExp[] = [
+  1347→    // Sección de verificación de asistencia (no es campo, es cabecera)
+  1348→    /^verificacion\s+de\s+asistencia\s+integrantes/i,
+  1349→    // "Verificación de los asistentes del comité y quórum" es una viñeta
+  1350→    // del Objetivo de la Reunión, NO un campo a diligenciar.
+  1351→    /^verificacion\s+de\s+los\s+asistentes\s+del\s+comite/i,
+  1352→    // Cabeceras de columnas de la tabla de actividades
+  1353→    /^actividad$/i,
+  1354→    /^responsable$/i,
+  1355→    /^estado$/i,
+  1356→    /^mes\s+de\s+ejecucion/i,
+  1357→    // Cabeceras de columnas de la tabla de temas
+  1358→    /^tema$/i,
+  1359→    /^aspecto\s+para\s+revisar/i,
+  1360→    /^revisado$/i,
+  1361→    /^observaciones?$/i,
+  1362→    // Valores de la tabla de actividades (datos del DOCX, no campos a diligenciar)
+  1363→    /^abierta$/i,
+  1364→    /^cerrada$/i,
+  1365→    /^proxima\s+reunion\s+del\s+ccl/i,
+  1366→    /^proxima\s+reunion\s+del\s+copasst/i,
+  1367→    /^proxima\s+reunion/i,
+  1368→    /^capacitacion\s+al\s+ccl/i,
+  1369→    /^capacitacion\s+al\s+copasst/i,
+  1370→    /^registro\s+de\s+indicadores/i,
+  1371→    /^proponer\s+acciones\s+preventivas/i,
+  1372→    /^seguimiento\s+a\s+(proposiciones|la\s+vigencia|los\s+casos)/i,
+  1373→    /^seguimiento\s+a\s+proposiciones\s+y\s+varios/i,
+  1374→    // Nombres de meses/años sueltos que vienen como datos de la tabla
+  1375→    /^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\s+\d{4}$/i,
+  1376→    /^septiembre\s+de\s+\d{4}$/i,
+  1377→    // Marcas de casilla "X"
+  1378→    /^x$/i,
+  1379→    // Soluciones Integrales / CCL (valores de responsable en el DOCX)
+  1380→    /^ccl\s*[-–]/i,
+  1381→    /^soluciones\s+integrales/i,
+  1382→    // "Próxima reunión del CCL" también como valor
+  1383→    /^ccl\s+soluciones/i,
+  1384→    // NOTA: "Compromisos próxima reunión" NO se filtra aquí porque lo
+  1385→    // creamos nosotros como campo activities-table más abajo. El parser
+  1386→    // general podría detectar el label original del DOCX y duplicarlo;
+  1387→    // por eso en el bloque isActaCCL filtramos específicamente esa
+  1388→    // versión "text" antes de añadir la nuestra.
+  1389→    // Temas y subtemas detectados como campos individuales (los parseamos
+  1390→    // específicamente en extractTopicsFromText y los ponemos en el
+  1391→    // campo topics-table).
+  1392→    /^clima\s+intralaboral/i,
+  1393→    /^comunicacion\s+y\s+convivencia/i,
+  1394→    /^acoso\s+laboral/i,
+  1395→    /^gestion\s+del\s+ccl/i,
+  1396→    /^evaluacion\s+de\s+la\s+percepcion/i,
+  1397→    /^analisis\s+de\s+las\s+relaciones/i,
+  1398→    /^revision\s+de\s+los\s+canales/i,
+  1399→    /^identificacion\s+de\s+(posibles|oportunidades)/i,
+  1400→    /^verificacion\s+de\s+practicas/i,
+  1401→    /^verificacion\s+de\s+la\s+existencia/i,
+  1402→    /^revision\s+del\s+registro/i,
+  1403→    /^seguimiento\s+a\s+las\s+acciones/i,
+  1404→    /^seguimiento\s+al\s+cumplimiento/i,
+  1405→    /^verificacion\s+de\s+las\s+condiciones/i,
+  1406→    // COPASST: temas de la tabla de temas detectados como campos individuales
+  1407→    /^gestion\s+de\s+riesgos/i,
+  1408→    /^comunicacion\s+preventiva/i,
+  1409→    /^accidentalidad$/i,
+  1410→    /^lecciones\s+aprendidas/i,
+  1411→    /^ausentismo\s+y\s+salud/i,
+  1412→    /^item$/i,
+  1413→    // COPASST: textos del Desarrollo que el parser detecta como campos
+  1414→    /^verificacion\s+del\s+quorum/i,
+  1415→    /^lectura\s+revision\s+y\s+aprobacion/i,
+  1416→    /^acto\s+seguido/i,
+  1417→  ];
+  1418→
+  1419→  let enriched = limited.filter((f) => {
+  1420→    const lbl = f.label
+  1421→      .toLowerCase()
+  1422→      .normalize("NFD")
+  1423→      .replace(/[\u0300-\u036f]/g, "")
+  1424→      .replace(/[^a-z0-9\s]/g, " ")
+  1425→      .replace(/\s+/g, " ")
+  1426→      .trim();
+  1427→    return !SPURIOUS_LABELS.some((rx) => rx.test(lbl));
+  1428→  });
+  1429→
+  1430→  // Detectar si el documento es un Acta (CCL o COPASST) por el texto.
+  1431→  // Buscamos: "Comité Convivencia Laboral", "CCL", "COPASST",
+  1432→  // "Comité Paritario", "N° acta" o "Tipo de Reunión".
+  1433→  const isActaCCL = /n\s*°\s*acta/i.test(text.slice(0, 2000)) ||
+  1434→    /comite\s+convivencia/i.test(text.slice(0, 5000)) ||
+  1435→    /tipo\s+de\s+reunion/i.test(text.slice(0, 2000)) ||
+  1436→    /\bccl\b/i.test(text.slice(0, 5000)) ||
+  1437→    /copasst/i.test(text.slice(0, 5000)) ||
+  1438→    /comite\s+paritario/i.test(text.slice(0, 5000));
+  1439→  // Detectar si es COPASST específicamente (para usar labels correctos)
+  1440→  const isCopasst = /copasst/i.test(text.slice(0, 5000)) ||
+  1441→    /comite\s+paritario/i.test(text.slice(0, 5000));
+  1442→
+  1443→  // Detectar si el documento tiene cabeceras de tabla de actividades
+  1444→  // (Actividad, Responsable, etc.) ANTES de filtrarlas.
+  1445→  const hasActivityTableHeader = limited.some((f) => {
+  1446→    const lbl = f.label
+  1447→      .toLowerCase()
+  1448→      .normalize("NFD")
+  1449→      .replace(/[\u0300-\u036f]/g, "")
+  1450→      .replace(/[^a-z0-9\s]/g, " ")
+  1451→      .replace(/\s+/g, " ")
+  1452→      .trim();
+  1453→    return (
+  1454→      lbl === "actividad" ||
+  1455→      lbl === "responsable" ||
+  1456→      lbl === "estado" ||
+  1457→      lbl === "mes de ejecucion"
+  1458→    );
+  1459→  });
+  1460→
+  1461→  if (hasActivityTableHeader || isActaCCL) {
+  1462→    // Tabla de actividades (compromisos de la reunión actual):
+  1463→    // 5 filas pre-rellenadas con las actividades estándar.
+  1464→    // Usamos actividades de CCL o COPASST según el documento.
+  1465→    const defaultActivities = isCopasst
+  1466→      ? [
+  1467→          { actividad: "Próxima reunión del COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1468→          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1469→          { actividad: "Capacitación al COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1470→          { actividad: "Registro de indicadores 0312 – Vigencia 2026", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1471→          { actividad: "Seguimiento a las acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1472→        ]
+  1473→      : [
+  1474→          { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1475→          { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1476→          { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1477→          { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1478→          { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+  1479→        ];
+  1480→    enriched.push({
+  1481→      id: crypto.randomUUID(),
+  1482→      label: "Tabla de actividades",
+  1483→      type: "activities-table" as FieldType,
+  1484→      required: false,
+  1485→      defaultValue: JSON.stringify(defaultActivities),
+  1486→    });
+  1487→
+  1488→    // Tabla de compromisos próxima reunión (segunda tabla de actividades):
+  1489→    // pre-rellenada con las mismas actividades para que el usuario las diligencie.
+  1490→    enriched.push({
+  1491→      id: crypto.randomUUID(),
+  1492→      label: "Compromisos próxima reunión",
+  1493→      type: "activities-table" as FieldType,
+  1494→      required: false,
+  1495→      defaultValue: JSON.stringify(defaultActivities),
+  1496→    });
+  1497→
+  1498→    // Campo "Próxima Reunión" — fecha mes/año para indicar cuándo será
+  1499→    // la próxima reunión del CCL (típicamente el mes siguiente).
+  1500→    enriched.push({
+  1501→      id: crypto.randomUUID(),
+  1502→      label: "Próxima Reunión",
+  1503→      type: "month-year" as FieldType,
+  1504→      required: false,
+  1505→    });
+  1506→  }
+  1507→
+  1508→  // Detectar tabla de temas (Tema | Aspecto para revisar | Revisado | Observaciones)
+  1509→  // Si el documento tiene la cabecera "Aspecto para revisar", o si es un
+  1510→  // Acta CCL, añadimos el campo topics-table.
+  1511→  const hasTopicsTableHeader = limited.some((f) => {
+  1512→    const lbl = f.label
+  1513→      .toLowerCase()
+  1514→      .normalize("NFD")
+  1515→      .replace(/[\u0300-\u036f]/g, "")
+  1516→      .replace(/[^a-z0-9\s]/g, " ")
+  1517→      .replace(/\s+/g, " ")
+  1518→      .trim();
+  1519→    return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
+  1520→  });
+  1521→
+  1522→  if (hasTopicsTableHeader || isActaCCL) {
+  1523→    // Extraer la estructura jerárquica de temas y aspectos del DOCX
+  1524→    const topics = extractTopicsFromText(text);
+  1525→    enriched.push({
+  1526→      id: crypto.randomUUID(),
+  1527→      label: "Temas a tratar",
+  1528→      type: "topics-table" as FieldType,
+  1529→      required: false,
+  1530→      defaultValue: JSON.stringify(topics),
+  1531→    });
+  1532→  }
+  1533→
+  1534→  // Para Acta CCL: asegurar que existan 3 secciones adicionales:
+  1535→  //   - Capacitación al CCL → notepad con el texto del DOCX (entre
+  1536→  //     "Capacitación al Comité de Convivencia Laboral" y "Seguimiento
+  1537→  //     y gestión del CCL").
+  1538→  //   - Seguimiento y gestión del CCL → notepad con el texto del DOCX
+  1539→  //     (entre "Seguimiento y gestión del CCL" y "Tema").
+  1540→  //   - Proposiciones y varios → textarea vacío para diligenciar.
+  1541→  if (isActaCCL) {
+  1542→    // Filtrar los campos individuales que el parser detectó con estos
+  1543→    // labels (los vamos a reemplazar por versiones notepad/textarea).
+  1544→    enriched = enriched.filter((f) => {
+  1545→      const lbl = f.label
+  1546→        .toLowerCase()
+  1547→        .normalize("NFD")
+  1548→        .replace(/[\u0300-\u036f]/g, "")
+  1549→        .replace(/[^a-z0-9\s]/g, " ")
+  1550→        .replace(/\s+/g, " ")
+  1551→        .trim();
+  1552→      // Eliminar la versión "text" detectada por el parser para reemplazarla
+  1553→      // por una versión "notepad" o "textarea" más abajo.
+  1554→      if (/^capacitacion\s+al\s+(comite|ccl|copasst)/i.test(lbl)) return false;
+  1555→      if (/^seguimiento\s+y\s+gestion\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
+  1556→      if (/^seguimiento\s+del\s+(ccl|copasst)/i.test(lbl)) return false;
+  1557→      if (/^proposiciones\s+y\s+varios/i.test(lbl)) return false;
+  1558→      if (/^orden\s+del\s+dia/i.test(lbl)) return false;
+  1559→      // "Compromisos próxima reunión": solo filtramos si es tipo "text"
+  1560→      if (f.type === "text" && /^compromisos\s+(proxima|pro[xpima]+a)\s+reunion/i.test(lbl)) return false;
+  1561→      return true;
+  1562→    });
+  1563→
+  1564→    // Capacitación al CCL o COPASST
+  1565→    // Buscamos específicamente "Capacitación al Comité de Convivencia Laboral"
+  1566→    // (CCL) o "Capacitación al COPASST" (COPASST).
+  1567→    // Usamos la variable isCopasst definida anteriormente.
+  1568→    const capacitacionContent = isCopasst
+  1569→      ? extractSectionContent(text, [
+  1570→          /^capacitacion\s+al\s+copasst/i,
+  1571→        ], [
+  1572→          /^seguimiento\s+y\s+gestion\s+del\s+copasst/i,
+  1573→          /^seguimiento\s+del\s+copasst/i,
+  1574→          /^tema$/i,
+  1575→          /^compromisos/i,
+  1576→        ])
+  1577→      : extractSectionContent(text, [
+  1578→          /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
+  1579→        ], [
+  1580→          /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+  1581→          /^seguimiento\s+del\s+ccl/i,
+  1582→          /^tema$/i,
+  1583→          /^compromisos/i,
+  1584→        ]);
+  1585→    enriched.push({
+  1586→      id: crypto.randomUUID(),
+  1587→      label: isCopasst ? "Capacitación al COPASST" : "Capacitación al Comité de Convivencia Laboral – CCL",
+  1588→      type: "notepad" as FieldType,
+  1589→      required: false,
+  1590→      defaultValue: capacitacionContent || "",
+  1591→    });
+  1592→
+  1593→    // Seguimiento y gestión del CCL o COPASST
+  1594→    const seguimientoContent = isCopasst
+  1595→      ? extractSectionContent(text, [
+  1596→          /^seguimiento\s+y\s+gestion\s+del\s+copasst/i,
+  1597→        ], [
+  1598→          /^tema$/i,
+  1599→          /^proposiciones\s+y\s+varios/i,
+  1600→          /^compromisos/i,
+  1601→        ])
+  1602→      : extractSectionContent(text, [
+  1603→          /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+  1604→        ], [
+  1605→          /^tema$/i,
+  1606→          /^proposiciones\s+y\s+varios/i,
+  1607→          /^compromisos/i,
+  1608→        ]);
+  1609→    enriched.push({
+  1610→      id: crypto.randomUUID(),
+  1611→      label: isCopasst ? "Seguimiento y gestión del COPASST" : "Seguimiento y gestión del CCL",
+  1612→      type: "notepad" as FieldType,
+  1613→      required: false,
+  1614→      defaultValue: seguimientoContent || "",
+  1615→    });
+  1616→
+  1617→    // Proposiciones y varios (campo vacío para diligenciar)
+  1618→    enriched.push({
+  1619→      id: crypto.randomUUID(),
+  1620→      label: "Proposiciones y varios",
+  1621→      type: "textarea" as FieldType,
+  1622→      required: false,
+  1623→      placeholder: "Espacio destinado para registrar proposiciones y/o temas varios derivados de la reunión",
+  1624→    });
+  1625→  }
+  1626→
+  1627→  // Asegurar que exista el campo "N° acta" como PRIMER CAMPO del formulario.
+  1628→  // Si no se detectó (porque el parser general no lo captura bien),
+  1629→  // lo creamos al inicio.
+  1630→  const hasNActa = enriched.some((f) => {
+  1631→    const lbl = f.label
+  1632→      .toLowerCase()
+  1633→      .normalize("NFD")
+  1634→      .replace(/[\u0300-\u036f]/g, "")
+  1635→      .replace(/[^a-z0-9\s]/g, " ")
+  1636→      .replace(/\s+/g, " ")
+  1637→      .trim();
+  1638→    return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
+  1639→  });
+  1640→  if (!hasNActa) {
+  1641→    enriched.unshift({
+  1642→      id: crypto.randomUUID(),
+  1643→      label: "N° acta",
+  1644→      type: "text" as FieldType,
+  1645→      required: false,
+  1646→      placeholder: "Número del acta",
+  1647→    });
+  1648→  } else {
+  1649→    // Si ya existe, lo movemos al inicio
+  1650→    const nActaIdx = enriched.findIndex((f) => {
+  1651→      const lbl = f.label
+  1652→        .toLowerCase()
+  1653→        .normalize("NFD")
+  1654→        .replace(/[\u0300-\u036f]/g, "")
+  1655→        .replace(/[^a-z0-9\s]/g, " ")
+  1656→        .replace(/\s+/g, " ")
+  1657→        .trim();
+  1658→      return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
+  1659→    });
+  1660→    if (nActaIdx > 0) {
+  1661→      const [nActaField] = enriched.splice(nActaIdx, 1);
+  1662→      enriched.unshift(nActaField);
+  1663→    }
+  1664→  }
+  1665→
+  1666→  // Aplicar transformaciones específicas a los campos restantes
+  1667→  enriched = enriched.map((f) => {
+  1668→    const lbl = f.label
+  1669→      .toLowerCase()
+  1670→      .normalize("NFD")
+  1671→      .replace(/[\u0300-\u036f]/g, "")
+  1672→      .replace(/[^a-z0-9\s]/g, " ")
+  1673→      .replace(/\s+/g, " ")
+  1674→      .trim();
+  1675→    // Tipo de Reunión → select con Ordinaria/Extraordinaria
+  1676→    if (
+  1677→      (lbl.includes("tipo") && lbl.includes("reunion")) ||
+  1678→      lbl === "tipodereunion" ||
+  1679→      lbl === "tiporeunion"
+  1680→    ) {
+  1681→      return {
+  1682→        ...f,
+  1683→        type: "select" as FieldType,
+  1684→        options: ["Ordinaria", "Extraordinaria"],
+  1685→        defaultValue: "Ordinaria",
+  1686→      };
+  1687→    }
+  1688→    // Estado → select con Abierta/Cerrada (si no está en la tabla de actividades)
+  1689→    if (lbl === "estado") {
+  1690→      return {
+  1691→        ...f,
+  1692→        type: "select" as FieldType,
+  1693→        options: ["Abierta", "Cerrada"],
+  1694→        defaultValue: "Abierta",
+  1695→      };
+  1696→    }
+  1697→    // Mes de ejecución → month-year (si no está en la tabla de actividades)
+  1698→    if (
+  1699→      lbl === "mes de ejecucion" ||
+  1700→      lbl === "mesdeejecucion" ||
+  1701→      (lbl.startsWith("mes") && lbl.includes("ejecucion"))
+  1702→    ) {
+  1703→      return { ...f, type: "month-year" as FieldType };
+  1704→    }
+  1705→    // Evidencias fotográficas → image-gallery con maxImages=4
+  1706→    if (f.type === "image-gallery") {
+  1707→      return { ...f, maxImages: f.maxImages ?? 4 };
+  1708→    }
+  1709→    return f;
+  1710→  });
+  1711→
+  1712→  // Para "Objetivo de la Reunión" y "Desarrollo de la Reunión": los
+  1713→  // convertimos en tipo "notepad" y les asignamos como defaultValue el
+  1714→  // texto que sigue al encabezado en el DOCX hasta el próximo título.
+  1715→  // Si no se detectó alguno de los dos encabezados como campo, lo creamos.
+  1716→  const contentLines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim());
+  1717→
+  1718→  // Helper: ¿ya existe un campo con este label normalizado?
+  1719→  const hasField = (predicate: (lbl: string) => boolean) =>
+  1720→    enriched.some((f) => {
+  1721→      const lbl = f.label
+  1722→        .toLowerCase()
+  1723→        .normalize("NFD")
+  1724→        .replace(/[\u0300-\u036f]/g, "")
+  1725→        .replace(/[^a-z0-9\s]/g, " ")
+  1726→        .replace(/\s+/g, " ")
+  1727→        .trim();
+  1728→      return predicate(lbl);
+  1729→    });
+  1730→
+  1731→  // Asegurar que existe el campo "Objetivo de la Reunión" o
+  1732→  // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
+  1733→  // COPASST usa "Orden del día").
+  1734→  const hasObjetivo = hasField(
+  1735→    (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
+  1736→  );
+  1737→  if (!hasObjetivo) {
+  1738→    enriched.push({
+  1739→      id: crypto.randomUUID(),
+  1740→      label: "Objetivo de la reunión",
+  1741→      type: "notepad",
+  1742→      required: false,
+  1743→    });
+  1744→  }
+  1745→  const hasOrdenDia = hasField(
+  1746→    (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
+  1747→  );
+  1748→  if (!hasOrdenDia) {
+  1749→    enriched.push({
+  1750→      id: crypto.randomUUID(),
+  1751→      label: "Orden del día",
+  1752→      type: "notepad",
+  1753→      required: false,
+  1754→    });
+  1755→  }
+  1756→  // Asegurar que existe el campo "Desarrollo de la Reunión"
+  1757→  const hasDesarrollo = hasField(
+  1758→    (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
+  1759→  );
+  1760→  if (!hasDesarrollo) {
+  1761→    enriched.push({
+  1762→      id: crypto.randomUUID(),
+  1763→      label: "Desarrollo de la reunión",
+  1764→      type: "notepad",
+  1765→      required: false,
+  1766→    });
+  1767→  }
+  1768→
+  1769→  for (const f of enriched) {
+  1770→    const lbl = f.label
+  1771→      .toLowerCase()
+  1772→      .normalize("NFD")
+  1773→      .replace(/[\u0300-\u036f]/g, "")
+  1774→      .replace(/[^a-z0-9\s]/g, " ")
+  1775→      .replace(/\s+/g, " ")
+  1776→      .trim();
+  1777→    // Detectar "OBJETIVO DE LA REUNIÓN" / "Objetivo de la reunión"
+  1778→    if (
+  1779→      (lbl.startsWith("objetivo") && lbl.includes("reunion")) ||
+  1780→      lbl === "objetivodelareunion"
+  1781→    ) {
+  1782→      // Para Objetivo: el contenido debe incluir SOLO las 5 viñetas,
+  1783→      // deteniéndose en "DESARROLLO DE LA REUNIÓN" (siguiente sección).
+  1784→      const objetivoStopPatterns: RegExp[] = [
+  1785→        /^objetivo\s+de\s+la\s+reunion/i,
+  1786→        /^desarrollo\s+de\s+la\s+reunion/i,
+  1787→        /^evidencias\s+fotograf/i,
+  1788→        /^proposiciones\s+y\s+varios/i,
+  1789→        /^compromisos\s+proxima\s+reunion/i,
+  1790→        /^tema$/i,
+  1791→      ];
+  1792→      const content = extractContentUntilNextHeader(contentLines, f.label, objetivoStopPatterns);
+  1793→      if (content) {
+  1794→        f.type = "notepad";
+  1795→        f.defaultValue = content;
+  1796→      }
+  1797→    }
+  1798→    // Detectar "ORDEN DEL DIA" / "Orden del día"
+  1799→    if (
+  1800→      lbl.startsWith("orden del dia") ||
+  1801→      lbl.startsWith("orden del d") ||
+  1802→      lbl === "ordendeldiadelareunion"
+  1803→    ) {
+  1804→      const ordenStopPatterns: RegExp[] = [
+  1805→        /^orden\s+del\s+dia/i,
+  1806→        /^desarrollo\s+de\s+la\s+reunion/i,
+  1807→        /^evidencias\s+fotograf/i,
+  1808→        /^proposiciones\s+y\s+varios/i,
+  1809→        /^compromisos\s+proxima\s+reunion/i,
+  1810→        /^tema$/i,
+  1811→      ];
+  1812→      const content = extractContentUntilNextHeader(contentLines, f.label, ordenStopPatterns);
+  1813→      if (content) {
+  1814→        f.type = "notepad";
+  1815→        f.defaultValue = content;
+  1816→      }
+  1817→    }
+  1818→    // Detectar "DESARROLLO DE LA REUNIÓN" / "Desarrollo de la reunión"
+  1819→    if (
+  1820→      (lbl.startsWith("desarrollo") && lbl.includes("reunion")) ||
+  1821→      lbl === "desarrollodelareunion"
+  1822→    ) {
+  1823→      // Para Desarrollo: el contenido debe incluir TODO el texto hasta
+  1824→      // la cabecera "Actividad" (que inicia la tabla de compromisos),
+  1825→      // INCLUYENDO el segundo tema "Lectura del acta anterior y verificación
+  1826→      // de compromisos" con su párrafo "Posteriormente...". Después de
+  1827→      // "Actividad" vienen los datos de la tabla que NO queremos incluir.
+  1828→      const desarrolloStopPatterns: RegExp[] = [
+  1829→        /^objetivo\s+de\s+la\s+reunion/i,
+  1830→        /^desarrollo\s+de\s+la\s+reunion/i,
+  1831→        /^actividad$/i,
+  1832→        /^capacitacion\s+al\s+comite\s+de\s+convivencia/i,
+  1833→        /^capacitacion\s+al\s+ccl/i,
+  1834→        /^seguimiento\s+y\s+gestion\s+del\s+ccl/i,
+  1835→        /^evidencias\s+fotograf/i,
+  1836→        /^proposiciones\s+y\s+varios/i,
+  1837→        /^compromisos\s+proxima\s+reunion/i,
+  1838→      ];
+  1839→      const content = extractContentUntilNextHeader(contentLines, f.label, desarrolloStopPatterns);
+  1840→      if (content) {
+  1841→        f.type = "notepad";
+  1842→        f.defaultValue = content;
+  1843→      }
+  1844→    }
+  1845→  }
+  1846→
+  1847→  // Eliminar notepads que no tienen contenido (defaultValue vacío).
+  1848→  // Esto pasa con "Objetivo de la reunión" en documentos COPASST que
+  1849→  // usan "Orden del día" en su lugar.
+  1850→  enriched = enriched.filter((f) => {
+  1851→    if (f.type === "notepad" && !f.defaultValue) return false;
+  1852→    return true;
+  1853→  });
+  1854→
+  1855→  // Reordenar los campos para que aparezcan en el orden esperado para
+  1856→  // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
+  1857→  // original.
+  1858→  if (isActaCCL) {
+  1859→    // Función auxiliar para normalizar labels
+  1860→    const norm = (s: string) =>
+  1861→      s
+  1862→        .toLowerCase()
+  1863→        .normalize("NFD")
+  1864→        .replace(/[\u0300-\u036f]/g, "")
+  1865→        .replace(/[^a-z0-9\s]/g, " ")
+  1866→        .replace(/\s+/g, " ")
+  1867→        .trim();
+  1868→
+  1869→    // Orden deseado (cada función devuelve true si el campo debe ir en
+  1870→    // esa posición). El orden de los elementos en este array determina
+  1871→    // el orden final de los campos.
+  1872→    const ORDER_MATCHERS: Array<(f: TemplateField) => boolean> = [
+  1873→      // 1. N° acta
+  1874→      (f) => {
+  1875→        const l = norm(f.label);
+  1876→        return l.startsWith("n ") || l.startsWith("n°") || l === "n acta" || l.startsWith("n acta");
+  1877→      },
+  1878→      // 2. Tipo de Reunión
+  1879→      (f) => {
+  1880→        const l = norm(f.label);
+  1881→        return (l.includes("tipo") && l.includes("reunion")) || l === "tipodereunion";
+  1882→      },
+  1883→      // 3. Fecha
+  1884→      (f) => norm(f.label) === "fecha",
+  1885→      // 4. Hora inicio
+  1886→      (f) => {
+  1887→        const l = norm(f.label);
+  1888→        return l === "hora inicio" || l === "hora de inicio" || l.startsWith("hora inicio");
+  1889→      },
+  1890→      // 5. Hora fin
+  1891→      (f) => {
+  1892→        const l = norm(f.label);
+  1893→        return l === "hora fin" || l === "hora de fin" || l.startsWith("hora fin");
+  1894→      },
+  1895→      // 6. Lugar
+  1896→      (f) => norm(f.label) === "lugar",
+  1897→      // 7. Participantes
+  1898→      (f) => f.type === "participants",
+  1899→      // 8. ORDEN DEL DIA (COPASST) u OBJETIVO DE LA REUNIÓN (CCL)
+  1900→      (f) => {
+  1901→        const l = norm(f.label);
+  1902→        return l.startsWith("orden del dia") || l.startsWith("orden del d");
+  1903→      },
+  1904→      (f) => {
+  1905→        const l = norm(f.label);
+  1906→        return l.startsWith("objetivo") && l.includes("reunion");
+  1907→      },
+  1908→      // 9. Desarrollo de la reunión
+  1909→      (f) => {
+  1910→        const l = norm(f.label);
+  1911→        return l.startsWith("desarrollo") && l.includes("reunion");
+  1912→      },
+  1913→      // 10. Tabla de actividades (primera)
+  1914→      (f) => f.type === "activities-table" && norm(f.label) === "tabla de actividades",
+  1915→      // 11. Capacitación (CCL o COPASST)
+  1916→      (f) => {
+  1917→        const l = norm(f.label);
+  1918→        return l.startsWith("capacitacion al comite") || l.startsWith("capacitacion al ccl") || l.startsWith("capacitacion al copasst");
+  1919→      },
+  1920→      // 12. Seguimiento y gestión (CCL o COPASST)
+  1921→      (f) => {
+  1922→        const l = norm(f.label);
+  1923→        return l.startsWith("seguimiento y gestion") || l.startsWith("seguimiento del ccl") || l.startsWith("seguimiento del copasst") || l.startsWith("seguimiento y gestion del copasst");
+  1924→      },
+  1925→      // 13. Temas a tratar
+  1926→      (f) => f.type === "topics-table",
+  1927→      // 14. Proposiciones y varios
+  1928→      (f) => {
+  1929→        const l = norm(f.label);
+  1930→        return l.startsWith("proposiciones y varios");
+  1931→      },
+  1932→      // 15. Compromisos próxima reunión (segunda tabla de actividades)
+  1933→      (f) => f.type === "activities-table" && norm(f.label).startsWith("compromisos"),
+  1934→      // 16. Próxima Reunión
+  1935→      (f) => {
+  1936→        const l = norm(f.label);
+  1937→        return l === "proxima reunion";
+  1938→      },
+  1939→      // 17. EVIDENCIAS FOTOGRAFICAS
+  1940→      (f) => {
+  1941→        const l = norm(f.label);
+  1942→        return l.startsWith("evidencias") && (l.includes("fotogra") || l.includes("foto"));
+  1943→      },
+  1944→    ];
+  1945→
+  1946→    const reordered: TemplateField[] = [];
+  1947→    const used = new Set<string>();
+  1948→    for (const matcher of ORDER_MATCHERS) {
+  1949→      for (const f of enriched) {
+  1950→        if (used.has(f.id)) continue;
+  1951→        if (matcher(f)) {
+  1952→          reordered.push(f);
+  1953→          used.add(f.id);
+  1954→        }
+  1955→      }
+  1956→    }
+  1957→    // Añadir al final cualquier campo que no haya sido clasificado (para
+  1958→    // no perder información si el parser detectó algo inesperado).
+  1959→    for (const f of enriched) {
+  1960→      if (!used.has(f.id)) {
+  1961→        reordered.push(f);
+  1962→        used.add(f.id);
+  1963→      }
+  1964→    }
+  1965→    enriched = reordered;
+  1966→  }
+  1967→
+  1968→  // Forzar las columnas de la tabla de participantes para Actas (CCL/COPASST).
+  1969→  // Esto se hace al final para asegurar que se aplique incluso después del
+  1970→  // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
+  1971→  // Asistió (Sí/No), Firma.
+  1972→  if (isActaCCL) {
+  1973→    enriched = enriched.map((f) => {
+  1974→      if (f.type === "participants") {
+  1975→        return {
+  1976→          ...f,
+  1977→          columns: ["Nombres y Apellidos", "Cargo", "Asistió", "Firma"],
+  1978→        };
+  1979→      }
+  1980→      return f;
+  1981→    });
+  1982→  }
+  1983→
+  1984→  return {
+  1985→    fields: enriched,
+  1986→    extractedText: text,
+  1987→    source,
+  1988→    warnings,
+  1989→  };
+  1990→}
+  1991→
+  1992→/**
+  1993→ * Extrae el contenido del texto entre el encabezado `headerLine` y el
+  1994→ * siguiente encabezado de sección. Devuelve el texto unido por saltos de
+  1995→ * línea, listo para usar como defaultValue de un campo "notepad".
+  1996→ *
+  1997→ * Ej: si el texto es:
+  1998→ *   OBJETIVO DE LA REUNIÓN
+  1999→ *   Verificación de los asistentes del comité y quórum
+  2000→ *   Lectura del acta anterior
+
+[showing lines 1-2000 of 2322; use offset=2001 with limit to continue reading]

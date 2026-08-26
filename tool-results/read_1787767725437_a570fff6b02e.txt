@@ -1,0 +1,2002 @@
+     1→"use client";
+     2→
+     3→import { useEffect, useMemo, useState } from "react";
+     4→import { useStore } from "@/lib/store";
+     5→import { Button } from "@/components/ui/button";
+     6→import { Input } from "@/components/ui/input";
+     7→import { Label } from "@/components/ui/label";
+     8→import { Textarea } from "@/components/ui/textarea";
+     9→import {
+    10→  Select,
+    11→  SelectContent,
+    12→  SelectItem,
+    13→  SelectTrigger,
+    14→  SelectValue,
+    15→} from "@/components/ui/select";
+    16→import {
+    17→  Dialog,
+    18→  DialogContent,
+    19→  DialogHeader,
+    20→  DialogTitle,
+    21→  DialogDescription,
+    22→  DialogFooter,
+    23→  DialogClose,
+    24→} from "@/components/ui/dialog";
+    25→import {
+    26→  Sheet,
+    27→  SheetContent,
+    28→  SheetHeader,
+    29→  SheetTitle,
+    30→  SheetDescription,
+    31→  SheetTrigger,
+    32→} from "@/components/ui/sheet";
+    33→import { Card } from "@/components/ui/card";
+    34→import { SharedDataBanner } from "@/components/ui/shared-data-banner";
+    35→import { Badge } from "@/components/ui/badge";
+    36→import { Progress } from "@/components/ui/progress";
+    37→import {
+    38→  FileStack,
+    39→  FileText,
+    40→  CheckCircle2,
+    41→  CloudUpload,
+    42→  ChevronLeft,
+    43→  ExternalLink,
+    44→  Info,
+    45→  History,
+    46→  Building2,
+    47→  Plus,
+    48→  Trash2,
+    49→  Users,
+    50→  Edit3,
+    51→  X,
+    52→  Image as ImageIcon,
+    53→  ClipboardList,
+    54→} from "lucide-react";
+    55→import { toast } from "sonner";
+    56→import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
+    57→import { getIcon } from "@/lib/icons";
+    58→import {
+    59→  requestAccessToken,
+    60→  uploadFileToDrive,
+    61→  pickDriveFolder,
+    62→} from "@/lib/drive";
+    63→import { buildSubmissionFileName } from "@/lib/pdf-generator";
+    64→import { generateFilledPdf } from "@/lib/pdf-overlay";
+    65→import { SignaturePad } from "@/components/signature-pad";
+    66→import { ImageUploader } from "@/components/image-uploader";
+    67→import {
+    68→  isQuizTemplate,
+    69→  computeQuizScore,
+    70→  defaultQuizParticipantColumns,
+    71→} from "@/lib/quiz";
+    72→import type { QuizQuestion } from "@/lib/types";
+    73→
+    74→/**
+    75→ * Parsea el valor de un campo "participants" (JSON string) a un array
+    76→ * de objetos. Devuelve [] si el valor está vacío o es inválido.
+    77→ */
+    78→function parseParticipantsValue(value: string): Record<string, string>[] {
+    79→  if (!value) return [];
+    80→  try {
+    81→    const parsed = JSON.parse(value);
+    82→    if (!Array.isArray(parsed)) return [];
+    83→    return parsed.filter(
+    84→      (r) => r && typeof r === "object" && !Array.isArray(r)
+    85→    ) as Record<string, string>[];
+    86→  } catch {
+    87→    return [];
+    88→  }
+    89→}
+    90→
+    91→/** Serializa un array de participantes a JSON string (para almacenar en FormSubmission.data). */
+    92→function serializeParticipants(rows: Record<string, string>[]): string {
+    93→  return JSON.stringify(rows);
+    94→}
+    95→
+    96→/**
+    97→ * Detecta si una columna de la tabla de participantes es una columna de
+    98→ * numeración automática (ej: "N°", "N", "No", "No.", "Número", "Núm",
+    99→ * "Ítem", "Item", "#", "Num"). Estas columnas se rellenan automáticamente
+   100→ * con el número de fila (1, 2, 3...) y NO deben ser editables.
+   101→ */
+   102→function isAutoNumberColumn(col: string): boolean {
+   103→  const c = col.trim().toLowerCase();
+   104→  if (!c) return false;
+   105→  // Coincidencias exactas
+   106→  const exact = ["n°", "n", "no", "no.", "núm", "num", "número", "numero", "ítem", "item", "#", "nro", "nro."];
+   107→  if (exact.includes(c)) return true;
+   108→  // Que empiece con "n°" o "nro" o "num" seguido de espacios/símbolos
+   109→  if (/^(n°|nro|núm|num)[\s._-]*$/.test(c)) return true;
+   110→  return false;
+   111→}
+   112→
+   113→/**
+   114→ * Dado un array de filas y la lista de columnas, devuelve una copia donde
+   115→ * todas las columnas tipo "N°" contienen el número de la fila (1-indexed).
+   116→ * Si ninguna columna es de numeración, devuelve las filas sin cambios.
+   117→ */
+   118→function normalizeAutoNumberColumns(
+   119→  rows: Record<string, string>[],
+   120→  columns: string[]
+   121→): Record<string, string>[] {
+   122→  const numCols = columns.filter(isAutoNumberColumn);
+   123→  if (numCols.length === 0) return rows;
+   124→  return rows.map((r, i) => {
+   125→    const next = { ...r };
+   126→    for (const col of numCols) next[col] = String(i + 1);
+   127→    return next;
+   128→  });
+   129→}
+   130→
+   131→export function FormsView() {
+   132→  const templates = useStore((s) => s.templates);
+   133→  const submissions = useStore((s) => s.submissions);
+   134→
+   135→  const [activeTemplate, setActiveTemplate] = useState<DocumentTemplate | null>(null);
+   136→
+   137→  const recentSubmissions = useMemo(
+   138→    () => submissions.slice(0, 5),
+   139→    [submissions]
+   140→  );
+   141→
+   142→  return (
+   143→    <div className="space-y-4">
+   144→      <header className="px-1">
+   145→        <h2 className="text-xl font-bold text-brand-ink">Formularios</h2>
+   146→        <p className="text-sm text-muted-foreground mt-1">
+   147→          Toca un documento del menú para diligenciar su formulario. Los campos
+   148→          vinculados a empresa o actividad se mostrarán como listas
+   149→          desplegables.
+   150→        </p>
+   151→      </header>
+   152→
+   153→      <SharedDataBanner entity="formularios" />
+   154→
+   155→      {templates.length === 0 ? (
+   156→        <EmptyState />
+   157→      ) : (
+   158→        <>
+   159→          {/* Menú de iconos de plantillas */}
+   160→          <div>
+   161→            <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold mb-2 px-1">
+   162→              Documentos disponibles
+   163→            </p>
+   164→            <div className="grid grid-cols-4 gap-3">
+   165→              {templates.map((t) => {
+   166→                const Icon = getIcon(t.icon);
+   167→                return (
+   168→                  <button
+   169→                    key={t.id}
+   170→                    onClick={() => setActiveTemplate(t)}
+   171→                    className="flex flex-col items-center gap-1.5 group"
+   172→                  >
+   173→                    <div className="size-16 rounded-2xl bg-brand-gradient flex items-center justify-center shadow-md group-hover:scale-105 group-active:scale-95 transition-transform">
+   174→                      <Icon className="size-7 text-white" />
+   175→                    </div>
+   176→                    <span className="text-[11px] text-center text-brand-ink line-clamp-2 leading-tight font-medium w-full">
+   177→                      {t.name}
+   178→                    </span>
+   179→                  </button>
+   180→                );
+   181→              })}
+   182→            </div>
+   183→          </div>
+   184→
+   185→          {/* Envíos recientes */}
+   186→          {recentSubmissions.length > 0 && (
+   187→            <div>
+   188→              <div className="flex items-center gap-2 mb-2 px-1">
+   189→                <History className="size-4 text-[#105090]" />
+   190→                <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">
+   191→                  Envíos recientes
+   192→                </p>
+   193→              </div>
+   194→              <div className="space-y-2">
+   195→                {recentSubmissions.map((s) => (
+   196→                  <RecentSubmissionRow key={s.id} submission={s} />
+   197→                ))}
+   198→              </div>
+   199→            </div>
+   200→          )}
+   201→        </>
+   202→      )}
+   203→
+   204→      {activeTemplate && (
+   205→        <FormFillSheet
+   206→          template={activeTemplate}
+   207→          open={!!activeTemplate}
+   208→          onOpenChange={(v) => !v && setActiveTemplate(null)}
+   209→        />
+   210→      )}
+   211→    </div>
+   212→  );
+   213→}
+   214→
+   215→function EmptyState() {
+   216→  return (
+   217→    <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-[#C9D6E5] bg-white/50">
+   218→      <FileStack className="size-12 mx-auto text-[#7090D0] mb-3" />
+   219→      <p className="font-medium text-brand-ink">No hay plantillas</p>
+   220→      <p className="text-sm text-muted-foreground mt-1">
+   221→        Primero sube documentos en la pestaña <b>Plantillas</b> para poder
+   222→        diligenciarlos aquí.
+   223→      </p>
+   224→    </div>
+   225→  );
+   226→}
+   227→
+   228→function RecentSubmissionRow({ submission }: { submission: FormSubmission }) {
+   229→  const isDrive = submission.status === "saved-drive";
+   230→  return (
+   231→    <Card className="p-3 flex items-center gap-3">
+   232→      <div
+   233→        className={`size-9 rounded-lg flex items-center justify-center shrink-0 ${
+   234→          isDrive
+   235→            ? "bg-green-100 text-green-700"
+   236→            : submission.status === "error"
+   237→            ? "bg-red-100 text-red-700"
+   238→            : "bg-brand-gradient-soft text-[#105090]"
+   239→        }`}
+   240→      >
+   241→        {isDrive ? (
+   242→          <CheckCircle2 className="size-5" />
+   243→        ) : submission.status === "error" ? (
+   244→          <Info className="size-5" />
+   245→        ) : (
+   246→          <FileText className="size-5" />
+   247→        )}
+   248→      </div>
+   249→      <div className="flex-1 min-w-0">
+   250→        <p className="text-sm font-medium truncate">
+   251→          {submission.templateName}
+   252→        </p>
+   253→        <p className="text-xs text-muted-foreground">
+   254→          {new Date(submission.createdAt).toLocaleString("es-CO")}
+   255→          {submission.driveFolderName && ` · ${submission.driveFolderName}`}
+   256→        </p>
+   257→      </div>
+   258→      {isDrive && submission.driveFileUrl && (
+   259→        <a
+   260→          href={submission.driveFileUrl}
+   261→          target="_blank"
+   262→          rel="noreferrer"
+   263→          className="text-[#1050B0] hover:text-[#105090]"
+   264→        >
+   265→          <ExternalLink className="size-4" />
+   266→        </a>
+   267→      )}
+   268→    </Card>
+   269→  );
+   270→}
+   271→
+   272→// ============================================================
+   273→// Sheet para diligenciar el formulario de una plantilla
+   274→// ============================================================
+   275→function FormFillSheet({
+   276→  template,
+   277→  open,
+   278→  onOpenChange,
+   279→}: {
+   280→  template: DocumentTemplate;
+   281→  open: boolean;
+   282→  onOpenChange: (v: boolean) => void;
+   283→}) {
+   284→  const companies = useStore((s) => s.companies);
+   285→  const activities = useStore((s) => s.activities);
+   286→  const driveConfig = useStore((s) => s.driveConfig);
+   287→  const addSubmission = useStore((s) => s.addSubmission);
+   288→  const updateSubmission = useStore((s) => s.updateSubmission);
+   289→
+   290→  const [values, setValues] = useState<Record<string, string>>({});
+   291→  // Empresa seleccionada para el encabezado del PDF (independiente de los
+   292→  // campos de la plantilla — siempre se puede escoger)
+   293→  const [headerCompanyName, setHeaderCompanyName] = useState<string>("");
+   294→  const [saving, setSaving] = useState(false);
+   295→  const [progress, setProgress] = useState(0);
+   296→  const [progressLabel, setProgressLabel] = useState("");
+   297→
+   298→  // Al abrir el sheet, inicializamos los valores con los `defaultValue`
+   299→  // de cada campo. Esto carga automáticamente el texto pre-rellenado del
+   300→  // DOCX en campos tipo "notepad" y la opción por defecto en selects.
+   301→  // Para campos compuestos (activities-table, topics-table, image-gallery),
+   302→  // NO copiamos el defaultValue aquí porque esos componentes tienen su
+   303→  // propia lógica de inicialización.
+   304→  // IMPORTANTE: solo seteamos defaultValue si la clave NO existe ya,
+   305→  // para no sobrescribir valores editados.
+   306→  useEffect(() => {
+   307→    if (!open) return;
+   308→    setValues((prev) => {
+   309→      const next = { ...prev };
+   310→      for (const f of template.fields) {
+   311→        if (!f.defaultValue) continue;
+   312→        if (
+   313→          f.type === "activities-table" ||
+   314→          f.type === "topics-table" ||
+   315→          f.type === "image-gallery"
+   316→        ) {
+   317→          continue;
+   318→        }
+   319→        if (!(f.id in next) || !next[f.id]) {
+   320→          next[f.id] = f.defaultValue;
+   321→        }
+   322→      }
+   323→      return next;
+   324→    });
+   325→    setHeaderCompanyName("");
+   326→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   327→  }, [open, template.id]);
+   328→
+   329→  const Icon = getIcon(template.icon);
+   330→
+   331→  // ¿La plantilla es un cuestionario (inducción/reinducción)?
+   332→  const isQuiz = isQuizTemplate(template.name);
+   333→  // Campo de tipo quiz (si existe)
+   334→  const quizField = template.fields.find((f) => f.type === "quiz");
+   335→  // Campo "Calificación" (cualquier etiqueta que coincida)
+   336→  const calificacionField = template.fields.find((f) =>
+   337→    /calificacion/i.test(
+   338→      f.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+   339→    )
+   340→  );
+   341→
+   342→  /**
+   343→   * Calcula el porcentaje de aciertos del cuestionario a partir de
+   344→   * los valores actuales del formulario y lo escribe en el campo
+   345→   * "Calificación" (si existe). Se llama cada vez que cambia una
+   346→   * respuesta del quiz.
+   347→   */
+   348→  function recomputeScore(nextValues: Record<string, string>) {
+   349→    if (!quizField || !calificacionField) return;
+   350→    const questions: QuizQuestion[] = quizField.questions ?? [];
+   351→    if (questions.length === 0) return;
+   352→    const answers: Record<number, number | string> = {};
+   353→    for (let i = 0; i < questions.length; i++) {
+   354→      const raw = nextValues[`${quizField.id}__q${i}`];
+   355→      if (raw !== undefined && raw !== "") {
+   356→        // Si la pregunta es "short", el valor es texto libre.
+   357→        if (questions[i].kind === "short") {
+   358→          answers[i] = raw;
+   359→        } else {
+   360→          // Para opción múltiple o Sí/No, el valor es el índice.
+   361→          const n = parseInt(raw, 10);
+   362→          if (!isNaN(n)) answers[i] = n;
+   363→        }
+   364→      }
+   365→    }
+   366→    const { correct, total, percent } = computeQuizScore(questions, answers);
+   367→    const scoreText = `${percent}% (${correct}/${total})`;
+   368→    return scoreText;
+   369→  }
+   370→
+   371→  function setValue(fieldId: string, value: string) {
+   372→    setValues((v) => {
+   373→      const next = { ...v, [fieldId]: value };
+   374→      // Si cambió una respuesta del quiz, recalcular la calificación
+   375→      if (quizField && calificacionField && fieldId.startsWith(`${quizField.id}__q`)) {
+   376→        const score = recomputeScore(next);
+   377→        if (score !== undefined) {
+   378→          next[calificacionField.id] = score;
+   379→        }
+   380→      }
+   381→      return next;
+   382→    });
+   383→  }
+   384→
+   385→  function resetForm() {
+   386→    // Inicializar valores con `defaultValue` de cada campo (útil para
+   387→    // campos tipo notepad, select con opción por defecto, etc.).
+   388→    const initial: Record<string, string> = {};
+   389→    for (const f of template.fields) {
+   390→      if (f.defaultValue) {
+   391→        initial[f.id] = f.defaultValue;
+   392→      }
+   393→    }
+   394→    setValues(initial);
+   395→    setHeaderCompanyName("");
+   396→  }
+   397→
+   398→  function validate(): string | null {
+   399→    for (const f of template.fields) {
+   400→      if (!f.required) continue;
+   401→      const raw = values[f.id] ?? "";
+   402→      if (f.type === "participants") {
+   403→        const rows = parseParticipantsValue(raw);
+   404→        if (rows.length === 0) {
+   405→          return `El campo "${f.label}" requiere al menos un participante`;
+   406→        }
+   407→        continue;
+   408→      }
+   409→      if (f.type === "quiz") {
+   410→        const qs = f.questions ?? [];
+   411→        if (qs.length === 0) {
+   412→          return `El campo "${f.label}" no tiene preguntas definidas`;
+   413→        }
+   414→        for (let i = 0; i < qs.length; i++) {
+   415→          const ans = values[`${f.id}__q${i}`];
+   416→          if (ans === undefined || ans === "") {
+   417→            return `Responde la pregunta ${i + 1} del cuestionario`;
+   418→          }
+   419→        }
+   420→        continue;
+   421→      }
+   422→      // El campo "Calificación" es auto-calculado, no validar
+   423→      if (calificacionField && f.id === calificacionField.id) continue;
+   424→      if (f.type === "image" || f.type === "signature") {
+   425→        // Para imágenes/firmas el valor es un data URL; basta con
+   426→        // comprobar que no esté vacío y empiece con "data:image".
+   427→        if (!raw || !raw.startsWith("data:image")) {
+   428→          return `El campo "${f.label}" es obligatorio`;
+   429→        }
+   430→        continue;
+   431→      }
+   432→      if (!raw.trim()) {
+   433→        return `El campo "${f.label}" es obligatorio`;
+   434→      }
+   435→    }
+   436→    return null;
+   437→  }
+   438→
+   439→  async function handleSave() {
+   440→    const error = validate();
+   441→    if (error) {
+   442→      toast.error(error);
+   443→      return;
+   444→    }
+   445→
+   446→    // Construir el payload de datos. Para los campos tipo "quiz",
+   447→    // serializamos las respuestas como un JSON legible en values[fieldId]
+   448→    // (además de las claves __q0, __q1 que usa el renderer).
+   449→    const finalData: Record<string, string> = { ...values };
+   450→    if (quizField) {
+   451→      const qs = quizField.questions ?? [];
+   452→      const answers: Array<{
+   453→        n: number;
+   454→        prompt: string;
+   455→        kind?: string;
+   456→        selected?: string;
+   457→        correct?: boolean;
+   458→      }> = [];
+   459→      for (let i = 0; i < qs.length; i++) {
+   460→        const raw = values[`${quizField.id}__q${i}`];
+   461→        if (raw === undefined || raw === "") continue;
+   462→        if (qs[i].kind === "short") {
+   463→          // Respuesta corta: el valor es texto libre.
+   464→          answers.push({
+   465→            n: i + 1,
+   466→            prompt: qs[i].prompt,
+   467→            kind: "short",
+   468→            selected: raw,
+   469→            // Cuenta como correcta si el usuario escribió algo.
+   470→            correct: raw.trim().length > 0,
+   471→          });
+   472→        } else {
+   473→          // Opción múltiple o Sí/No: el valor es el índice.
+   474→          const idx = parseInt(raw, 10);
+   475→          answers.push({
+   476→            n: i + 1,
+   477→            prompt: qs[i].prompt,
+   478→            kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
+   479→            selected: qs[i].options[idx] ?? "",
+   480→            correct: idx === qs[i].correctIndex,
+   481→          });
+   482→        }
+   483→      }
+   484→      finalData[quizField.id] = JSON.stringify(answers);
+   485→    }
+   486→
+   487→    const submission = await addSubmission({
+   488→      templateId: template.id,
+   489→      templateName: template.name,
+   490→      data: finalData,
+   491→    });
+   492→
+   493→    if (!submission) {
+   494→      toast.error("No se pudo guardar el envío (error de red o sesión)");
+   495→      return;
+   496→    }
+   497→
+   498→    setSaving(true);
+   499→    setProgress(10);
+   500→    setProgressLabel("Generando documento…");
+   501→
+   502→    try {
+   503→      // Determinar la empresa seleccionada:
+   504→      // 1) Si el formulario tiene un campo tipo "company" diligenciado, usar ese.
+   505→      // 2) Si no, usar la empresa del selector de encabezado.
+   506→      const companyField = template.fields.find(
+   507→        (f) => f.type === "company" && (values[f.id] ?? "").trim()
+   508→      );
+   509→      const selectedCompanyName =
+   510→        (companyField ? values[companyField.id] : "") ||
+   511→        headerCompanyName ||
+   512→        "";
+   513→      const selectedCompany = selectedCompanyName
+   514→        ? companies.find((c) => c.name === selectedCompanyName) ?? null
+   515→        : null;
+   516→
+   517→      // Construir headerConfig para el PDF: usa el logo de la
+   518→      // empresa seleccionada + el título de la plantilla.
+   519→      // Los valores de código/versión/fecha se extraen del DOCX
+   520→      // original dentro de generateFilledPdfFromDocx (no se
+   521→      // proveen placeholders aquí).
+   522→      const headerConfig: HeaderConfig = {
+   523→        logoDataUrl: selectedCompany?.logoDataUrl ?? null,
+   524→        title: template.name,
+   525→        // code, version, date: se extraen del DOCX original
+   526→      };
+   527→
+   528→      // Generar PDF que PRESERVA el diseño del documento original:
+   529→      // se clona el PDF original y se superponen los valores en sus posiciones.
+   530→      // No se guarda copia del documento original.
+   531→      const { content: pdfBase64 } = await generateFilledPdf(template, submission, headerConfig);
+   532→
+   533→      setProgress(40);
+   534→      setProgressLabel("Conectando con Google…");
+   535→
+   536→      // Verificar configuración de Drive (credenciales globales del admin)
+   537→      if (!driveConfig.clientId) {
+   538→        throw new Error(
+   539→          "Google Drive no está configurado. Pide al administrador que configure el Client ID en Ajustes."
+   540→        );
+   541→      }
+   542→      if (!driveConfig.apiKey) {
+   543→        throw new Error(
+   544→          "Google Drive no tiene API Key. Pide al administrador que la configure en Ajustes."
+   545→        );
+   546→      }
+   547→
+   548→      // Solicitar token OAuth (interactivo, primera vez pide consentimiento).
+   549→      // Funciona para admin y gestor — ambos usan las credenciales globales.
+   550→      setProgress(50);
+   551→      setProgressLabel("Autenticando…");
+   552→      const accessToken = await requestAccessToken(
+   553→        driveConfig.clientId,
+   554→        true
+   555→      );
+   556→
+   557→      // Permitir al usuario (admin o gestor) SELECCIONAR la carpeta de
+   558→      // destino en Drive mediante el Google Picker. Se usa el Picker en
+   559→      // cada guardado para que el usuario decida dónde organizar el PDF.
+   560→      setProgress(60);
+   561→      setProgressLabel("Selecciona la carpeta de destino…");
+   562→      const pickedFolder = await pickDriveFolder({
+   563→        apiKey: driveConfig.apiKey,
+   564→        clientId: driveConfig.clientId,
+   565→        accessToken,
+   566→      });
+   567→
+   568→      // Si el usuario canceló el picker, abortar la subida sin error
+   569→      // (no marcamos el envío como error, simplemente no se sube).
+   570→      if (!pickedFolder) {
+   571→        toast.info("Subida cancelada", {
+   572→          description: "No se seleccionó ninguna carpeta de Drive.",
+   573→        });
+   574→        await updateSubmission(submission.id, {
+   575→          status: "saved-locally",
+   576→        });
+   577→        return;
+   578→      }
+   579→
+   580→      // Carpeta elegida por el usuario (admin o gestor) en el Picker.
+   581→      const targetFolder = {
+   582→        id: pickedFolder.id,
+   583→        name: pickedFolder.name,
+   584→      };
+   585→
+   586→      // Subir el PDF generado a la carpeta elegida por el usuario.
+   587→      setProgress(80);
+   588→      setProgressLabel("Subiendo formulario…");
+   589→      const fileName = buildSubmissionFileName(template);
+   590→      const uploaded = await uploadFileToDrive(
+   591→        accessToken,
+   592→        {
+   593→          name: fileName,
+   594→          mimeType: "application/pdf",
+   595→          content: pdfBase64,
+   596→          isBase64: true,
+   597→        },
+   598→        targetFolder.id
+   599→      );
+   600→
+   601→      setProgress(100);
+   602→      setProgressLabel("¡Guardado!");
+   603→
+   604→      await updateSubmission(submission.id, {
+   605→        status: "saved-drive",
+   606→        driveFileId: uploaded.id,
+   607→        driveFileUrl: uploaded.webViewLink,
+   608→        driveFolderId: targetFolder.id,
+   609→        driveFolderName: targetFolder.name,
+   610→      });
+   611→
+   612→      toast.success("Formulario guardado en Google Drive", {
+   613→        description: `Carpeta: ${targetFolder.name}`,
+   614→        action: uploaded.webViewLink
+   615→          ? {
+   616→              label: "Abrir",
+   617→              onClick: () => window.open(uploaded.webViewLink, "_blank"),
+   618→            }
+   619→          : undefined,
+   620→      });
+   621→
+   622→      resetForm();
+   623→      onOpenChange(false);
+   624→    } catch (e: any) {
+   625→      console.error(e);
+   626→      await updateSubmission(submission.id, {
+   627→        status: "error",
+   628→        errorMessage: e?.message ?? String(e),
+   629→      });
+   630→      toast.error("No se pudo guardar en Drive", {
+   631→        description: e?.message ?? "Error desconocido",
+   632→      });
+   633→    } finally {
+   634→      setSaving(false);
+   635→      setTimeout(() => {
+   636→        setProgress(0);
+   637→        setProgressLabel("");
+   638→      }, 1500);
+   639→    }
+   640→  }
+   641→
+   642→  return (
+   643→    <Sheet open={open} onOpenChange={onOpenChange}>
+   644→      <SheetContent
+   645→        side="bottom"
+   646→        className="h-[92vh] max-w-md mx-auto rounded-t-2xl p-0 flex flex-col"
+   647→      >
+   648→        <SheetHeader className="px-4 py-3 border-b border-[#C9D6E5] bg-brand-gradient text-white">
+   649→          <div className="flex items-center gap-3">
+   650→            <div className="size-10 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+   651→              <Icon className="size-5" />
+   652→            </div>
+   653→            <div className="flex-1 min-w-0 text-left">
+   654→              <SheetTitle className="text-white text-base truncate">
+   655→                {template.name}
+   656→              </SheetTitle>
+   657→              <SheetDescription className="text-white/80 text-xs">
+   658→                Diligencia el formulario y guárdalo en Drive
+   659→              </SheetDescription>
+   660→            </div>
+   661→          </div>
+   662→        </SheetHeader>
+   663→
+   664→        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+   665→          {template.description && (
+   666→            <div className="rounded-lg bg-brand-gradient-soft p-3 text-sm">
+   667→              {template.description}
+   668→            </div>
+   669→          )}
+   670→
+   671→          {/* Drive status */}
+   672→          <DriveStatusBanner />
+   673→
+   674→          {/* Selector de empresa para el encabezado del PDF */}
+   675→          <div className="rounded-lg border border-[#C9D6E5] bg-white p-3 space-y-2">
+   676→            <Label className="text-sm font-medium flex items-center gap-1.5">
+   677→              <Building2 className="size-4 text-[#105090]" />
+   678→              Empresa para el encabezado
+   679→              <span className="text-xs text-muted-foreground font-normal">
+   680→                (su logo aparecerá en el PDF)
+   681→              </span>
+   682→            </Label>
+   683→            <Select
+   684→              value={headerCompanyName}
+   685→              onValueChange={setHeaderCompanyName}
+   686→            >
+   687→              <SelectTrigger>
+   688→                <SelectValue
+   689→                  placeholder={
+   690→                    companies.length === 0
+   691→                      ? "No hay empresas registradas"
+   692→                      : "Selecciona una empresa…"
+   693→                  }
+   694→                />
+   695→              </SelectTrigger>
+   696→              <SelectContent>
+   697→                {companies.map((c) => (
+   698→                  <SelectItem key={c.id} value={c.name}>
+   699→                    <span className="flex items-center gap-2">
+   700→                      {c.logoDataUrl && (
+   701→                        // eslint-disable-next-line @next/next/no-img-element
+   702→                        <img
+   703→                          src={c.logoDataUrl}
+   704→                          alt=""
+   705→                          className="size-5 object-contain"
+   706→                        />
+   707→                      )}
+   708→                      {c.name}
+   709→                    </span>
+   710→                  </SelectItem>
+   711→                ))}
+   712→              </SelectContent>
+   713→            </Select>
+   714→            {headerCompanyName &&
+   715→              companies.find((c) => c.name === headerCompanyName)
+   716→                ?.logoDataUrl && (
+   717→                <div className="flex items-center gap-2 rounded-md bg-brand-gradient-soft p-2">
+   718→                  {/* eslint-disable-next-line @next/next/no-img-element */}
+   719→                  <img
+   720→                    src={
+   721→                      companies.find((c) => c.name === headerCompanyName)
+   722→                        ?.logoDataUrl ?? ""
+   723→                    }
+   724→                    alt="Logo"
+   725→                    className="h-8 w-auto object-contain"
+   726→                  />
+   727→                  <span className="text-xs text-muted-foreground">
+   728→                    Logo listo para incluir en el encabezado del PDF
+   729→                  </span>
+   730→                </div>
+   731→              )}
+   732→          </div>
+   733→
+   734→          {template.fields.map((field) => {
+   735→            // El campo "Calificación" se renderiza como read-only
+   736→            // con el porcentaje calculado en vivo.
+   737→            if (calificacionField && field.id === calificacionField.id) {
+   738→              return (
+   739→                <CalificacionField
+   740→                  key={field.id}
+   741→                  field={field}
+   742→                  value={values[field.id] ?? ""}
+   743→                />
+   744→              );
+   745→            }
+   746→            // El campo "quiz" tiene un renderer dedicado que maneja
+   747→            // múltiples respuestas (una por pregunta).
+   748→            if (field.type === "quiz") {
+   749→              return (
+   750→                <QuizRenderer
+   751→                  key={field.id}
+   752→                  field={field}
+   753→                  values={values}
+   754→                  setValue={setValue}
+   755→                />
+   756→              );
+   757→            }
+   758→            return (
+   759→              <FieldRenderer
+   760→                key={field.id}
+   761→                field={field}
+   762→                value={values[field.id] ?? ""}
+   763→                onChange={(v) => setValue(field.id, v)}
+   764→                companies={companies}
+   765→                activities={activities}
+   766→              />
+   767→            );
+   768→          })}
+   769→        </div>
+   770→
+   771→        <div className="border-t border-[#C9D6E5] p-3 bg-white space-y-2">
+   772→          {saving && (
+   773→            <div className="space-y-1">
+   774→              <Progress value={progress} className="h-2" />
+   775→              <p className="text-xs text-center text-muted-foreground">
+   776→                {progressLabel}
+   777→              </p>
+   778→            </div>
+   779→          )}
+   780→          <div className="flex gap-2">
+   781→            <Button
+   782→              variant="ghost"
+   783→              onClick={() => onOpenChange(false)}
+   784→              disabled={saving}
+   785→              className="flex-1"
+   786→            >
+   787→              Cancelar
+   788→            </Button>
+   789→            <Button
+   790→              onClick={handleSave}
+   791→              disabled={saving}
+   792→              className="flex-1 bg-brand-gradient text-white"
+   793→            >
+   794→              <CloudUpload className="size-4" />
+   795→              {saving ? "Guardando…" : "Guardar en Drive"}
+   796→            </Button>
+   797→          </div>
+   798→        </div>
+   799→      </SheetContent>
+   800→    </Sheet>
+   801→  );
+   802→}
+   803→
+   804→function DriveStatusBanner() {
+   805→  const driveConfig = useStore((s) => s.driveConfig);
+   806→  // Para guardar en Drive se requiere: Client ID + API Key (credenciales
+   807→  // globales configuradas por el admin). La carpeta de destino la elige
+   808→  // el usuario (admin o gestor) AL MOMENTO DE GUARDAR mediante el Picker.
+   809→  if (driveConfig.clientId && driveConfig.apiKey) {
+   810→    return (
+   811→      <div className="rounded-lg bg-green-50 border border-green-200 p-3 flex items-start gap-2">
+   812→        <CheckCircle2 className="size-4 text-green-700 shrink-0 mt-0.5" />
+   813→        <div className="flex-1 text-xs">
+   814→          <p className="font-semibold text-green-900">Drive configurado</p>
+   815→          <p className="text-green-800">
+   816→            Al guardar, podrás elegir la carpeta de destino en Drive.
+   817→            {driveConfig.userEmail && (
+   818→              <> · Cuenta: {driveConfig.userEmail}</>
+   819→            )}
+   820→          </p>
+   821→        </div>
+   822→      </div>
+   823→    );
+   824→  }
+   825→  return (
+   826→    <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2">
+   827→      <Info className="size-4 text-amber-700 shrink-0 mt-0.5" />
+   828→      <div className="flex-1 text-xs">
+   829→        <p className="font-semibold text-amber-900">
+   830→          Drive sin configurar
+   831→        </p>
+   832→        <p className="text-amber-800">
+   833→          Pide al <b>administrador</b> que configure Google Drive en la
+   834→          pestaña <b>Ajustes</b> (Client ID y API Key). Mientras tanto, no
+   835→          se podrán guardar PDFs en Drive.
+   836→        </p>
+   837→      </div>
+   838→    </div>
+   839→  );
+   840→}
+   841→
+   842→// ============================================================
+   843→// Renderiza un campo según su tipo
+   844→// ============================================================
+   845→function FieldRenderer({
+   846→  field,
+   847→  value,
+   848→  onChange,
+   849→  companies,
+   850→  activities,
+   851→}: {
+   852→  field: TemplateField;
+   853→  value: string;
+   854→  onChange: (v: string) => void;
+   855→  companies: { id: string; name: string; logoDataUrl: string | null }[];
+   856→  activities: { id: string; name: string; color?: string }[];
+   857→}) {
+   858→  const label = (
+   859→    <Label className="text-sm font-medium flex items-center gap-1">
+   860→      {field.label}
+   861→      {field.required && <span className="text-destructive">*</span>}
+   862→    </Label>
+   863→  );
+   864→
+   865→  const content = () => {
+   866→    switch (field.type) {
+   867→      case "textarea":
+   868→        return (
+   869→          <Textarea
+   870→            value={value}
+   871→            onChange={(e) => onChange(e.target.value)}
+   872→            placeholder={field.placeholder}
+   873→            rows={3}
+   874→          />
+   875→        );
+   876→      case "number":
+   877→        return (
+   878→          <Input
+   879→            type="number"
+   880→            value={value}
+   881→            onChange={(e) => onChange(e.target.value)}
+   882→            placeholder={field.placeholder ?? "0"}
+   883→            inputMode="numeric"
+   884→          />
+   885→        );
+   886→      case "date":
+   887→        return (
+   888→          <Input
+   889→            type="date"
+   890→            value={value}
+   891→            onChange={(e) => onChange(e.target.value)}
+   892→          />
+   893→        );
+   894→      case "month-year":
+   895→        // Usamos un input tipo "month" nativo de HTML, que muestra
+   896→        // un selector de mes y año (formato YYYY-MM).
+   897→        return (
+   898→          <Input
+   899→            type="month"
+   900→            value={value || ""}
+   901→            onChange={(e) => onChange(e.target.value)}
+   902→            placeholder="Selecciona mes y año"
+   903→          />
+   904→        );
+   905→      case "time":
+   906→        return (
+   907→          <Input
+   908→            type="time"
+   909→            value={value}
+   910→            onChange={(e) => onChange(e.target.value)}
+   911→            inputMode="numeric"
+   912→          />
+   913→        );
+   914→      case "email":
+   915→        return (
+   916→          <Input
+   917→            type="email"
+   918→            value={value}
+   919→            onChange={(e) => onChange(e.target.value)}
+   920→            placeholder={field.placeholder ?? "correo@ejemplo.com"}
+   921→            inputMode="email"
+   922→          />
+   923→        );
+   924→      case "tel":
+   925→        return (
+   926→          <Input
+   927→            type="tel"
+   928→            value={value}
+   929→            onChange={(e) => onChange(e.target.value)}
+   930→            placeholder={field.placeholder ?? "+57 …"}
+   931→            inputMode="tel"
+   932→          />
+   933→        );
+   934→      case "select":
+   935→        return (
+   936→          <Select value={value} onValueChange={onChange}>
+   937→            <SelectTrigger>
+   938→              <SelectValue placeholder="Selecciona…" />
+   939→            </SelectTrigger>
+   940→            <SelectContent>
+   941→              {field.options?.map((opt) => (
+   942→                <SelectItem key={opt} value={opt}>
+   943→                  {opt}
+   944→                </SelectItem>
+   945→              ))}
+   946→            </SelectContent>
+   947→          </Select>
+   948→        );
+   949→      case "company":
+   950→        return (
+   951→          <Select value={value} onValueChange={onChange}>
+   952→            <SelectTrigger>
+   953→              <SelectValue
+   954→                placeholder={
+   955→                  companies.length === 0
+   956→                    ? "No hay empresas registradas"
+   957→                    : "Selecciona una empresa…"
+   958→                }
+   959→              />
+   960→            </SelectTrigger>
+   961→            <SelectContent>
+   962→              {companies.map((c) => (
+   963→                <SelectItem key={c.id} value={c.name}>
+   964→                  {c.name}
+   965→                </SelectItem>
+   966→              ))}
+   967→            </SelectContent>
+   968→          </Select>
+   969→        );
+   970→      case "activity":
+   971→        return (
+   972→          <Select value={value} onValueChange={onChange}>
+   973→            <SelectTrigger>
+   974→              <SelectValue
+   975→                placeholder={
+   976→                  activities.length === 0
+   977→                    ? "No hay actividades registradas"
+   978→                    : "Selecciona una actividad…"
+   979→                }
+   980→              />
+   981→            </SelectTrigger>
+   982→            <SelectContent>
+   983→              {activities.map((a) => (
+   984→                <SelectItem key={a.id} value={a.name}>
+   985→                  {a.name}
+   986→                </SelectItem>
+   987→              ))}
+   988→            </SelectContent>
+   989→          </Select>
+   990→        );
+   991→      case "signature":
+   992→        return (
+   993→          <SignaturePad value={value} onChange={onChange} />
+   994→        );
+   995→      case "image":
+   996→        return (
+   997→          <ImageUploader value={value} onChange={onChange} />
+   998→        );
+   999→      case "image-gallery":
+  1000→        return (
+  1001→          <ImageGalleryUploader
+  1002→            value={value}
+  1003→            onChange={onChange}
+  1004→            maxImages={field.maxImages ?? 4}
+  1005→          />
+  1006→        );
+  1007→      case "notepad":
+  1008→        return (
+  1009→          <NotepadField
+  1010→            field={field}
+  1011→            value={value}
+  1012→            onChange={onChange}
+  1013→          />
+  1014→        );
+  1015→      case "participants":
+  1016→        return (
+  1017→          <ParticipantsEditor
+  1018→            columns={field.columns ?? []}
+  1019→            value={value}
+  1020→            onChange={onChange}
+  1021→            required={field.required}
+  1022→          />
+  1023→        );
+  1024→      case "activities-table":
+  1025→        return (
+  1026→          <ActivitiesTableEditor
+  1027→            value={value}
+  1028→            onChange={onChange}
+  1029→            defaultRows={field.defaultValue}
+  1030→          />
+  1031→        );
+  1032→      case "topics-table":
+  1033→        return (
+  1034→          <TopicsTableEditor
+  1035→            value={value}
+  1036→            onChange={onChange}
+  1037→            defaultRows={field.defaultValue}
+  1038→          />
+  1039→        );
+  1040→      default:
+  1041→        return (
+  1042→          <Input
+  1043→            type="text"
+  1044→            value={value}
+  1045→            onChange={(e) => onChange(e.target.value)}
+  1046→            placeholder={field.placeholder}
+  1047→          />
+  1048→        );
+  1049→    }
+  1050→  };
+  1051→
+  1052→  return (
+  1053→    <div className="space-y-1.5">
+  1054→      {label}
+  1055→      {content()}
+  1056→    </div>
+  1057→  );
+  1058→}
+  1059→
+  1060→// ============================================================
+  1061→// Editor de tabla de participantes
+  1062→// ============================================================
+  1063→function ParticipantsEditor({
+  1064→  columns,
+  1065→  value,
+  1066→  onChange,
+  1067→  required,
+  1068→}: {
+  1069→  columns: string[];
+  1070→  value: string;
+  1071→  onChange: (v: string) => void;
+  1072→  required: boolean;
+  1073→}) {
+  1074→  const rows = parseParticipantsValue(value);
+  1075→
+  1076→  // Si las filas cargadas tienen columnas "N°" desactualizadas (por ejemplo
+  1077→  // datos viejos o filas eliminadas), las normalizamos una sola vez para que
+  1078→  // coincidan con su posición actual.
+  1079→  useEffect(() => {
+  1080→    const normalized = normalizeAutoNumberColumns(rows, columns);
+  1081→    const asJson = JSON.stringify(normalized);
+  1082→    if (asJson !== value) {
+  1083→      onChange(asJson);
+  1084→    }
+  1085→    // eslint-disable-next-line react-hooks/exhaustive-deps
+  1086→  }, [value, columns]);
+  1087→
+  1088→  function commit(newRows: Record<string, string>[]) {
+  1089→    // Re-numera SIEMPRE las columnas tipo "N°" antes de guardar, así el
+  1090→    // número de cada participante refleja su posición real en la lista.
+  1091→    const normalized = normalizeAutoNumberColumns(newRows, columns);
+  1092→    onChange(serializeParticipants(normalized));
+  1093→  }
+  1094→
+  1095→  function addRow() {
+  1096→    const newRow: Record<string, string> = {};
+  1097→    for (const col of columns) {
+  1098→      // Las columnas "N°" las inicializa commit() con el número correcto;
+  1099→      // el resto arranca vacía.
+  1100→      newRow[col] = "";
+  1101→    }
+  1102→    commit([...rows, newRow]);
+  1103→  }
+  1104→
+  1105→  function removeRow(idx: number) {
+  1106→    commit(rows.filter((_, i) => i !== idx));
+  1107→  }
+  1108→
+  1109→  function setCell(idx: number, col: string, cellValue: string) {
+  1110→    // Las columnas "N°" no son editables: ignoramos cualquier intento
+  1111→    // de modificarlas manualmente.
+  1112→    if (isAutoNumberColumn(col)) return;
+  1113→    const next = rows.map((r, i) =>
+  1114→      i === idx ? { ...r, [col]: cellValue } : r
+  1115→    );
+  1116→    commit(next);
+  1117→  }
+  1118→
+  1119→  if (columns.length === 0) {
+  1120→    return (
+  1121→      <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-2">
+  1122→        Esta tabla de participantes no tiene columnas definidas. Edita la
+  1123→        plantilla para agregarlas.
+  1124→      </p>
+  1125→    );
+  1126→  }
+  1127→
+  1128→  return (
+  1129→    <div className="space-y-2">
+  1130→      {rows.length === 0 && (
+  1131→        <p className="text-xs text-muted-foreground">
+  1132→          Aún no hay participantes. Toca{" "}
+  1133→          <b>&quot;Añadir participante&quot;</b> para agregar el primero.
+  1134→        </p>
+  1135→      )}
+  1136→
+  1137→      {rows.map((row, idx) => (
+  1138→        <div
+  1139→          key={idx}
+  1140→          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-2"
+  1141→        >
+  1142→          <div className="flex items-center justify-between">
+  1143→            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+  1144→              <Users className="size-3" />
+  1145→              Participante {idx + 1}
+  1146→            </span>
+  1147→            <Button
+  1148→              type="button"
+  1149→              size="sm"
+  1150→              variant="ghost"
+  1151→              className="h-7 px-2 text-destructive"
+  1152→              onClick={() => removeRow(idx)}
+  1153→              aria-label={`Eliminar participante ${idx + 1}`}
+  1154→            >
+  1155→              <Trash2 className="size-3.5" />
+  1156→            </Button>
+  1157→          </div>
+  1158→          <div className="space-y-1.5">
+  1159→            {columns.map((col) => {
+  1160→              const isSignature =
+  1161→                /firma|rubrica|rúbrica|signature/i.test(col);
+  1162→              const isNumberCol = isAutoNumberColumn(col);
+  1163→              const cellVal = row[col] ?? "";
+  1164→              return (
+  1165→                <div key={col} className="space-y-0.5">
+  1166→                  <Label className="text-[11px] text-muted-foreground">
+  1167→                    {col}
+  1168→                    {isNumberCol && (
+  1169→                      <span className="ml-1 text-[10px] font-normal text-muted-foreground/70">
+  1170→                        (automático)
+  1171→                      </span>
+  1172→                    )}
+  1173→                  </Label>
+  1174→                  {isNumberCol ? (
+  1175→                    <Input
+  1176→                      value={String(idx + 1)}
+  1177→                      readOnly
+  1178→                      disabled
+  1179→                      aria-readonly="true"
+  1180→                      className="h-8 text-xs bg-muted/60 text-muted-foreground font-semibold cursor-not-allowed border-dashed"
+  1181→                    />
+  1182→                  ) : isSignature ? (
+  1183→                    <SignaturePad
+  1184→                      value={cellVal}
+  1185→                      onChange={(v) => setCell(idx, col, v)}
+  1186→                    />
+  1187→                  ) : (
+  1188→                    <Input
+  1189→                      value={cellVal}
+  1190→                      onChange={(e) => setCell(idx, col, e.target.value)}
+  1191→                      placeholder={col}
+  1192→                      className="h-8 text-xs"
+  1193→                    />
+  1194→                  )}
+  1195→                </div>
+  1196→              );
+  1197→            })}
+  1198→          </div>
+  1199→        </div>
+  1200→      ))}
+  1201→
+  1202→      <Button
+  1203→        type="button"
+  1204→        size="sm"
+  1205→        variant="secondary"
+  1206→        className="w-full h-9 border border-dashed border-[#7090D0] text-[#105090]"
+  1207→        onClick={addRow}
+  1208→      >
+  1209→        <Plus className="size-4" />
+  1210→        Añadir participante
+  1211→      </Button>
+  1212→
+  1213→      {required && rows.length === 0 && (
+  1214→        <p className="text-xs text-destructive">
+  1215→          Se requiere al menos un participante.
+  1216→        </p>
+  1217→      )}
+  1218→    </div>
+  1219→  );
+  1220→}
+  1221→
+  1222→// ============================================================
+  1223→// Renderer del cuestionario (campo tipo "quiz")
+  1224→// ============================================================
+  1225→function QuizRenderer({
+  1226→  field,
+  1227→  values,
+  1228→  setValue,
+  1229→}: {
+  1230→  field: TemplateField;
+  1231→  values: Record<string, string>;
+  1232→  setValue: (fieldId: string, value: string) => void;
+  1233→}) {
+  1234→  const questions = field.questions ?? [];
+  1235→  if (questions.length === 0) {
+  1236→    return (
+  1237→      <div className="space-y-1.5">
+  1238→        <Label className="text-sm font-medium">{field.label}</Label>
+  1239→        <p className="text-xs text-amber-700 bg-amber-50 rounded px-2 py-2">
+  1240→          Este cuestionario no tiene preguntas definidas. Edita la plantilla
+  1241→          para agregarlas.
+  1242→        </p>
+  1243→      </div>
+  1244→    );
+  1245→  }
+  1246→
+  1247→  const LETTERS = "abcdefghij";
+  1248→  let answeredCount = 0;
+  1249→  for (let i = 0; i < questions.length; i++) {
+  1250→    if (values[`${field.id}__q${i}`] !== undefined && values[`${field.id}__q${i}`] !== "") {
+  1251→      answeredCount++;
+  1252→    }
+  1253→  }
+  1254→
+  1255→  return (
+  1256→    <div className="space-y-2">
+  1257→      <div className="flex items-center justify-between">
+  1258→        <Label className="text-sm font-medium flex items-center gap-1.5">
+  1259→          <Users className="size-4 text-[#105090]" />
+  1260→          {field.label}
+  1261→          {field.required && <span className="text-destructive">*</span>}
+  1262→        </Label>
+  1263→        <Badge variant="secondary" className="text-xs">
+  1264→          {answeredCount}/{questions.length} respondidas
+  1265→        </Badge>
+  1266→      </div>
+  1267→      <div className="space-y-2">
+  1268→        {questions.map((q, qIdx) => {
+  1269→          const answerKey = `${field.id}__q${qIdx}`;
+  1270→          const currentAns = values[answerKey];
+  1271→          const selectedIdx = currentAns !== undefined && currentAns !== "" && q.kind !== "short"
+  1272→            ? parseInt(currentAns, 10)
+  1273→            : -1;
+  1274→          return (
+  1275→            <div
+  1276→              key={qIdx}
+  1277→              className="rounded-md border border-[#C9D6E5] bg-white p-2.5 space-y-1.5"
+  1278→            >
+  1279→              <p className="text-sm font-medium flex items-start gap-1.5">
+  1280→                <span className="text-[#105090] font-bold shrink-0">
+  1281→                  {qIdx + 1}.
+  1282→                </span>
+  1283→                <span className="flex-1">{q.prompt}</span>
+  1284→                {q.kind === "short" && (
+  1285→                  <span className="text-[10px] font-normal text-muted-foreground bg-brand-gradient-soft px-1.5 py-0.5 rounded shrink-0">
+  1286→                    Respuesta corta
+  1287→                  </span>
+  1288→                )}
+  1289→                {q.kind === "yesno" && (
+  1290→                  <span className="text-[10px] font-normal text-muted-foreground bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+  1291→                    Sí / No
+  1292→                  </span>
+  1293→                )}
+  1294→              </p>
+  1295→              {q.image && q.image.startsWith("data:image/") && (
+  1296→                <div className="pl-5 my-1.5">
+  1297→                  <img
+  1298→                    src={q.image}
+  1299→                    alt={`Imagen de la pregunta ${qIdx + 1}`}
+  1300→                    className="rounded border border-[#C9D6E5] max-w-full max-h-64 object-contain bg-gray-50"
+  1301→                    loading="lazy"
+  1302→                  />
+  1303→                </div>
+  1304→              )}
+  1305→              {q.kind === "short" ? (
+  1306→                // Pregunta de respuesta corta: input de texto
+  1307→                <div className="pl-5">
+  1308→                  <textarea
+  1309→                    value={currentAns ?? ""}
+  1310→                    onChange={(e) => setValue(answerKey, e.target.value)}
+  1311→                    placeholder="Escribe tu respuesta…"
+  1312→                    rows={2}
+  1313→                    className="w-full text-sm rounded-md border border-[#C9D6E5] bg-white px-2 py-1.5 focus:outline-none focus:border-[#105090] resize-y"
+  1314→                  />
+  1315→                </div>
+  1316→              ) : (
+  1317→                // Pregunta de opción múltiple o Sí/No: botones de selección
+  1318→                <div className="space-y-1 pl-5">
+  1319→                  {q.options.map((opt, optIdx) => {
+  1320→                    const isSelected = selectedIdx === optIdx;
+  1321→                    return (
+  1322→                      <button
+  1323→                        key={optIdx}
+  1324→                        type="button"
+  1325→                        onClick={() => setValue(answerKey, String(optIdx))}
+  1326→                        className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
+  1327→                          isSelected
+  1328→                            ? "bg-[#105090] text-white border-[#105090]"
+  1329→                            : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
+  1330→                        }`}
+  1331→                      >
+  1332→                        <span
+  1333→                          className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+  1334→                            isSelected
+  1335→                              ? "bg-white text-[#105090]"
+  1336→                              : "bg-brand-gradient-soft text-[#105090]"
+  1337→                          }`}
+  1338→                        >
+  1339→                          {q.kind === "yesno" ? (optIdx === 0 ? "✓" : "✗") : LETTERS[optIdx]}
+  1340→                        </span>
+  1341→                        <span className="flex-1">{opt}</span>
+  1342→                      </button>
+  1343→                    );
+  1344→                  })}
+  1345→                </div>
+  1346→              )}
+  1347→            </div>
+  1348→          );
+  1349→        })}
+  1350→      </div>
+  1351→    </div>
+  1352→  );
+  1353→}
+  1354→
+  1355→// ============================================================
+  1356→// Campo "Calificación" (read-only, auto-calculado)
+  1357→// ============================================================
+  1358→function CalificacionField({
+  1359→  field,
+  1360→  value,
+  1361→}: {
+  1362→  field: TemplateField;
+  1363→  value: string;
+  1364→}) {
+  1365→  // Extraer el porcentaje del valor (formato "75% (3/4)") si existe
+  1366→  const percentMatch = value.match(/^(\d+)%/);
+  1367→  const percent = percentMatch ? parseInt(percentMatch[1], 10) : 0;
+  1368→  const hasValue = value.trim().length > 0;
+  1369→
+  1370→  return (
+  1371→    <div className="space-y-1.5">
+  1372→      <Label className="text-sm font-medium flex items-center gap-1">
+  1373→        {field.label}
+  1374→        <Badge
+  1375→          variant="secondary"
+  1376→          className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 ml-1"
+  1377→        >
+  1378→          Automático
+  1379→        </Badge>
+  1380→      </Label>
+  1381→      <div
+  1382→        className={`rounded-md border-2 p-3 ${
+  1383→          hasValue
+  1384→            ? percent >= 70
+  1385→              ? "border-green-300 bg-green-50"
+  1386→              : percent >= 50
+  1387→              ? "border-amber-300 bg-amber-50"
+  1388→              : "border-red-300 bg-red-50"
+  1389→            : "border-[#C9D6E5] bg-muted/30"
+  1390→        }`}
+  1391→      >
+  1392→        {hasValue ? (
+  1393→          <div className="flex items-center justify-between">
+  1394→            <div>
+  1395→              <p className="text-2xl font-bold text-brand-ink">
+  1396→                {percent}%
+  1397→              </p>
+  1398→              <p className="text-xs text-muted-foreground mt-0.5">
+  1399→                {value.replace(/^\d+%\s*/, "")}
+  1400→              </p>
+  1401→            </div>
+  1402→            <div className="text-right">
+  1403→              {percent >= 70 ? (
+  1404→                <CheckCircle2 className="size-8 text-green-600" />
+  1405→              ) : (
+  1406→                <p className="text-xs font-medium text-muted-foreground">
+  1407→                  {percent >= 50 ? "En recuperación" : "Reprobado"}
+  1408→                </p>
+  1409→              )}
+  1410→            </div>
+  1411→          </div>
+  1412→        ) : (
+  1413→          <p className="text-sm text-muted-foreground text-center">
+  1414→            Responde las preguntas del cuestionario para ver tu calificación
+  1415→          </p>
+  1416→        )}
+  1417→      </div>
+  1418→      <Input type="hidden" value={value} readOnly />
+  1419→    </div>
+  1420→  );
+  1421→}
+  1422→
+  1423→// ============================================================
+  1424→// Campo tipo "notepad" — texto pre-rellenado editable en modal
+  1425→// ============================================================
+  1426→// Muestra el texto del documento (defaultValue) en un área de solo
+  1427→// lectura, con un botón "Editar" que abre un modal tipo bloc de
+  1428→// notas para editar el contenido.
+  1429→function NotepadField({
+  1430→  field,
+  1431→  value,
+  1432→  onChange,
+  1433→}: {
+  1434→  field: TemplateField;
+  1435→  value: string;
+  1436→  onChange: (v: string) => void;
+  1437→}) {
+  1438→  const [open, setOpen] = useState(false);
+  1439→  const [draft, setDraft] = useState(value);
+  1440→
+  1441→  // Sincroniza el draft cuando se abre el modal
+  1442→  useEffect(() => {
+  1443→    if (open) setDraft(value);
+  1444→  }, [open, value]);
+  1445→
+  1446→  const handleSave = () => {
+  1447→    onChange(draft);
+  1448→    setOpen(false);
+  1449→    toast.success("Texto actualizado");
+  1450→  };
+  1451→
+  1452→  const handleCancel = () => {
+  1453→    setDraft(value);
+  1454→    setOpen(false);
+  1455→  };
+  1456→
+  1457→  // Si no hay valor todavía, usar defaultValue (texto del DOCX)
+  1458→  const displayText = value || field.defaultValue || "";
+  1459→
+  1460→  return (
+  1461→    <div className="space-y-2">
+  1462→      {/* Vista previa del texto (solo lectura) */}
+  1463→      <div className="rounded-md border border-[#C9D6E5] bg-gray-50/60 p-2.5 max-h-48 overflow-y-auto">
+  1464→        {displayText ? (
+  1465→          <pre className="text-xs whitespace-pre-wrap font-sans text-foreground/90">
+  1466→            {displayText}
+  1467→          </pre>
+  1468→        ) : (
+  1469→          <p className="text-xs text-muted-foreground italic">
+  1470→            Sin contenido. Pulsa &quot;Editar&quot; para añadir texto.
+  1471→          </p>
+  1472→        )}
+  1473→      </div>
+  1474→      <Button
+  1475→        type="button"
+  1476→        size="sm"
+  1477→        variant="outline"
+  1478→        className="h-8 text-xs"
+  1479→        onClick={() => setOpen(true)}
+  1480→      >
+  1481→        <Edit3 className="size-3.5" />
+  1482→        Editar texto
+  1483→      </Button>
+  1484→
+  1485→      <Dialog open={open} onOpenChange={setOpen}>
+  1486→        <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
+  1487→          <DialogHeader>
+  1488→            <DialogTitle className="flex items-center gap-2">
+  1489→              <Edit3 className="size-4 text-[#105090]" />
+  1490→              {field.label}
+  1491→            </DialogTitle>
+  1492→            <DialogDescription>
+  1493→              Edita el contenido del bloque de notas. Usa saltos de línea
+  1494→              para separar párrafos o puntos. Los cambios se aplican al cerrar.
+  1495→            </DialogDescription>
+  1496→          </DialogHeader>
+  1497→          <div className="flex-1 min-h-0 overflow-hidden">
+  1498→            <textarea
+  1499→              value={draft}
+  1500→              onChange={(e) => setDraft(e.target.value)}
+  1501→              className="w-full h-[55vh] min-h-[280px] rounded-md border border-[#C9D6E5] bg-white p-3 text-sm font-mono leading-relaxed focus:outline-none focus:border-[#105090] resize-none"
+  1502→              placeholder="Escribe aquí el contenido…"
+  1503→            />
+  1504→          </div>
+  1505→          <DialogFooter className="gap-2">
+  1506→            <Button type="button" variant="ghost" onClick={handleCancel}>
+  1507→              Cancelar
+  1508→            </Button>
+  1509→            <Button type="button" onClick={handleSave}>
+  1510→              Guardar cambios
+  1511→            </Button>
+  1512→          </DialogFooter>
+  1513→        </DialogContent>
+  1514→      </Dialog>
+  1515→    </div>
+  1516→  );
+  1517→}
+  1518→
+  1519→// ============================================================
+  1520→// Campo tipo "image-gallery" — múltiples fotos (hasta N)
+  1521→// ============================================================
+  1522→// Permite al usuario subir varias imágenes (por defecto 4). Se guardan
+  1523→// como un JSON array de data URLs en el valor del campo.
+  1524→function ImageGalleryUploader({
+  1525→  value,
+  1526→  onChange,
+  1527→  maxImages = 4,
+  1528→}: {
+  1529→  value: string;
+  1530→  onChange: (v: string) => void;
+  1531→  maxImages?: number;
+  1532→}) {
+  1533→  // El valor se serializa como JSON array de data URLs.
+  1534→  const images: string[] = useMemo(() => {
+  1535→    if (!value) return [];
+  1536→    try {
+  1537→      const parsed = JSON.parse(value);
+  1538→      if (Array.isArray(parsed)) {
+  1539→        return parsed.filter((v) => typeof v === "string" && v.startsWith("data:image/"));
+  1540→      }
+  1541→    } catch {
+  1542→      /* noop */
+  1543→    }
+  1544→    // Si el valor no es JSON, probar si es una sola data URL
+  1545→    if (value.startsWith("data:image/")) return [value];
+  1546→    return [];
+  1547→  }, [value]);
+  1548→
+  1549→  function serialize(list: string[]) {
+  1550→    onChange(list.length > 0 ? JSON.stringify(list) : "");
+  1551→  }
+  1552→
+  1553→  function handleAdd() {
+  1554→    if (images.length >= maxImages) {
+  1555→      toast.info(`Ya alcanzaste el máximo de ${maxImages} fotos`);
+  1556→      return;
+  1557→    }
+  1558→    const input = document.createElement("input");
+  1559→    input.type = "file";
+  1560→    input.accept = "image/*";
+  1561→    input.onchange = () => {
+  1562→      const file = input.files?.[0];
+  1563→      if (!file) return;
+  1564→      if (file.size > 5 * 1024 * 1024) {
+  1565→        toast.error("La imagen no debe superar 5 MB");
+  1566→        return;
+  1567→      }
+  1568→      const reader = new FileReader();
+  1569→      reader.onload = () => {
+  1570→        const next = [...images, reader.result as string];
+  1571→        serialize(next);
+  1572→        toast.success(`Foto ${next.length} de ${maxImages} añadida`);
+  1573→      };
+  1574→      reader.onerror = () => toast.error("No se pudo leer la imagen");
+  1575→      reader.readAsDataURL(file);
+  1576→    };
+  1577→    input.click();
+  1578→  }
+  1579→
+  1580→  function handleRemove(idx: number) {
+  1581→    const next = images.filter((_, i) => i !== idx);
+  1582→    serialize(next);
+  1583→    toast.success("Foto eliminada");
+  1584→  }
+  1585→
+  1586→  return (
+  1587→    <div className="space-y-2">
+  1588→      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+  1589→        {Array.from({ length: maxImages }).map((_, i) => {
+  1590→          const img = images[i];
+  1591→          if (img) {
+  1592→            return (
+  1593→              <div
+  1594→                key={i}
+  1595→                className="relative aspect-square rounded-md border border-[#C9D6E5] bg-gray-50 overflow-hidden group"
+  1596→              >
+  1597→                <img
+  1598→                  src={img}
+  1599→                  alt={`Foto ${i + 1}`}
+  1600→                  className="w-full h-full object-cover"
+  1601→                  loading="lazy"
+  1602→                />
+  1603→                <button
+  1604→                  type="button"
+  1605→                  onClick={() => handleRemove(i)}
+  1606→                  className="absolute top-1 right-1 size-6 rounded-full bg-white/90 hover:bg-white text-destructive border border-[#C9D6E5] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+  1607→                  aria-label={`Eliminar foto ${i + 1}`}
+  1608→                  title="Eliminar foto"
+  1609→                >
+  1610→                  <X className="size-3.5" />
+  1611→                </button>
+  1612→                <span className="absolute bottom-1 left-1 text-[10px] font-medium bg-white/80 px-1.5 py-0.5 rounded">
+  1613→                  Foto {i + 1}
+  1614→                </span>
+  1615→              </div>
+  1616→            );
+  1617→          }
+  1618→          // Slot vacío: si es el siguiente a la última foto, mostrar botón
+  1619→          // para añadir; si no, mostrar placeholder.
+  1620→          if (i === images.length) {
+  1621→            return (
+  1622→              <button
+  1623→                key={i}
+  1624→                type="button"
+  1625→                onClick={handleAdd}
+  1626→                className="aspect-square rounded-md border-2 border-dashed border-[#7090D0] bg-brand-gradient-soft/30 hover:bg-brand-gradient-soft flex flex-col items-center justify-center gap-1 text-[#105090] transition-colors"
+  1627→                aria-label="Añadir foto"
+  1628→              >
+  1629→                <ImageIcon className="size-5" />
+  1630→                <span className="text-[10px] font-medium">Añadir foto</span>
+  1631→                <span className="text-[10px] text-muted-foreground">
+  1632→                  {i + 1} / {maxImages}
+  1633→                </span>
+  1634→              </button>
+  1635→            );
+  1636→          }
+  1637→          // Slot vacío y bloqueado (no se puede añadir hasta llenar el anterior)
+  1638→          return (
+  1639→            <div
+  1640→              key={i}
+  1641→              className="aspect-square rounded-md border border-dashed border-[#C9D6E5] bg-gray-50/50 flex flex-col items-center justify-center gap-1 text-muted-foreground/50"
+  1642→            >
+  1643→              <ImageIcon className="size-5" />
+  1644→              <span className="text-[10px]">{i + 1} / {maxImages}</span>
+  1645→            </div>
+  1646→          );
+  1647→        })}
+  1648→      </div>
+  1649→      <div className="flex items-center justify-between text-xs text-muted-foreground">
+  1650→        <span>
+  1651→          {images.length} de {maxImages} fotos subidas
+  1652→        </span>
+  1653→        {images.length > 0 && (
+  1654→          <Button
+  1655→            type="button"
+  1656→            size="sm"
+  1657→            variant="ghost"
+  1658→            className="h-7 text-destructive"
+  1659→            onClick={() => {
+  1660→              serialize([]);
+  1661→              toast.success("Galería vaciada");
+  1662→            }}
+  1663→          >
+  1664→            <Trash2 className="size-3" />
+  1665→            Vaciar galería
+  1666→          </Button>
+  1667→        )}
+  1668→      </div>
+  1669→    </div>
+  1670→  );
+  1671→}
+  1672→
+  1673→// ============================================================
+  1674→// Tabla de actividades (campo tipo "activities-table")
+  1675→// ============================================================
+  1676→// Tabla con columnas: Actividad (select con opciones predefinidas),
+  1677→// Responsable (texto), Mes de ejecución (mes/año), Estado (Abierta/Cerrada).
+  1678→// Permite agregar/quitar filas. El valor se serializa como JSON.
+  1679→type ActivityRow = {
+  1680→  actividad: string;
+  1681→  responsable: string;
+  1682→  mesEjecucion: string; // YYYY-MM
+  1683→  estado: string; // "Abierta" | "Cerrada"
+  1684→};
+  1685→
+  1686→// Actividades por defecto para CCL y COPASST. El componente determina
+  1687→// cuáles usar dinámicamente a partir de las actividades que ya están
+  1688→// en las filas pre-rellenadas (defaultValue del campo).
+  1689→const CCL_ACTIVITIES = [
+  1690→  "Próxima reunión del CCL",
+  1691→  "Seguimiento a la vigencia de los integrantes del CCL",
+  1692→  "Capacitación al CCL",
+  1693→  "Seguimiento a los casos de acoso laboral",
+  1694→  "Proponer acciones preventivas",
+  1695→];
+  1696→const COPASST_ACTIVITIES = [
+  1697→  "Próxima reunión del COPASST",
+  1698→  "Seguimiento a la vigencia de los integrantes del Comité",
+  1699→  "Capacitación al COPASST",
+  1700→  "Registro de indicadores 0312 – Vigencia 2026",
+  1701→  "Seguimiento a las acciones preventivas",
+  1702→];
+  1703→
+  1704→function ActivitiesTableEditor({
+  1705→  value,
+  1706→  onChange,
+  1707→  defaultRows,
+  1708→}: {
+  1709→  value: string;
+  1710→  onChange: (v: string) => void;
+  1711→  defaultRows?: string;
+  1712→}) {
+  1713→  // Parsear el valor actual; si está vacío, usar defaultRows; si no, []
+  1714→  // Validación estricta: cada item debe tener actividad/responsable/
+  1715→  // mesEjecucion/estado como strings.
+  1716→  const rows: ActivityRow[] = useMemo(() => {
+  1717→    const parseSafe = (src: string): ActivityRow[] => {
+  1718→      if (!src) return [];
+  1719→      try {
+  1720→        const parsed = JSON.parse(src);
+  1721→        if (!Array.isArray(parsed)) return [];
+  1722→        return parsed.filter(
+  1723→          (item) =>
+  1724→            item &&
+  1725→            typeof item === "object" &&
+  1726→            !Array.isArray(item) &&
+  1727→            typeof (item as any).actividad === "string" &&
+  1728→            typeof (item as any).responsable === "string" &&
+  1729→            typeof (item as any).mesEjecucion === "string" &&
+  1730→            typeof (item as any).estado === "string"
+  1731→        ) as ActivityRow[];
+  1732→      } catch {
+  1733→        /* noop */
+  1734→      }
+  1735→      return [];
+  1736→    };
+  1737→    const fromValue = parseSafe(value);
+  1738→    if (fromValue.length > 0) return fromValue;
+  1739→    return parseSafe(defaultRows ?? "");
+  1740→  }, [value, defaultRows]);
+  1741→
+  1742→  // Determinar qué lista de actividades usar en el dropdown basándose
+  1743→  // en las actividades que ya están en las filas. Si alguna actividad
+  1744→  // contiene "COPASST", usamos COPASST_ACTIVITIES; si no, CCL_ACTIVITIES.
+  1745→  const availableActivities = useMemo(() => {
+  1746→    const hasCopasst = rows.some((r) =>
+  1747→      r.actividad.toLowerCase().includes("copasst") ||
+  1748→      r.actividad.toLowerCase().includes("comite paritario")
+  1749→    );
+  1750→    return hasCopasst ? COPASST_ACTIVITIES : CCL_ACTIVITIES;
+  1751→  }, [rows]);
+  1752→
+  1753→  // Si el valor está vacío pero hay defaultRows, inicializar el valor
+  1754→  // una sola vez.
+  1755→  useEffect(() => {
+  1756→    if (!value && defaultRows && rows.length > 0) {
+  1757→      onChange(JSON.stringify(rows));
+  1758→    }
+  1759→    // eslint-disable-next-line react-hooks/exhaustive-deps
+  1760→  }, []);
+  1761→
+  1762→  function commit(newRows: ActivityRow[]) {
+  1763→    onChange(newRows.length > 0 ? JSON.stringify(newRows) : "");
+  1764→  }
+  1765→
+  1766→  function updateRow(idx: number, patch: Partial<ActivityRow>) {
+  1767→    const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+  1768→    commit(next);
+  1769→  }
+  1770→
+  1771→  function addRow() {
+  1772→    commit([...rows, { actividad: availableActivities[0], responsable: "", mesEjecucion: "", estado: "Abierta" }]);
+  1773→  }
+  1774→
+  1775→  function removeRow(idx: number) {
+  1776→    commit(rows.filter((_, i) => i !== idx));
+  1777→  }
+  1778→
+  1779→  return (
+  1780→    <div className="space-y-2">
+  1781→      {rows.length === 0 && (
+  1782→        <p className="text-xs text-muted-foreground">
+  1783→          Aún no hay actividades. Toca <b>&quot;Añadir actividad&quot;</b> para agregar la primera.
+  1784→        </p>
+  1785→      )}
+  1786→      {rows.map((row, idx) => (
+  1787→        <div
+  1788→          key={idx}
+  1789→          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5"
+  1790→        >
+  1791→          <div className="flex items-center justify-between">
+  1792→            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+  1793→              <ClipboardList className="size-3" />
+  1794→              Actividad {idx + 1}
+  1795→            </span>
+  1796→            <Button
+  1797→              type="button"
+  1798→              size="sm"
+  1799→              variant="ghost"
+  1800→              className="h-7 px-2 text-destructive"
+  1801→              onClick={() => removeRow(idx)}
+  1802→              aria-label={`Eliminar actividad ${idx + 1}`}
+  1803→            >
+  1804→              <Trash2 className="size-3.5" />
+  1805→            </Button>
+  1806→          </div>
+  1807→          {/* Fila 1: Actividad (select) */}
+  1808→          <div className="space-y-0.5">
+  1809→            <Label className="text-[11px] text-muted-foreground">Actividad</Label>
+  1810→            <Select
+  1811→              value={row.actividad}
+  1812→              onValueChange={(v) => updateRow(idx, { actividad: v })}
+  1813→            >
+  1814→              <SelectTrigger className="h-8 text-xs">
+  1815→                <SelectValue placeholder="Selecciona la actividad…" />
+  1816→              </SelectTrigger>
+  1817→              <SelectContent>
+  1818→                {availableActivities.map((a) => (
+  1819→                  <SelectItem key={a} value={a}>
+  1820→                    {a}
+  1821→                  </SelectItem>
+  1822→                ))}
+  1823→              </SelectContent>
+  1824→            </Select>
+  1825→          </div>
+  1826→          {/* Fila 2: Responsable (texto) */}
+  1827→          <div className="space-y-0.5">
+  1828→            <Label className="text-[11px] text-muted-foreground">Responsable</Label>
+  1829→            <Input
+  1830→              value={row.responsable}
+  1831→              onChange={(e) => updateRow(idx, { responsable: e.target.value })}
+  1832→              placeholder="Nombre del responsable"
+  1833→              className="h-8 text-xs"
+  1834→            />
+  1835→          </div>
+  1836→          {/* Fila 3: Mes de ejecución + Estado (en grid) */}
+  1837→          <div className="grid grid-cols-2 gap-2">
+  1838→            <div className="space-y-0.5">
+  1839→              <Label className="text-[11px] text-muted-foreground">Mes de ejecución</Label>
+  1840→              <Input
+  1841→                type="month"
+  1842→                value={row.mesEjecucion}
+  1843→                onChange={(e) => updateRow(idx, { mesEjecucion: e.target.value })}
+  1844→                className="h-8 text-xs"
+  1845→              />
+  1846→            </div>
+  1847→            <div className="space-y-0.5">
+  1848→              <Label className="text-[11px] text-muted-foreground">Estado</Label>
+  1849→              <Select
+  1850→                value={row.estado}
+  1851→                onValueChange={(v) => updateRow(idx, { estado: v })}
+  1852→              >
+  1853→                <SelectTrigger className="h-8 text-xs">
+  1854→                  <SelectValue placeholder="Estado…" />
+  1855→                </SelectTrigger>
+  1856→                <SelectContent>
+  1857→                  <SelectItem value="Abierta">Abierta</SelectItem>
+  1858→                  <SelectItem value="Cerrada">Cerrada</SelectItem>
+  1859→                </SelectContent>
+  1860→              </Select>
+  1861→            </div>
+  1862→          </div>
+  1863→        </div>
+  1864→      ))}
+  1865→      <Button
+  1866→        type="button"
+  1867→        size="sm"
+  1868→        variant="secondary"
+  1869→        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+  1870→        onClick={addRow}
+  1871→      >
+  1872→        <Plus className="size-3.5" />
+  1873→        Añadir actividad
+  1874→      </Button>
+  1875→    </div>
+  1876→  );
+  1877→}
+  1878→
+  1879→// ============================================================
+  1880→// Tabla de temas a tratar (campo tipo "topics-table")
+  1881→// ============================================================
+  1882→// Estructura jerárquica: Tema → Aspectos → (Revisado + Observaciones).
+  1883→// Cada aspecto tiene: revisado (Sí/No) y observaciones (texto libre).
+  1884→type TopicAspect = {
+  1885→  aspecto: string;
+  1886→  revisado: string; // "Sí" | "No" | ""
+  1887→  observaciones: string;
+  1888→};
+  1889→type Topic = {
+  1890→  tema: string;
+  1891→  aspectos: TopicAspect[];
+  1892→};
+  1893→
+  1894→function TopicsTableEditor({
+  1895→  value,
+  1896→  onChange,
+  1897→  defaultRows,
+  1898→}: {
+  1899→  value: string;
+  1900→  onChange: (v: string) => void;
+  1901→  defaultRows?: string;
+  1902→}) {
+  1903→  const topics: Topic[] = useMemo(() => {
+  1904→    const src = value || defaultRows;
+  1905→    if (!src) return [];
+  1906→    try {
+  1907→      const parsed = JSON.parse(src);
+  1908→      if (Array.isArray(parsed)) return parsed as Topic[];
+  1909→    } catch {
+  1910→      /* noop */
+  1911→    }
+  1912→    return [];
+  1913→  }, [value, defaultRows]);
+  1914→
+  1915→  // Si el valor está vacío pero hay defaultRows, inicializar el valor
+  1916→  // una sola vez.
+  1917→  useEffect(() => {
+  1918→    if (!value && defaultRows && topics.length > 0) {
+  1919→      onChange(JSON.stringify(topics));
+  1920→    }
+  1921→    // eslint-disable-next-line react-hooks/exhaustive-deps
+  1922→  }, []);
+  1923→
+  1924→  function commit(newTopics: Topic[]) {
+  1925→    onChange(newTopics.length > 0 ? JSON.stringify(newTopics) : "");
+  1926→  }
+  1927→
+  1928→  function updateAspect(topicIdx: number, aspectIdx: number, patch: Partial<TopicAspect>) {
+  1929→    const next = topics.map((t, i) => {
+  1930→      if (i !== topicIdx) return t;
+  1931→      return {
+  1932→        ...t,
+  1933→        aspectos: t.aspectos.map((a, j) => (j === aspectIdx ? { ...a, ...patch } : a)),
+  1934→      };
+  1935→    });
+  1936→    commit(next);
+  1937→  }
+  1938→
+  1939→  function addAspect(topicIdx: number) {
+  1940→    const next = topics.map((t, i) =>
+  1941→      i === topicIdx
+  1942→        ? { ...t, aspectos: [...t.aspectos, { aspecto: "", revisado: "", observaciones: "" }] }
+  1943→        : t
+  1944→    );
+  1945→    commit(next);
+  1946→  }
+  1947→
+  1948→  function removeAspect(topicIdx: number, aspectIdx: number) {
+  1949→    const next = topics.map((t, i) =>
+  1950→      i === topicIdx
+  1951→        ? { ...t, aspectos: t.aspectos.filter((_, j) => j !== aspectIdx) }
+  1952→        : t
+  1953→    );
+  1954→    commit(next);
+  1955→  }
+  1956→
+  1957→  function addTopic() {
+  1958→    commit([...topics, { tema: "", aspectos: [{ aspecto: "", revisado: "", observaciones: "" }] }]);
+  1959→  }
+  1960→
+  1961→  function removeTopic(topicIdx: number) {
+  1962→    commit(topics.filter((_, i) => i !== topicIdx));
+  1963→  }
+  1964→
+  1965→  function updateTopicName(topicIdx: number, name: string) {
+  1966→    const next = topics.map((t, i) => (i === topicIdx ? { ...t, tema: name } : t));
+  1967→    commit(next);
+  1968→  }
+  1969→
+  1970→  return (
+  1971→    <div className="space-y-3">
+  1972→      {topics.length === 0 && (
+  1973→        <p className="text-xs text-muted-foreground">
+  1974→          Aún no hay temas. Toca <b>&quot;Añadir tema&quot;</b> para agregar el primero.
+  1975→        </p>
+  1976→      )}
+  1977→
+  1978→      {topics.map((topic, tIdx) => (
+  1979→        <div
+  1980→          key={tIdx}
+  1981→          className="rounded-md border border-[#105090]/30 bg-brand-gradient-soft/20 overflow-hidden"
+  1982→        >
+  1983→          {/* Cabecera del tema */}
+  1984→          <div className="bg-[#105090]/10 px-3 py-2 flex items-center gap-2">
+  1985→            <span className="text-[11px] font-semibold text-[#105090] uppercase tracking-wide shrink-0">
+  1986→              Tema {tIdx + 1}
+  1987→            </span>
+  1988→            <Input
+  1989→              value={topic.tema}
+  1990→              onChange={(e) => updateTopicName(tIdx, e.target.value)}
+  1991→              placeholder="Nombre del tema…"
+  1992→              className="h-7 text-sm font-semibold border-transparent bg-white/70 flex-1"
+  1993→            />
+  1994→            <Button
+  1995→              type="button"
+  1996→              size="sm"
+  1997→              variant="ghost"
+  1998→              className="h-7 px-2 text-destructive shrink-0"
+  1999→              onClick={() => removeTopic(tIdx)}
+  2000→              aria-label={`Eliminar tema ${tIdx + 1}`}
+
+[showing lines 1-2000 of 2096; use offset=2001 with limit to continue reading]
