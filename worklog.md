@@ -1649,3 +1649,26 @@ Stage Summary:
 - También detecta el formato inline (todo en una línea) por si el PDF se extrae sin saltos de línea.
 - Fix de duplicados: cuando se detecta el quiz exitosamente, ya NO se añaden campos adicionales del parser general. El editor de plantillas solo muestra: 1 campo "Cuestionario" (con todas las preguntas), 1 campo "Calificación" (auto), 1 campo "Participantes" (Nombre, Cédula, Firma).
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir la plantilla de inducción/reinducción, y verificar que solo aparezcan los 3 campos esperados (Cuestionario, Calificación, Participantes) sin duplicados.
+
+---
+Task ID: vigia-activities-fix
+Agent: main
+Task: En el acta de VIGÍA SST, las tablas de actividades están mostrando actividades de CCL en lugar de VIGÍA SST. Actualizar para que muestren las actividades correctas.
+
+Work Log:
+- Diagnóstico: el `ActivitiesTableEditor` en `forms-view.tsx` solo detectaba CCL/COPASST. No existía `VIGIA_ACTIVITIES`, ni detección de "vigia"/"vigía" en el nombre de plantilla ni en las filas. Resultado: aunque `template-parser.ts` ya sembraba actividades VIGÍA en `defaultValue` para plantillas nuevas, las plantillas VIGÍA ya cargadas en la DB seguían mostrando el dropdown de CCL.
+- Cambios en `src/components/views/forms-view.tsx`:
+  - Nueva constante `VIGIA_ACTIVITIES` con: Próxima reunión del VIGÍA SST, Seguimiento a la vigencia de los integrantes del Comité, Capacitación al VIGÍA SST, Registro de indicadores 0312 – Vigencia 2026, Seguimiento a las acciones preventivas.
+  - Nuevas helpers `isVigiaSstName(s)` y `isCopasstName(s)` con regex `/vig[ií]a\s+sst/`, `/vigia\s+de\s+seguridad/`, `/\bvigia\b/` y `/copasst/`, `/comite\s+paritario/`.
+  - `ActivitiesTableEditor` ahora recibe `templateName?` prop y expone `detectedType` con prioridad: 1) nombre plantilla → VIGIA > COPASST > CCL, 2) contenido de filas.
+  - `availableActivities` ahora usa `VIGIA_ACTIVITIES` cuando `detectedType === "vigia"`.
+  - `useEffect` de mount: si detecta VIGÍA SST pero las filas actuales contienen "ccl"/"copasst"/"comite paritario", migra las actividades a `VIGIA_ACTIVITIES[idx % len]` preservando responsable/mes/estado.
+  - `FieldRenderer` y su caller reciben y propagan `templateName={template.name}`.
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos en `forms-view.tsx` (solo pre-existentes en `auth.ts`/`exam.ts` y archivos `examples/`/`scripts/`/`skills/`).
+  - Dev server reiniciado tras limpiar `.next` y `node_modules/.cache` → HTTP 200 en `/`.
+
+Stage Summary:
+- Cuando se abra cualquier acta VIGÍA SST (nueva o ya existente en DB), el dropdown de "Tabla de actividades" y de "Compromisos próxima reunión" ahora muestra las 5 actividades correctas de VIGÍA SST.
+- Si la plantilla estaba previamente guardada con actividades CCL/COPASST por un parser antiguo, el componente las migra automáticamente a VIGÍA SST en el primer render (preservando responsable, mes de ejecución y estado).
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), abrir un formulario de acta VIGÍA SST y verificar que ambas tablas muestren: Próxima reunión del VIGÍA SST / Seguimiento a la vigencia / Capacitación al VIGÍA SST / Registro de indicadores 0312 / Seguimiento a las acciones preventivas.

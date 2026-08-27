@@ -763,6 +763,7 @@ function FormFillSheet({
                 onChange={(v) => setValue(field.id, v)}
                 companies={companies}
                 activities={activities}
+                templateName={template.name}
               />
             );
           })}
@@ -848,12 +849,14 @@ function FieldRenderer({
   onChange,
   companies,
   activities,
+  templateName,
 }: {
   field: TemplateField;
   value: string;
   onChange: (v: string) => void;
   companies: { id: string; name: string; logoDataUrl: string | null }[];
   activities: { id: string; name: string; color?: string }[];
+  templateName?: string;
 }) {
   const label = (
     <Label className="text-sm font-medium flex items-center gap-1">
@@ -1027,6 +1030,7 @@ function FieldRenderer({
             value={value}
             onChange={onChange}
             defaultRows={field.defaultValue}
+            templateName={templateName}
           />
         );
       case "topics-table":
@@ -1700,15 +1704,33 @@ const COPASST_ACTIVITIES = [
   "Registro de indicadores 0312 – Vigencia 2026",
   "Seguimiento a las acciones preventivas",
 ];
+const VIGIA_ACTIVITIES = [
+  "Próxima reunión del VIGÍA SST",
+  "Seguimiento a la vigencia de los integrantes del Comité",
+  "Capacitación al VIGÍA SST",
+  "Registro de indicadores 0312 – Vigencia 2026",
+  "Seguimiento a las acciones preventivas",
+];
+
+// Detecta si un nombre/etiqueta corresponde a VIGÍA SST.
+function isVigiaSstName(s: string): boolean {
+  return /vig[ií]a\s+sst/i.test(s) || /vigia\s+de\s+seguridad/i.test(s) || /\bvigia\b/i.test(s);
+}
+// Detecta si un nombre/etiqueta corresponde a COPASST.
+function isCopasstName(s: string): boolean {
+  return /copasst/i.test(s) || /comite\s+paritario/i.test(s);
+}
 
 function ActivitiesTableEditor({
   value,
   onChange,
   defaultRows,
+  templateName,
 }: {
   value: string;
   onChange: (v: string) => void;
   defaultRows?: string;
+  templateName?: string;
 }) {
   // Parsear el valor actual; si está vacío, usar defaultRows; si no, []
   // Validación estricta: cada item debe tener actividad/responsable/
@@ -1739,22 +1761,57 @@ function ActivitiesTableEditor({
     return parseSafe(defaultRows ?? "");
   }, [value, defaultRows]);
 
-  // Determinar qué lista de actividades usar en el dropdown basándose
-  // en las actividades que ya están en las filas. Si alguna actividad
-  // contiene "COPASST", usamos COPASST_ACTIVITIES; si no, CCL_ACTIVITIES.
-  const availableActivities = useMemo(() => {
-    const hasCopasst = rows.some((r) =>
-      r.actividad.toLowerCase().includes("copasst") ||
-      r.actividad.toLowerCase().includes("comite paritario")
-    );
-    return hasCopasst ? COPASST_ACTIVITIES : CCL_ACTIVITIES;
-  }, [rows]);
+  // Determinar qué lista de actividades usar en el dropdown.
+  // Prioridad de detección:
+  //   1. Nombre de la plantilla (VIGÍA SST > COPASST > CCL)
+  //   2. Contenido de las filas (VIGÍA SST > COPASST > CCL)
+  // Esto permite que aunque el template tuviera actividades CCL
+  // pre-cargadas (por un parser anterior), se detecten y reemplacen
+  // correctamente cuando la plantilla es VIGÍA SST.
+  const detectedType = useMemo<"vigia" | "copasst" | "ccl">(() => {
+    if (templateName && isVigiaSstName(templateName)) return "vigia";
+    if (templateName && isCopasstName(templateName)) return "copasst";
+    const allText = rows.map((r) => r.actividad).join(" ");
+    if (isVigiaSstName(allText)) return "vigia";
+    if (isCopasstName(allText)) return "copasst";
+    return "ccl";
+  }, [templateName, rows]);
+
+  const availableActivities =
+    detectedType === "vigia"
+      ? VIGIA_ACTIVITIES
+      : detectedType === "copasst"
+      ? COPASST_ACTIVITIES
+      : CCL_ACTIVITIES;
 
   // Si el valor está vacío pero hay defaultRows, inicializar el valor
-  // una sola vez.
+  // una sola vez. ADEMÁS, si la plantilla es VIGÍA SST pero las filas
+  // contienen actividades de CCL/COPASST (template anteriormente parseado
+  // sin detección VIGÍA), reemplazar por las actividades VIGÍA correctas.
   useEffect(() => {
+    // Caso A: sin valor → usar defaultRows tal cual.
     if (!value && defaultRows && rows.length > 0) {
       onChange(JSON.stringify(rows));
+      return;
+    }
+    // Caso B: VIGÍA SST detectado pero filas actuales son CCL/COPASST
+    // → migrar a actividades VIGÍA (preservando responsable/mes/estado).
+    if (detectedType === "vigia" && rows.length > 0) {
+      const needsMigration = rows.some((r) => {
+        const a = r.actividad.toLowerCase();
+        return (
+          a.includes("ccl") ||
+          a.includes("copasst") ||
+          a.includes("comite paritario")
+        );
+      });
+      if (needsMigration) {
+        const migrated = rows.map((r, idx) => ({
+          ...r,
+          actividad: VIGIA_ACTIVITIES[idx % VIGIA_ACTIVITIES.length],
+        }));
+        onChange(JSON.stringify(migrated));
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
