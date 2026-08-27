@@ -1672,3 +1672,59 @@ Stage Summary:
 - Cuando se abra cualquier acta VIGÍA SST (nueva o ya existente en DB), el dropdown de "Tabla de actividades" y de "Compromisos próxima reunión" ahora muestra las 5 actividades correctas de VIGÍA SST.
 - Si la plantilla estaba previamente guardada con actividades CCL/COPASST por un parser antiguo, el componente las migra automáticamente a VIGÍA SST en el primer render (preservando responsable, mes de ejecución y estado).
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), abrir un formulario de acta VIGÍA SST y verificar que ambas tablas muestren: Próxima reunión del VIGÍA SST / Seguimiento a la vigencia / Capacitación al VIGÍA SST / Registro de indicadores 0312 / Seguimiento a las acciones preventivas.
+
+---
+Task ID: informe-actividades-modular
+Agent: main
+Task: Organizar la estructura para generar el PDF del "Informe de actividades" usando arquitectura modular, con 4 módulos: (1) GENERALIDADES con datos generales, (2) DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR) como notepad con texto cargado del DOCX, (3) CONCLUSIONES Y/O RECOMENDACIÓN GENERALES como notepad con texto cargado del DOCX, y (4) EVIDENCIAS FOTOGRÁFICAS con 4 fotos individuales.
+
+Work Log:
+- Inspección del DOCX (scripts/inspect-informe.ts): confirmé la estructura del documento:
+  · GENERALIDADES: Empresa, Sede, Fecha, Tipo de Actividad (con opciones Reunión/Capacitación/Charla de Seguridad/Inducción/Reinducción/Ludo aprendizaje/Otra), Tema, Objetivo, Enfoque a intervenir, Responsable, Firma, Dirigida a, Temática.
+  · DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR): 6 párrafos sobre orden y metodología 5S.
+  · CONCLUSIONES Y/O RECOMENDACIÓN GENERALES: 1 párrafo de cierre.
+  · EVIDENCIAS FOTOGRÁFICAS: 4 espacios para fotos.
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isInforme`: regex sobre el texto buscando "informe de actividades" O la combinación de cabeceras "generalidades" + "desarrollo de la actividad" + "conclusiones".
+  - Modificados todos los bloques condicionales existentes (`if (isActaCCL)`, `if (hasActivityTableHeader || isActaCCL)`, `if (hasTopicsTableHeader || isActaCCL)`, bloques de "Asegurar que existe N° acta / Objetivo / Orden del día / Desarrollo de la Reunión / Lectura del acta anterior...") para excluir Informe con `&& !isInforme` o envolverlos en `if (!isInforme)`.
+  - Nuevo bloque `if (isInforme) {...}` que:
+    · Filtra image-gallery, "Evidencias fotográficas", y campos espurios de Acta (N° acta, Tipo de Reunión, Lugar, Horas, Desarrollo de la reunión, Lectura del acta anterior, Objetivo de la reunión, Orden del día).
+    · Convierte "Tipo de Actividad" en `select` con las 7 opciones del DOCX (default "Capacitación").
+    · Convierte "Empresa" → `company`, "Fecha" → `date`.
+    · Asegura los 11 campos de Generalidades si faltan.
+    · Crea el notepad "Desarrollo de la actividad (Temas a tratar)" con texto extraído del DOCX entre "DESARROLLO DE LA ACTIVIDAD" y "CONCLUSIONES".
+    · Crea el notepad "Conclusiones y/o recomendación generales" con texto extraído entre "CONCLUSIONES" y "EVIDENCIAS".
+    · Crea 4 campos image individuales (Foto 1..Foto 4).
+    · Reordena los 17 campos en el orden modular esperado.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsInforme(template)`: detecta por nombre ("informe" + "actividad") o por presencia de ≥3 campos característicos (tipo de actividad, enfoque, dirigida, desarrollo de la actividad, conclusiones).
+  - Cableado en `generateFilledPdfFromDocx`: `isInforme` se evalúa ANTES que `isActaCCL`. Si es true, llama a `buildInformeModularHtml`.
+  - Nueva función `buildInformeModularHtml(template, submission)`: construye el HTML con título "INFORME DE ACTIVIDADES" y 4 módulos.
+  - 4 funciones modulares:
+    · `buildInformeModule1Generalidades`: tabla con todos los datos generales (Empresa/Sede en una fila, Fecha/Tipo Actividad en otra, Tema, Objetivo (multiline), Enfoque, Responsable/Dirigida a, Temática, Firma como imagen si es data:image/ o texto).
+    · `buildInformeModule2Desarrollo`: notepad con texto multilínea.
+    · `buildInformeModule3Conclusiones`: notepad con texto multilínea.
+    · `buildInformeModule4Evidencias`: reutiliza `buildModule4Evidencias` existente (grid 2x2 de 4 fotos).
+
+- Tests:
+  - `scripts/test-informe-parser.ts`: parseo del DOCX real → confirma 17 campos en el orden modular correcto.
+  - `scripts/test-informe-html.ts`: réplica del HTML modular con datos de prueba → confirma la estructura (título + 3 secciones renderizadas correctamente).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado tras limpiar .next y node_modules/.cache → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir un DOCX cuyo nombre contenga "informe" y "actividad" (o tenga las cabeceras GENERALIDADES + DESARROLLO DE LA ACTIVIDAD + CONCLUSIONES), el parser:
+  · Detecta automáticamente el tipo de documento.
+  · Genera exactamente 17 campos organizados: 11 datos generales + 2 notepads (Desarrollo + Conclusiones) + 4 imágenes (Foto 1-4).
+  · Extrae el texto del DOCX para los notepads (desarrollo y conclusiones) y lo asigna como defaultValue.
+- Al diligenciar un formulario basado en esa plantilla y generar el PDF:
+  · El PDF usa arquitectura modular con 4 secciones: 1. GENERALIDADES, 2. DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR), 3. CONCLUSIONES Y/O RECOMENDACIÓN GENERALES, 4. EVIDENCIAS FOTOGRÁFICAS.
+  · Generalidades se renderiza como tabla con todos los datos generales.
+  · Desarrollo y Conclusiones se renderizan como notepad multilínea con el texto del DOCX (editable).
+  · Evidencias se renderiza como grid 2x2 con 4 fotos individuales (tomar/cargar).
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Informe de actividades.docx" como plantilla, verificar que se detectan los 17 campos en el orden modular, diligenciar el formulario y generar el PDF.

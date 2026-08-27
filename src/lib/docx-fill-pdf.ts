@@ -139,11 +139,24 @@ export async function generateFilledPdfFromDocx(
     const isActaCCL = detectIsActaCCL(template, submission);
     const isCopasst = detectIsCopasst(template, submission);
     const isVigia = detectIsVigia(template);
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}`);
+    const isInforme = detectIsInforme(template);
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isActaCCL) {
+    if (isInforme) {
+      // ENFOQUE MODULAR para Informe de actividades:
+      // 4 módulos (GENERALIDADES, DESARROLLO, CONCLUSIONES, EVIDENCIAS).
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR INFORME): construyendo HTML modular...");
+      finalHtml = buildInformeModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Informe construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isActaCCL) {
       // ENFOQUE MODULAR: construir HTML desde cero, módulo por módulo.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR): construyendo HTML modular para Acta...");
       finalHtml = buildActaModularHtml(template, submission, isCopasst, isVigia);
@@ -307,6 +320,236 @@ function detectIsVigia(
     if (/vigia\s+sst/i.test(lbl) || /vig[ií]a\s+sst/i.test(lbl)) return true;
   }
   return false;
+}
+
+/**
+ * Detecta si el documento es un "Informe de actividades".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "informe" + "actividad").
+ *   - La presencia de campos característicos: "Tipo de Actividad",
+ *     "Enfoque a intervenir", "Dirigida a", "Temática".
+ *   - La presencia de un campo notepad con label "Desarrollo de la actividad".
+ */
+function detectIsInforme(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/informe\s+de\s+actividades/i.test(name)) return true;
+  if (/informe/i.test(name) && /actividad/i.test(name)) return true;
+
+  // 2. Buscar campos característicos del Informe
+  const hasTipoActividad = template.fields.some((f) => {
+    const lbl = normalizeText(f.label);
+    return lbl.startsWith("tipo de actividad");
+  });
+  const hasEnfoque = template.fields.some((f) => {
+    const lbl = normalizeText(f.label);
+    return lbl.startsWith("enfoque");
+  });
+  const hasDirigida = template.fields.some((f) => {
+    const lbl = normalizeText(f.label);
+    return lbl.startsWith("dirigida");
+  });
+  const hasDesarrolloActividad = template.fields.some((f) => {
+    const lbl = normalizeText(f.label);
+    return lbl.startsWith("desarrollo de la actividad");
+  });
+  const hasConclusiones = template.fields.some((f) => {
+    const lbl = normalizeText(f.label);
+    return lbl.startsWith("conclusiones");
+  });
+
+  // Si tiene al menos 3 de estos campos, es un Informe.
+  const score = [hasTipoActividad, hasEnfoque, hasDirigida, hasDesarrolloActividad, hasConclusiones].filter(Boolean).length;
+  return score >= 3;
+}
+
+// ============================================================
+// Construcción modular del HTML (Informe de actividades)
+// ============================================================
+
+/**
+ * Construye el HTML completo del Informe de actividades, módulo por módulo,
+ * en el orden:
+ *   Módulo 1: 1. GENERALIDADES (datos generales)
+ *   Módulo 2: 2. DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR) — notepad
+ *   Módulo 3: 3. CONCLUSIONES Y/O RECOMENDACIÓN GENERALES — notepad
+ *   Módulo 4: 4. EVIDENCIAS FOTOGRÁFICAS — 4 fotos
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildInformeModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => {
+      const lbl = normalizeText(f.label);
+      return predicate(lbl);
+    });
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildInformeModule1Generalidades(findField, getValue);
+  const modulo2 = buildInformeModule2Desarrollo(findField, getValue);
+  const modulo3 = buildInformeModule3Conclusiones(findField, getValue);
+  const modulo4 = buildInformeModule4Evidencias(fields, data);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INFORME DE ACTIVIDADES</h1>
+      ${modulo1}
+      ${modulo2}
+      ${modulo3}
+      ${modulo4}
+    </div>
+  `;
+}
+
+// ============================================================
+// Módulo 1: 1. GENERALIDADES (datos generales del Informe)
+// ============================================================
+
+function buildInformeModule1Generalidades(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  // Buscar cada campo por label
+  const empresaField = findField((l) => l === "empresa");
+  const sedeField = findField((l) => l === "sede");
+  const fechaField = findField((l) => l === "fecha" || l.startsWith("fecha"));
+  const tipoActividadField = findField((l) => l.startsWith("tipo de actividad"));
+  const temaField = findField((l) => l === "tema");
+  const objetivoField = findField((l) => l === "objetivo" || l.startsWith("objetivo"));
+  const enfoqueField = findField((l) => l.startsWith("enfoque"));
+  const responsableField = findField((l) => l === "responsable");
+  const firmaField = findField((l) => l === "firma");
+  const dirigidaField = findField((l) => l.startsWith("dirigida"));
+  const tematicaField = findField((l) => l === "tematica");
+
+  const empresa = getValue(empresaField);
+  const sede = getValue(sedeField);
+  const fecha = formatDateForDocx(getValue(fechaField));
+  const tipoActividad = getValue(tipoActividadField);
+  const tema = getValue(temaField);
+  const objetivo = getValue(objetivoField);
+  const enfoque = getValue(enfoqueField);
+  const responsable = getValue(responsableField);
+  const firma = getValue(firmaField);
+  const dirigida = getValue(dirigidaField);
+  const tematica = getValue(tematicaField);
+
+  // Firma: si es data:image/ se renderiza como <img>, si no, como texto.
+  let firmaCell = "";
+  if (firma && firma.startsWith("data:image/")) {
+    firmaCell = `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+  } else if (firma) {
+    firmaCell = escapeHtml(firma);
+  } else {
+    firmaCell = '<span class="rs-empty">&nbsp;</span>';
+  }
+
+  return `
+    <h2 class="rs-section-title">1. GENERALIDADES</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Empresa:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(empresa)}</td>
+          <td class="rs-label-cell"><strong>Sede:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(sede)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Fecha:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(fecha)}</td>
+          <td class="rs-label-cell"><strong>Tipo de Actividad:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(tipoActividad)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Tema:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(tema)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Objetivo:</strong></td>
+          <td class="rs-value-cell" colspan="3">${renderMultilineText(objetivo)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Enfoque a intervenir:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(enfoque)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Responsable:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(responsable)}</td>
+          <td class="rs-label-cell"><strong>Dirigida a:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(dirigida)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Temática:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(tematica)}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Firma:</strong></td>
+          <td class="rs-value-cell" colspan="3">${firmaCell}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// ============================================================
+// Módulo 2: 2. DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR)
+// ============================================================
+
+function buildInformeModule2Desarrollo(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const desarrolloField = findField((l) => l.startsWith("desarrollo de la actividad"));
+  const value = getValue(desarrolloField);
+
+  return `
+    <h2 class="rs-section-title">2. DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR)</h2>
+    <div class="rs-notepad-content">
+      ${renderMultilineText(value)}
+    </div>
+  `;
+}
+
+// ============================================================
+// Módulo 3: 3. CONCLUSIONES Y/O RECOMENDACIÓN GENERALES
+// ============================================================
+
+function buildInformeModule3Conclusiones(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const conclusionesField = findField((l) => l.startsWith("conclusiones"));
+  const value = getValue(conclusionesField);
+
+  return `
+    <h2 class="rs-section-title">3. CONCLUSIONES Y/O RECOMENDACIÓN GENERALES</h2>
+    <div class="rs-notepad-content">
+      ${renderMultilineText(value)}
+    </div>
+  `;
+}
+
+// ============================================================
+// Módulo 4: 4. EVIDENCIAS FOTOGRÁFICAS
+// ============================================================
+
+function buildInformeModule4Evidencias(
+  fields: TemplateField[],
+  data: Record<string, string>
+): string {
+  // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
+  return buildModule4Evidencias(fields, data);
 }
 
 // ============================================================

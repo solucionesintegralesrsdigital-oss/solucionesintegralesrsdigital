@@ -1443,6 +1443,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     /comite\s+paritario/i.test(text.slice(0, 5000));
   const isVigia = /vig[ií]a\s+sst/i.test(text.slice(0, 5000)) ||
     /vigia\s+de\s+seguridad/i.test(text.slice(0, 5000));
+  // Detectar "Informe de actividades": documento con cabeceras
+  // "GENERALIDADES", "DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR)",
+  // "CONCLUSIONES Y/O RECOMENDACIÓN GENERALES" y "EVIDENCIAS FOTOGRÁFICAS".
+  const isInforme = /informe\s+de\s+actividades/i.test(text.slice(0, 5000)) ||
+    (/generalidades/i.test(text.slice(0, 3000)) &&
+      /desarrollo\s+de\s+la\s+actividad/i.test(text.slice(0, 5000)) &&
+      /conclusiones/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1462,7 +1469,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if (hasActivityTableHeader || isActaCCL) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1531,7 +1538,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if (hasTopicsTableHeader || isActaCCL) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1664,7 +1671,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Asegurar que exista el campo "N° acta" como PRIMER CAMPO del formulario.
   // Si no se detectó (porque el parser general no lo captura bien),
   // lo creamos al inicio.
-  const hasNActa = enriched.some((f) => {
+  // SKIP para Informe de actividades (no aplica).
+  const hasNActa = !isInforme && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1674,7 +1682,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!hasNActa) {
+  if (!isInforme && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1682,7 +1690,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else {
+  } else if (!isInforme) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1753,7 +1761,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL) {
+  if (isActaCCL && !isInforme) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1825,10 +1833,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Asegurar que existe el campo "Objetivo de la Reunión" o
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
-  const hasObjetivo = hasField(
+  // SKIP para Informe de actividades (no aplica).
+  const hasObjetivo = !isInforme && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!hasObjetivo) {
+  if (!isInforme && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1836,10 +1845,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = hasField(
+  const hasOrdenDia = !isInforme && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!hasOrdenDia) {
+  if (!isInforme && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1848,10 +1857,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = hasField(
+  const hasDesarrollo = !isInforme && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!hasDesarrollo) {
+  if (!isInforme && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1868,12 +1877,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //   - CCL:     "Posteriormente, se lleva a cabo la lectura del acta de la reunión
   //              anterior, con el propósito de verificar el cumplimiento y
   //              seguimiento de los compromisos establecidos previamente."
+  // SKIP para Informe de actividades (no aplica).
   const lecturaLabelForType = (isCopasst || isVigia)
     ? "Lectura, revisión y aprobación del acta anterior"
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = enriched.find((f) => {
+  const existingLectura = !isInforme ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1882,8 +1892,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .replace(/\s+/g, " ")
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
-  });
-  if (existingLectura) {
+  }) : undefined;
+  if (!isInforme && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -1901,7 +1911,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else {
+  } else if (!isInforme) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2024,7 +2034,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL) {
+  if (isActaCCL && !isInforme) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2157,7 +2167,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL) {
+  if (isActaCCL && !isInforme) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -2167,6 +2177,293 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
       return f;
     });
+  }
+
+  // ============================================================
+  // BLOQUE INFORME DE ACTIVIDADES
+  // ============================================================
+  // Si el documento es un "Informe de actividades", construimos la
+  // estructura modular de 4 secciones:
+  //   1. GENERALIDADES (datos generales)
+  //   2. DESARROLLO DE LA ACTIVIDAD (TEMAS A TRATAR) — notepad
+  //   3. CONCLUSIONES Y/O RECOMENDACIÓN GENERALES — notepad
+  //   4. EVIDENCIAS FOTOGRÁFICAS — 4 campos image individuales
+  if (isInforme) {
+    // Filtrar cualquier campo image-gallery o cuyo label sea
+    // "Evidencias fotográficas" (lo añade el parser general).
+    enriched = enriched.filter((f) => {
+      if (f.type === "image-gallery") return false;
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (lbl.startsWith("evidencias") && (lbl.includes("fotogra") || lbl.includes("foto"))) {
+        return false;
+      }
+      // Filtrar campos espurios de Acta que el parser general podría
+      // haber detectado: "N° acta", "Tipo de Reunión", "Lugar",
+      // "Hora inicio", "Hora fin", "Desarrollo de la reunión",
+      // "Lectura del acta anterior...", "Objetivo de la reunión",
+      // "Orden del día".
+      if (lbl.startsWith("n ") || lbl.startsWith("n°") || lbl === "n acta" || lbl.startsWith("n acta")) return false;
+      if (lbl.includes("tipo") && lbl.includes("reunion")) return false;
+      if (lbl === "lugar" || lbl.startsWith("lugar")) return false;
+      if (lbl.startsWith("hora inicio") || lbl.startsWith("hora fin")) return false;
+      if (lbl.startsWith("desarrollo") && lbl.includes("reunion")) return false;
+      if (lbl.startsWith("lectura") && lbl.includes("acta anterior")) return false;
+      if (lbl.startsWith("objetivo") && lbl.includes("reunion")) return false;
+      if (lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")) return false;
+      return true;
+    });
+
+    // Convertir "Tipo de Actividad" en select con las opciones del DOCX
+    // (Reunión, Capacitación, Charla de Seguridad, Inducción, Reinducción,
+    // Ludo aprendizaje, Otra).
+    enriched = enriched.map((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (lbl === "tipo de actividad" || lbl.startsWith("tipo de actividad")) {
+        return {
+          ...f,
+          type: "select" as FieldType,
+          options: [
+            "Reunión",
+            "Capacitación",
+            "Charla de seguridad",
+            "Inducción",
+            "Reinducción",
+            "Ludo aprendizaje",
+            "Otra",
+          ],
+          defaultValue: f.defaultValue || "Capacitación",
+        };
+      }
+      // Empresa → tipo company (si existe el catálogo)
+      if (lbl === "empresa") {
+        return { ...f, type: "company" as FieldType };
+      }
+      // Fecha → tipo date
+      if (lbl === "fecha" || lbl.startsWith("fecha")) {
+        return { ...f, type: "date" as FieldType };
+      }
+      // Responsable → text (queda igual)
+      return f;
+    });
+
+    // Asegurar la existencia de los campos de generalidades. El DOCX
+    // trae: Empresa, Sede, Fecha, Tipo de Actividad, Tema, Objetivo,
+    // Enfoque a intervenir, Responsable, Firma, Dirigida a, Temática.
+    // Si alguno falta, lo creamos (al final se reordenará al inicio).
+    const informeGeneralLabels: Array<{ label: string; type: FieldType; options?: string[]; defaultValue?: string }> = [
+      { label: "Empresa", type: "company" },
+      { label: "Sede", type: "text" },
+      { label: "Fecha", type: "date" },
+      { label: "Tipo de Actividad", type: "select", options: [
+        "Reunión", "Capacitación", "Charla de seguridad",
+        "Inducción", "Reinducción", "Ludo aprendizaje", "Otra",
+      ], defaultValue: "Capacitación" },
+      { label: "Tema", type: "text" },
+      { label: "Objetivo", type: "textarea" },
+      { label: "Enfoque a intervenir", type: "text" },
+      { label: "Responsable", type: "text" },
+      { label: "Firma", type: "signature" },
+      { label: "Dirigida a", type: "text" },
+      { label: "Temática", type: "text" },
+    ];
+    for (const spec of informeGeneralLabels) {
+      const exists = enriched.some((f) => {
+        const lbl = f.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const specNorm = spec.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        return lbl === specNorm;
+      });
+      if (!exists) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          options: spec.options,
+          defaultValue: spec.defaultValue,
+        });
+      }
+    }
+
+    // Crear campo notepad "Desarrollo de la actividad (Temas a tratar)"
+    // con el texto del DOCX entre "DESARROLLO DE LA ACTIVIDAD" y
+    // "CONCLUSIONES Y/O RECOMENDACIÓN".
+    const desarrolloLabel = "Desarrollo de la actividad (Temas a tratar)";
+    const existingDesarrollo = enriched.find((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return lbl.startsWith("desarrollo de la actividad") ||
+        lbl === "desarrollo de la actividad temas a tratar";
+    });
+    const desarrolloContent = extractContentUntilNextHeader(
+      contentLines,
+      "DESARROLLO DE LA ACTIVIDAD",
+      [
+        /^conclusiones/i,
+        /^evidencias\s+fotograf/i,
+      ]
+    );
+    if (existingDesarrollo) {
+      existingDesarrollo.type = "notepad";
+      existingDesarrollo.label = desarrolloLabel;
+      if (!existingDesarrollo.defaultValue) {
+        existingDesarrollo.defaultValue = desarrolloContent;
+      }
+    } else {
+      enriched.push({
+        id: crypto.randomUUID(),
+        label: desarrolloLabel,
+        type: "notepad" as FieldType,
+        required: false,
+        defaultValue: desarrolloContent,
+      });
+    }
+
+    // Crear campo notepad "Conclusiones y/o recomendación generales"
+    // con el texto del DOCX entre "CONCLUSIONES" y "EVIDENCIAS".
+    const conclusionesLabel = "Conclusiones y/o recomendación generales";
+    const existingConclusiones = enriched.find((f) => {
+      const lbl = f.label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return lbl.startsWith("conclusiones") && (lbl.includes("recomendacion") || lbl.includes("generales"));
+    });
+    const conclusionesContent = extractContentUntilNextHeader(
+      contentLines,
+      "CONCLUSIONES Y/O RECOMENDACIÓN",
+      [
+        /^evidencias\s+fotograf/i,
+      ]
+    );
+    if (existingConclusiones) {
+      existingConclusiones.type = "notepad";
+      existingConclusiones.label = conclusionesLabel;
+      if (!existingConclusiones.defaultValue) {
+        existingConclusiones.defaultValue = conclusionesContent;
+      }
+    } else {
+      enriched.push({
+        id: crypto.randomUUID(),
+        label: conclusionesLabel,
+        type: "notepad" as FieldType,
+        required: false,
+        defaultValue: conclusionesContent,
+      });
+    }
+
+    // Crear 4 campos image individuales (Foto 1..Foto 4).
+    const fotoLabels = ["Foto 1", "Foto 2", "Foto 3", "Foto 4"];
+    for (const fotoLabel of fotoLabels) {
+      const normFoto = fotoLabel
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const exists = enriched.some((f) => {
+        const lbl = f.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        return lbl === normFoto && f.type === "image";
+      });
+      if (!exists) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: fotoLabel,
+          type: "image" as FieldType,
+          required: false,
+        });
+      }
+    }
+
+    // Reordenar los campos según el orden modular del Informe:
+    //   1. Generalidades (Empresa, Sede, Fecha, Tipo Actividad, Tema,
+    //      Objetivo, Enfoque, Responsable, Firma, Dirigida a, Temática)
+    //   2. Desarrollo de la actividad (notepad)
+    //   3. Conclusiones y/o recomendación (notepad)
+    //   4. Foto 1..Foto 4
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const informeOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "empresa",
+      (f) => normLbl(f.label) === "sede",
+      (f) => normLbl(f.label) === "fecha",
+      (f) => normLbl(f.label).startsWith("tipo de actividad"),
+      (f) => normLbl(f.label) === "tema",
+      (f) => normLbl(f.label) === "objetivo",
+      (f) => normLbl(f.label).startsWith("enfoque"),
+      (f) => normLbl(f.label) === "responsable",
+      (f) => normLbl(f.label) === "firma",
+      (f) => normLbl(f.label).startsWith("dirigida"),
+      (f) => normLbl(f.label) === "tematica",
+      (f) => normLbl(f.label).startsWith("desarrollo de la actividad"),
+      (f) => normLbl(f.label).startsWith("conclusiones"),
+      (f) => f.type === "image" && /^foto\s+1$/.test(normLbl(f.label)),
+      (f) => f.type === "image" && /^foto\s+2$/.test(normLbl(f.label)),
+      (f) => f.type === "image" && /^foto\s+3$/.test(normLbl(f.label)),
+      (f) => f.type === "image" && /^foto\s+4$/.test(normLbl(f.label)),
+    ];
+    const informeReordered: TemplateField[] = [];
+    const informeUsed = new Set<string>();
+    for (const matcher of informeOrderMatchers) {
+      for (const f of enriched) {
+        if (informeUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          informeReordered.push(f);
+          informeUsed.add(f.id);
+        }
+      }
+    }
+    // Añadir al final cualquier campo no clasificado.
+    for (const f of enriched) {
+      if (!informeUsed.has(f.id)) {
+        informeReordered.push(f);
+        informeUsed.add(f.id);
+      }
+    }
+    enriched = informeReordered;
   }
 
   return {
