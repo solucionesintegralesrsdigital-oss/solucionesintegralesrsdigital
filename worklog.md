@@ -1728,3 +1728,54 @@ Stage Summary:
   · Desarrollo y Conclusiones se renderizan como notepad multilínea con el texto del DOCX (editable).
   · Evidencias se renderiza como grid 2x2 con 4 fotos individuales (tomar/cargar).
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Informe de actividades.docx" como plantilla, verificar que se detectan los 17 campos en el orden modular, diligenciar el formulario y generar el PDF.
+
+---
+Task ID: firmas-reunion-modular
+Agent: main
+Task: Organizar la estructura para generar el PDF del documento "Firmas de Reunión.docx" usando arquitectura modular, con 2 módulos: (1) Datos generales y (2) PARTICIPANTES EN LA REUNIÓN con 2 listados de participantes: "Miembros del Comité" e "Invitados a la reunión". IMPORTANTE: no afectar otros formularios o plantillas que se carguen.
+
+Work Log:
+- Inspección del DOCX (scripts/inspect-firmas.ts): el documento tiene:
+  · Datos generales: Tipo de reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin.
+  · Sección "PARTICIPANTES EN LA REUNIÓN" con 2 sub-listados: "Miembros del Comité" e "Invitados a la reunión".
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isFirmas`: regex sobre el nombre del archivo ("firmas de reunion" o "firmas" + "reunion") O combinación de las 3 cabeceras en el texto ("participantes en la reunion" + "miembros del comite" + "invitados a la reunion").
+  - Actualizadas TODAS las condiciones `if (isActaCCL ...)`, `if (hasActivityTableHeader || isActaCCL)`, `if (hasTopicsTableHeader || isActaCCL)`, bloques de "Asegurar N° acta / Objetivo / Orden del día / Desarrollo de la Reunión / Lectura del acta anterior / Capacitación / Seguimiento / Proposiciones y varios" y bloque de image-gallery para excluir Firmas con `&& !isFirmas`. Esto garantiza que NINGÚN bloque específico de Acta CCL/COPASST/VIGÍA se aplique a Firmas.
+  - Nuevo bloque `if (isFirmas) {...}` que:
+    · Asegura los 6 campos de datos generales si faltan.
+    · Convierte "Tipo de Reunión" en select Ordinaria/Extraordinaria.
+    · Convierte "Fecha" → date, "Hora inicio"/"Hora fin" → time.
+    · Filtra cualquier campo "participants" que el parser general haya detectado por error, manteniendo solo los que tengan labels "Miembros del Comité" o "Invitados a la reunión".
+    · Filtra campos espurios del parser general (textos "Participantes en la reunión", "Miembros del Comité", "Invitados a la reunión" detectados como campos individuales).
+    · Crea 2 campos participants con labels correctos y columnas `["Nombres y Apellidos", "Cargo", "Firma"]`.
+    · Reordena los 8 campos en el orden modular esperado: Tipo de Reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin, Miembros del Comité, Invitados a la reunión.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsFirmas(template)`: detecta por nombre ("firmas" + "reunion") o por presencia simultánea de los 2 campos participants con labels "miembros del comite" e "invitados a la reunion".
+  - Cableado en `generateFilledPdfFromDocx`: `isFirmas` se evalúa ANTES que `isInforme` y `isActaCCL`. Si es true, llama a `buildFirmasModularHtml`.
+  - Nueva función `buildFirmasModularHtml(template, submission)`: construye HTML con título "FIRMAS DE REUNIÓN" y 2 módulos.
+  - 2 funciones modulares + 1 helper:
+    · `buildFirmasModule1DatosGenerales`: tabla con cabeceras Tipo de Reunión / N° acta / Fecha / Hora inicio / Hora fin / Sede y los valores diligenciados.
+    · `buildFirmasModule2Participantes`: sección con título "2. PARTICIPANTES EN LA REUNIÓN" que contiene 2 sub-secciones con `<h3>` ("Miembros del Comité" e "Invitados a la reunión") cada una con su tabla.
+    · `buildFirmasParticipantsTable`: helper que construye cada tabla con columnas N°, Nombres y Apellidos, Cargo, Firma. Mínimo 5 filas (formulario imprimible). Las firmas se renderizan como imagen si el valor empieza con "data:image/".
+
+- Tests:
+  - `scripts/test-firmas-parser.ts`: parseo del DOCX real → confirma 8 campos en el orden modular correcto (6 datos generales + 2 participants con labels y columnas correctas).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado tras limpiar .next y node_modules/.cache → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir el DOCX "Firmas de Reunión.docx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las 3 cabeceras en el texto).
+  · Genera exactamente 8 campos organizados: 6 datos generales + 2 listados de participantes (Miembros del Comité / Invitados a la reunión) con columnas Nombres y Apellidos / Cargo / Firma.
+  · Filtra campos espurios del parser general y no aplica ningún bloque específico de Acta CCL/COPASST/VIGÍA.
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con 2 secciones: "1. DATOS GENERALES" (tabla horizontal con Tipo/N°/Fecha/Hora/Sede) y "2. PARTICIPANTES EN LA REUNIÓN".
+  · El módulo 2 contiene 2 sub-secciones tituladas "Miembros del Comité" e "Invitados a la reunión", cada una con su tabla de participantes (N°, Nombres y Apellidos, Cargo, Firma).
+  · Cada tabla muestra al menos 5 filas (formulario imprimible) y se rellena con los datos diligenciados; las firmas se renderizan como imagen.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isFirmas` solo es true cuando el nombre contiene "firmas" + "reunion" o el texto contiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informes de actividades y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Firmas de Reunión.docx" como plantilla, verificar que se detectan los 8 campos en el orden modular, diligenciar el formulario (llenar los 2 listados de participantes con nombre, cargo y firma) y generar el PDF.

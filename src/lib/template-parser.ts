@@ -1566,7 +1566,8 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //   - Seguimiento y gestión del CCL → notepad con el texto del DOCX
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
-  if (isActaCCL) {
+  // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
+  if (isActaCCL && !isInforme && !isFirmas) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1700,7 +1701,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme) {
+  } else if (!isInforme && !isFirmas) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1771,7 +1772,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme) {
+  if (isActaCCL && !isInforme && !isFirmas) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1843,11 +1844,11 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Asegurar que existe el campo "Objetivo de la Reunión" o
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
-  // SKIP para Informe de actividades (no aplica).
-  const hasObjetivo = !isInforme && hasField(
+  // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
+  const hasObjetivo = !isInforme && !isFirmas && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1855,10 +1856,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1867,10 +1868,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1887,13 +1888,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //   - CCL:     "Posteriormente, se lleva a cabo la lectura del acta de la reunión
   //              anterior, con el propósito de verificar el cumplimiento y
   //              seguimiento de los compromisos establecidos previamente."
-  // SKIP para Informe de actividades (no aplica).
+  // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
   const lecturaLabelForType = (isCopasst || isVigia)
     ? "Lectura, revisión y aprobación del acta anterior"
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1903,7 +1904,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && existingLectura) {
+  if (!isInforme && !isFirmas && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -1921,7 +1922,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme) {
+  } else if (!isInforme && !isFirmas) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2044,7 +2045,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme) {
+  if (isActaCCL && !isInforme && !isFirmas) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2177,7 +2178,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme) {
+  if (isActaCCL && !isInforme && !isFirmas) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -2474,6 +2475,185 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = informeReordered;
+  }
+
+  // ============================================================
+  // BLOQUE FIRMAS DE REUNIÓN
+  // ============================================================
+  // Si el documento es "Firmas de Reunión", construimos la estructura
+  // modular con 2 secciones:
+  //   1. Datos generales (Tipo de reunión, Fecha, Hora inicio, N° acta,
+  //      Sede, Hora fin)
+  //   2. PARTICIPANTES EN LA REUNIÓN con 2 listados:
+  //      - "Miembros del Comité" (participants)
+  //      - "Invitados a la reunión" (participants)
+  if (isFirmas) {
+    // Asegurar la existencia de los 6 campos de datos generales. El
+    // parser general normalmente los detecta del DOCX; si falta alguno,
+    // lo creamos aquí (al final se reordenan).
+    const firmasGeneralLabels: Array<{ label: string; type: FieldType; options?: string[]; defaultValue?: string }> = [
+      { label: "Tipo de Reunión", type: "select", options: ["Ordinaria", "Extraordinaria"], defaultValue: "Ordinaria" },
+      { label: "Fecha", type: "date" },
+      { label: "Hora inicio", type: "time" },
+      { label: "N° acta", type: "text" },
+      { label: "Sede", type: "text" },
+      { label: "Hora fin", type: "time" },
+    ];
+    const normLabel = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    for (const spec of firmasGeneralLabels) {
+      const specNorm = normLabel(spec.label);
+      const exists = enriched.some((f) => normLabel(f.label) === specNorm);
+      if (!exists) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          options: spec.options,
+          defaultValue: spec.defaultValue,
+        });
+      }
+    }
+
+    // Convertir "Tipo de Reunión" existente en select con Ordinaria/Extraordinaria
+    enriched = enriched.map((f) => {
+      const lbl = normLabel(f.label);
+      if (
+        (lbl.includes("tipo") && lbl.includes("reunion")) ||
+        lbl === "tipodereunion" ||
+        lbl === "tiporeunion"
+      ) {
+        return {
+          ...f,
+          type: "select" as FieldType,
+          options: ["Ordinaria", "Extraordinaria"],
+          defaultValue: f.defaultValue || "Ordinaria",
+        };
+      }
+      // Fecha → date
+      if (lbl === "fecha" || lbl.startsWith("fecha")) {
+        return { ...f, type: "date" as FieldType };
+      }
+      // Hora inicio / Hora fin → time
+      if (lbl === "hora inicio" || lbl.startsWith("hora inicio") || lbl.startsWith("horainicio")) {
+        return { ...f, type: "time" as FieldType };
+      }
+      if (lbl === "hora fin" || lbl.startsWith("hora fin") || lbl.startsWith("horafin")) {
+        return { ...f, type: "time" as FieldType };
+      }
+      return f;
+    });
+
+    // Filtrar cualquier campo "participants" que el parser general haya
+    // detectado por error (lo vamos a crear específicamente con labels
+    // "Miembros del Comité" e "Invitados a la reunión").
+    // Mantenemos solo los que tengan label que coincida con los 2 esperados.
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      const lbl = normLabel(f.label);
+      return lbl === "miembros del comite" || lbl === "invitados a la reunion";
+    });
+
+    // Filtrar campos espurios del parser general para listas de
+    // participantes (líneas "Miembros del Comité" / "Invitados a la reunión"
+    // detectadas como campos de texto).
+    const firmasSpuriousLabels = [
+      /^participantes\s+en\s+la\s+reunion$/i,
+      /^miembros\s+del\s+comite$/i,
+      /^invitados\s+a\s+la\s+reunion$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLabel(f.label);
+      // Si es un campo participants con label correcto, lo conservamos.
+      if (f.type === "participants") return true;
+      // Si es un campo de texto con label espurio, lo filtramos.
+      return !firmasSpuriousLabels.some((rx) => rx.test(lbl));
+    });
+
+    // Crear campo participants "Miembros del Comité" si no existe.
+    const existeMiembros = enriched.some((f) => f.type === "participants" && normLabel(f.label) === "miembros del comite");
+    if (!existeMiembros) {
+      enriched.push({
+        id: crypto.randomUUID(),
+        label: "Miembros del Comité",
+        type: "participants" as FieldType,
+        required: false,
+        columns: ["Nombres y Apellidos", "Cargo", "Firma"],
+      });
+    } else {
+      // Forzar columnas correctas en el existente.
+      enriched = enriched.map((f) => {
+        if (f.type === "participants" && normLabel(f.label) === "miembros del comite") {
+          return { ...f, columns: ["Nombres y Apellidos", "Cargo", "Firma"] };
+        }
+        return f;
+      });
+    }
+
+    // Crear campo participants "Invitados a la reunión" si no existe.
+    const existeInvitados = enriched.some((f) => f.type === "participants" && normLabel(f.label) === "invitados a la reunion");
+    if (!existeInvitados) {
+      enriched.push({
+        id: crypto.randomUUID(),
+        label: "Invitados a la reunión",
+        type: "participants" as FieldType,
+        required: false,
+        columns: ["Nombres y Apellidos", "Cargo", "Firma"],
+      });
+    } else {
+      enriched = enriched.map((f) => {
+        if (f.type === "participants" && normLabel(f.label) === "invitados a la reunion") {
+          return { ...f, columns: ["Nombres y Apellidos", "Cargo", "Firma"] };
+        }
+        return f;
+      });
+    }
+
+    // Reordenar los campos en el orden modular esperado:
+    //   1. Tipo de Reunión, Fecha, Hora inicio, N° acta, Sede, Hora fin
+    //   2. Miembros del Comité (participants)
+    //   3. Invitados a la reunión (participants)
+    const firmasOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => {
+        const l = normLabel(f.label);
+        return l.includes("tipo") && l.includes("reunion");
+      },
+      (f) => normLabel(f.label) === "fecha" || normLabel(f.label).startsWith("fecha"),
+      (f) => normLabel(f.label) === "hora inicio" || normLabel(f.label).startsWith("hora inicio"),
+      (f) => {
+        const l = normLabel(f.label);
+        return l.startsWith("n ") || l.startsWith("n°") || l === "n acta" || l.startsWith("n acta");
+      },
+      (f) => normLabel(f.label) === "sede",
+      (f) => normLabel(f.label) === "hora fin" || normLabel(f.label).startsWith("hora fin"),
+      (f) => f.type === "participants" && normLabel(f.label) === "miembros del comite",
+      (f) => f.type === "participants" && normLabel(f.label) === "invitados a la reunion",
+    ];
+    const firmasReordered: TemplateField[] = [];
+    const firmasUsed = new Set<string>();
+    for (const matcher of firmasOrderMatchers) {
+      for (const f of enriched) {
+        if (firmasUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          firmasReordered.push(f);
+          firmasUsed.add(f.id);
+        }
+      }
+    }
+    // Añadir al final cualquier campo no clasificado.
+    for (const f of enriched) {
+      if (!firmasUsed.has(f.id)) {
+        firmasReordered.push(f);
+        firmasUsed.add(f.id);
+      }
+    }
+    enriched = firmasReordered;
   }
 
   return {

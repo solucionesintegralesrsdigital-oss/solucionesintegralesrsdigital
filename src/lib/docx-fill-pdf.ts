@@ -140,11 +140,24 @@ export async function generateFilledPdfFromDocx(
     const isCopasst = detectIsCopasst(template, submission);
     const isVigia = detectIsVigia(template);
     const isInforme = detectIsInforme(template);
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}`);
+    const isFirmas = detectIsFirmas(template);
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isInforme) {
+    if (isFirmas) {
+      // ENFOQUE MODULAR para Firmas de Reunión:
+      // 2 módulos (Datos generales + PARTICIPANTES EN LA REUNIÓN con 2 listados).
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR FIRMAS): construyendo HTML modular...");
+      finalHtml = buildFirmasModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Firmas construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isInforme) {
       // ENFOQUE MODULAR para Informe de actividades:
       // 4 módulos (GENERALIDADES, DESARROLLO, CONCLUSIONES, EVIDENCIAS).
       console.log(LOG_PREFIX, "Paso 6 (MODULAR INFORME): construyendo HTML modular...");
@@ -550,6 +563,246 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (Firmas de Reunión)
+// ============================================================
+
+/**
+ * Detecta si el documento es "Firmas de Reunión".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "firmas" + "reunion").
+ *   - La presencia de 2 campos participants con labels específicos:
+ *     "Miembros del Comité" e "Invitados a la reunión".
+ */
+function detectIsFirmas(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/firmas\s+de\s+reunion/i.test(name)) return true;
+  if (/firmas/i.test(name) && /reunion/i.test(name)) return true;
+
+  // 2. Buscar los 2 campos participants característicos
+  const hasMiembros = template.fields.some((f) => {
+    if (f.type !== "participants") return false;
+    const lbl = normalizeText(f.label);
+    return lbl === "miembros del comite";
+  });
+  const hasInvitados = template.fields.some((f) => {
+    if (f.type !== "participants") return false;
+    const lbl = normalizeText(f.label);
+    return lbl === "invitados a la reunion";
+  });
+  return hasMiembros && hasInvitados;
+}
+
+/**
+ * Construye el HTML completo de "Firmas de Reunión", módulo por módulo,
+ * en el orden:
+ *   Módulo 1: 1. Datos generales (Tipo de reunión, Fecha, Hora inicio,
+ *              N° acta, Sede, Hora fin)
+ *   Módulo 2: 2. PARTICIPANTES EN LA REUNIÓN con 2 listados:
+ *              - Miembros del Comité (participants)
+ *              - Invitados a la reunión (participants)
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildFirmasModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildFirmasModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildFirmasModule2Participantes(findFieldByTypeAndLabel, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">FIRMAS DE REUNIÓN</h1>
+      ${modulo1}
+      ${modulo2}
+    </div>
+  `;
+}
+
+// ============================================================
+// Módulo 1: Datos generales (Tipo de reunión, Fecha, etc.)
+// ============================================================
+
+function buildFirmasModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const tipoReunionField = findField((l) => l.includes("tipo") && l.includes("reunion"));
+  const fechaField = findField((l) => l === "fecha" || l.startsWith("fecha"));
+  const horaInicioField = findField((l) =>
+    l === "hora inicio" || l === "hora de inicio" || l.startsWith("hora inicio") || l.startsWith("horainicio")
+  );
+  const nActaField = findField((l) =>
+    l.startsWith("n ") || l.startsWith("n°") || l === "n acta" || l.startsWith("n acta") || l.startsWith("nacta")
+  );
+  const sedeField = findField((l) => l === "sede" || l.startsWith("sede"));
+  const horaFinField = findField((l) =>
+    l === "hora fin" || l === "hora de fin" || l.startsWith("hora fin") || l.startsWith("horafin")
+  );
+
+  const tipoReunion = getValue(tipoReunionField);
+  const nActa = getValue(nActaField);
+  const fecha = formatDateForDocx(getValue(fechaField));
+  const horaInicio = getValue(horaInicioField);
+  const horaFin = getValue(horaFinField);
+  const sede = getValue(sedeField);
+
+  return `
+    <h2 class="rs-section-title">1. DATOS GENERALES</h2>
+    <table class="rs-general-data">
+      <thead>
+        <tr>
+          <th style="width: 18%;">Tipo de Reunión</th>
+          <th style="width: 14%;">N° acta</th>
+          <th style="width: 18%;">Fecha</th>
+          <th style="width: 16%;">Hora inicio</th>
+          <th style="width: 16%;">Hora fin</th>
+          <th style="width: 18%;">Sede</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>${escapeHtml(tipoReunion) || "&nbsp;"}</td>
+          <td>${escapeHtml(nActa) || "&nbsp;"}</td>
+          <td>${escapeHtml(fecha) || "&nbsp;"}</td>
+          <td>${escapeHtml(horaInicio) || "&nbsp;"}</td>
+          <td>${escapeHtml(horaFin) || "&nbsp;"}</td>
+          <td>${escapeHtml(sede) || "&nbsp;"}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// ============================================================
+// Módulo 2: PARTICIPANTES EN LA REUNIÓN (2 listados)
+// ============================================================
+
+function buildFirmasModule2Participantes(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  // Buscar los 2 campos participants por label normalizado.
+  const miembrosField = findFieldByTypeAndLabel("participants", (l) => l === "miembros del comite");
+  const invitadosField = findFieldByTypeAndLabel("participants", (l) => l === "invitados a la reunion");
+
+  const miembrosValue = getValue(miembrosField);
+  const invitadosValue = getValue(invitadosField);
+
+  // Columnas: Nombres y Apellidos, Cargo, Firma.
+  const miembrosCols = miembrosField?.columns ?? ["Nombres y Apellidos", "Cargo", "Firma"];
+  const invitadosCols = invitadosField?.columns ?? ["Nombres y Apellidos", "Cargo", "Firma"];
+
+  const miembrosTable = buildFirmasParticipantsTable(
+    miembrosValue,
+    miembrosCols,
+    "Miembros del Comité"
+  );
+  const invitadosTable = buildFirmasParticipantsTable(
+    invitadosValue,
+    invitadosCols,
+    "Invitados a la reunión"
+  );
+
+  return `
+    <h2 class="rs-section-title">2. PARTICIPANTES EN LA REUNIÓN</h2>
+    <div class="rs-participants-section">
+      <h3 class="rs-subsection-title">Miembros del Comité</h3>
+      ${miembrosTable}
+    </div>
+    <div class="rs-participants-section">
+      <h3 class="rs-subsection-title">Invitados a la reunión</h3>
+      ${invitadosTable}
+    </div>
+  `;
+}
+
+/**
+ * Construye una tabla de participantes para Firmas de Reunión.
+ * Columnas: N°, Nombres y Apellidos, Cargo, Firma.
+ * Renderiza firmas como imágenes si son data:image/.
+ */
+function buildFirmasParticipantsTable(
+  value: string,
+  columns: string[],
+  _label: string
+): string {
+  const rows = parseParticipants(value);
+
+  // Cabecera: N° + las columnas del campo (normalmente 3: Nombres, Cargo, Firma).
+  const headerCells = `<th style="width: 6%;">N°</th>` +
+    columns.map((c) => {
+      // Calcular ancho según la columna
+      let w = "30%";
+      const cn = normalizeText(c);
+      if (cn === "firma") w = "34%";
+      else if (cn === "cargo") w = "30%";
+      return `<th style="width: ${w};">${escapeHtml(c)}</th>`;
+    }).join("");
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    // Mostrar al menos 5 filas vacías como formulario imprimible.
+    for (let i = 0; i < 5; i++) {
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const nombre = getRowValue(row, ["Nombres y Apellidos", "Nombre", "Nombre y Apellidos", "Nombres", "Nombre Completo"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      rowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    // Asegurar al menos 5 filas en blanco al final (formulario imprimible).
+    const remaining = Math.max(0, 5 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
 }
 
 // ============================================================
