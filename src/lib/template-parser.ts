@@ -1450,6 +1450,15 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/generalidades/i.test(text.slice(0, 3000)) &&
       /desarrollo\s+de\s+la\s+actividad/i.test(text.slice(0, 5000)) &&
       /conclusiones/i.test(text.slice(0, 5000)));
+  // Detectar "Firmas de Reunión": documento con cabeceras
+  // "Tipo de reunión", "PARTICIPANTES EN LA REUNIÓN", "Miembros del Comité"
+  // e "Invitados a la reunión".
+  const firmasName = (file.name || "").toLowerCase();
+  const isFirmas = /firmas\s+de\s+reunion/i.test(firmasName) ||
+    /firmas/i.test(firmasName) ||
+    (/participantes\s+en\s+la\s+reunion/i.test(text.slice(0, 5000)) &&
+      /miembros\s+del\s+comite/i.test(text.slice(0, 5000)) &&
+      /invitados\s+a\s+la\s+reunion/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1469,7 +1478,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1538,7 +1547,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1671,8 +1680,9 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Asegurar que exista el campo "N° acta" como PRIMER CAMPO del formulario.
   // Si no se detectó (porque el parser general no lo captura bien),
   // lo creamos al inicio.
-  // SKIP para Informe de actividades (no aplica).
-  const hasNActa = !isInforme && enriched.some((f) => {
+  // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
+  // (se crea en su propio bloque modular más adelante).
+  const hasNActa = !isInforme && !isFirmas && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1682,7 +1692,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !hasNActa) {
+  if (!isInforme && !isFirmas && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
