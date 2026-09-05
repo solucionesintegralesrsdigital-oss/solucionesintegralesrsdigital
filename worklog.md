@@ -1779,3 +1779,24 @@ Stage Summary:
   · Cada tabla muestra al menos 5 filas (formulario imprimible) y se rellena con los datos diligenciados; las firmas se renderizan como imagen.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isFirmas` solo es true cuando el nombre contiene "firmas" + "reunion" o el texto contiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informes de actividades y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Firmas de Reunión.docx" como plantilla, verificar que se detectan los 8 campos en el orden modular, diligenciar el formulario (llenar los 2 listados de participantes con nombre, cargo y firma) y generar el PDF.
+
+---
+Task ID: firmas-tipo-reunion-opciones
+Agent: main
+Task: Para el formato "Firmas de Reunión.docx", en el campo "Tipo de reunión" asociar las opciones VIGÍA SST, COPASST, CCL (en lugar de Ordinaria/Extraordinaria).
+
+Work Log:
+- `src/lib/template-parser.ts` (dentro del bloque `if (isFirmas)`):
+  - Actualizado `firmasGeneralLabels` para "Tipo de Reunión": options = ["VIGÍA SST", "COPASST", "CCL"], defaultValue = "CCL".
+  - Actualizado el `enriched.map()` que convierte el campo "Tipo de Reunión" existente:
+    · options = ["VIGÍA SST", "COPASST", "CCL"].
+    · Validación del defaultValue actual: si el parser general lo había dejado como "Ordinaria" (no es una opción válida en este contexto), se reemplaza por "CCL". Si ya es una de las 3 opciones válidas, se conserva.
+- Test (`scripts/check-firmas-options.ts`): confirma que el campo "Tipo de reunión" ahora tiene:
+  · type: "select"
+  · options: ["VIGÍA SST", "COPASST", "CCL"]
+  · defaultValue: "CCL"
+- Verificación: `npx tsc --noEmit --skipLibCheck` sin errores nuevos. Dev server reiniciado → HTTP 200.
+
+Stage Summary:
+- Al subir "Firmas de Reunión.docx" como plantilla, el campo "Tipo de reunión" ahora es un select con 3 opciones: VIGÍA SST, COPASST, CCL (por defecto CCL).
+- El cambio solo aplica a este tipo de documento (dentro del bloque `if (isFirmas)`); el resto de plantillas siguen usando Ordinaria/Extraordinaria para Actas CCL/COPASST/VIGÍA.

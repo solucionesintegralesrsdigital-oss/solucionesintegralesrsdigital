@@ -2492,7 +2492,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     // parser general normalmente los detecta del DOCX; si falta alguno,
     // lo creamos aquí (al final se reordenan).
     const firmasGeneralLabels: Array<{ label: string; type: FieldType; options?: string[]; defaultValue?: string }> = [
-      { label: "Tipo de Reunión", type: "select", options: ["Ordinaria", "Extraordinaria"], defaultValue: "Ordinaria" },
+      { label: "Tipo de Reunión", type: "select", options: ["VIGÍA SST", "COPASST", "CCL"], defaultValue: "CCL" },
       { label: "Fecha", type: "date" },
       { label: "Hora inicio", type: "time" },
       { label: "N° acta", type: "text" },
@@ -2529,11 +2529,18 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         lbl === "tipodereunion" ||
         lbl === "tiporeunion"
       ) {
+        // Para Firmas de Reunión: las opciones son los tipos de comité
+        // (VIGÍA SST / COPASST / CCL), no Ordinaria/Extraordinaria.
+        // Si el defaultValue actual no es una opción válida, lo
+        // reemplazamos por "CCL" (valor por defecto).
+        const validOptions = ["VIGÍA SST", "COPASST", "CCL"];
+        const currentDefault = f.defaultValue || "";
+        const isValidDefault = validOptions.includes(currentDefault);
         return {
           ...f,
           type: "select" as FieldType,
-          options: ["Ordinaria", "Extraordinaria"],
-          defaultValue: f.defaultValue || "Ordinaria",
+          options: validOptions,
+          defaultValue: isValidDefault ? currentDefault : "CCL",
         };
       }
       // Fecha → date
