@@ -3,12 +3,22 @@
 // ============================================================
 import type { Company, DocumentTemplate, FormSubmission } from "./types";
 
-/** Devuelve el nombre de archivo amigable con timestamp */
-export function buildSubmissionFileName(template: DocumentTemplate): string {
+/** Devuelve el nombre de archivo amigable con timestamp.
+ *
+ * Si se pasa `customName`, se usa ese nombre como base (útil para
+ * plantillas como "Informe de actividades" donde el usuario diligencia
+ * un campo "Nombre del informe" específico).
+ * Si no, se usa `template.name` con timestamp.
+ */
+export function buildSubmissionFileName(
+  template: DocumentTemplate,
+  customName?: string
+): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
-  const safeName = template.name.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40);
+  const baseRaw = (customName && customName.trim().length > 0) ? customName.trim() : template.name;
+  const safeName = baseRaw.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 80);
   return `${safeName}_${stamp}.pdf`;
 }
 

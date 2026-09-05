@@ -2273,7 +2273,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     // trae: Empresa, Sede, Fecha, Tipo de Actividad, Tema, Objetivo,
     // Enfoque a intervenir, Responsable, Firma, Dirigida a, Temática.
     // Si alguno falta, lo creamos (al final se reordenará al inicio).
+    // "Nombre del informe" es un campo adicional que el usuario diligencia
+    // para nombrar el PDF al guardarlo en Drive.
     const informeGeneralLabels: Array<{ label: string; type: FieldType; options?: string[]; defaultValue?: string }> = [
+      { label: "Nombre del informe", type: "text" },
       { label: "Empresa", type: "company" },
       { label: "Sede", type: "text" },
       { label: "Fecha", type: "date" },
@@ -2438,6 +2441,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         .replace(/\s+/g, " ")
         .trim();
     const informeOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "nombre del informe",
       (f) => normLbl(f.label) === "empresa",
       (f) => normLbl(f.label) === "sede",
       (f) => normLbl(f.label) === "fecha",

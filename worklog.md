@@ -1800,3 +1800,38 @@ Work Log:
 Stage Summary:
 - Al subir "Firmas de Reunión.docx" como plantilla, el campo "Tipo de reunión" ahora es un select con 3 opciones: VIGÍA SST, COPASST, CCL (por defecto CCL).
 - El cambio solo aplica a este tipo de documento (dentro del bloque `if (isFirmas)`); el resto de plantillas siguen usando Ordinaria/Extraordinaria para Actas CCL/COPASST/VIGÍA.
+
+---
+Task ID: informe-nombre-informe-drive
+Agent: main
+Task: Para la plantilla "Informe de actividades", agregar un campo "Nombre del informe" en el formulario y usar ese valor como nombre del PDF al guardarlo en Drive.
+
+Work Log:
+- `src/lib/template-parser.ts` (bloque `if (isInforme)`):
+  - Agregado "Nombre del informe" (tipo text) al inicio de `informeGeneralLabels`, antes de "Empresa".
+  - Agregado matcher `(f) => normLbl(f.label) === "nombre del informe"` al inicio de `informeOrderMatchers` para que aparezca como primer campo del formulario.
+  - Resultado: el template de Informe ahora tiene 18 campos (antes 17); el primero es "Nombre del informe".
+
+- `src/lib/pdf-generator.ts` (`buildSubmissionFileName`):
+  - Nueva firma: `buildSubmissionFileName(template, customName?)`.
+  - Si `customName` no está vacío, se usa como base del nombre (en lugar de `template.name`).
+  - Aumentado el límite de longitud del safeName de 40 a 80 caracteres.
+  - El timestamp se sigue agregando al final.
+
+- `src/components/views/forms-view.tsx` (`handleSave`):
+  - Antes de llamar a `buildSubmissionFileName`, busca en `template.fields` un campo cuyo label normalizado sea "nombre del informe".
+  - Si existe, lee `submission.data[fieldId]` y lo pasa como `customName` a `buildSubmissionFileName`.
+  - Si no existe o está vacío, el comportamiento es idéntico al anterior (usa `template.name`).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx tsx scripts/test-informe-parser.ts` → 18 campos, "Nombre del informe" primero.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "Informe de actividades.docx" como plantilla, el primer campo del formulario es "Nombre del informe" (texto).
+- Al diligenciar el formulario y guardarlo en Drive, el PDF se nombra con el valor del campo "Nombre del informe" + timestamp. Ej: si el usuario escribe "Informe 5S - Agosto 2026", el archivo en Drive se llamará "Informe_5S_-_Agosto_2026_20260905_1530.pdf".
+- Si el usuario deja el campo vacío, se usa el nombre del template como fallback.
+- El campo "Nombre del informe" NO se renderiza en el PDF (no se busca en `buildInformeModule1Generalidades`); es solo un metadato para nombrar el archivo.
+- OTROS formularios/plantillas no se ven afectados: si no tienen un campo con label "Nombre del informe", el nombre del PDF se sigue generando con `template.name` + timestamp igual que antes.

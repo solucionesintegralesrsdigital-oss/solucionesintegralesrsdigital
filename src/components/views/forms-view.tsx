@@ -584,9 +584,24 @@ function FormFillSheet({
       };
 
       // Subir el PDF generado a la carpeta elegida por el usuario.
+      // Si el template tiene un campo "Nombre del informe" (típico de
+      // "Informe de actividades"), lo usamos como nombre base del PDF.
       setProgress(80);
       setProgressLabel("Subiendo formulario…");
-      const fileName = buildSubmissionFileName(template);
+      const customNameField = template.fields.find((f) => {
+        const lbl = f.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        return lbl === "nombre del informe";
+      });
+      const customName = customNameField
+        ? (submission.data[customNameField.id] ?? "").trim()
+        : "";
+      const fileName = buildSubmissionFileName(template, customName || undefined);
       const uploaded = await uploadFileToDrive(
         accessToken,
         {
