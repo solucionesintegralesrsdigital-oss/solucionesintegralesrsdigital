@@ -1835,3 +1835,64 @@ Stage Summary:
 - Si el usuario deja el campo vacío, se usa el nombre del template como fallback.
 - El campo "Nombre del informe" NO se renderiza en el PDF (no se busca en `buildInformeModule1Generalidades`); es solo un metadato para nombrar el archivo.
 - OTROS formularios/plantillas no se ven afectados: si no tienen un campo con label "Nombre del informe", el nombre del PDF se sigue generando con `template.name` + timestamp igual que antes.
+
+---
+Task ID: socializacion-infografia-modular
+Agent: main
+Task: Generar estructura modular para el PDF del documento "Socialización infografía.docx" sin modificar las otras estructuras o formularios. Módulo 1: "Datos generales" con EMPRESA, TEMA, Enfoque a intervenir, Lugar, Fecha, Hora inicio, Hora fin, Objetivo de la actividad. Módulo 2: "MATERIAL DE DIVULGACIÓN" con 1 imagen. Tabla de participantes con N° (auto), NOMBRE Y APELLIDO, CÉDULA, CARGO, FIRMA.
+
+Work Log:
+- Inspección del DOCX (scripts/inspect-infografia.ts): el documento tiene:
+  · EMPRESA, TEMA, Enfoque a intervenir, Lugar, Fecha, Hora inicio, Hora fin
+  · OBJETIVO DE LA ACTIVIDAD (texto sobre procedimiento en caso de accidente de trabajo)
+  · MATERIAL DE DIVULGACIÓN (espacio para imagen)
+  · Tabla con columnas: N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isInfografia`: regex sobre el nombre del archivo ("infografia") o combinación de cabeceras en el texto ("material de divulgacion" + "objetivo de la ac" + "enfoque a intervenir").
+  - Excluido `isInfografia` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isInfografia` a las 18 condiciones existentes con `!isInforme && !isFirmas`).
+  - Nuevo bloque `if (isInfografia) {...}` que:
+    · Filtra campos participants existentes (conserva solo si tiene columnas Nombre y Apellido/Cédula/Cargo/Firma).
+    · Filtra campos espurios del parser general (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA, EMPRESA, TEMA, Enfoque, Lugar, Fecha, Hora inicio/fin, Objetivo, Material de divulgación, TEMAS A DE DIVULGACIÓN, DIRIGIDO A, RESPONSABLE, etc.).
+    · Filtra image-gallery (se usa 1 campo image individual).
+    · Crea 10 campos en orden modular:
+      1. Empresa (company), 2. Tema (text), 3. Enfoque a intervenir (text), 4. Lugar (text),
+      5. Fecha (date), 6. Hora inicio (time), 7. Hora fin (time),
+      8. Objetivo de la actividad (notepad con texto del DOCX),
+      9. Material de divulgación (image),
+      10. Participantes (participants, columns ["Nombre y Apellido", "Cédula", "Cargo", "Firma"])
+    · Reordena los 10 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsInfografia(template)`: detecta por nombre ("infografia") o por presencia simultánea de campo image "Material de divulgación" + campo participants con "Cédula" + notepad "Objetivo de la actividad".
+  - Cableado en `generateFilledPdfFromDocx`: `isInfografia` se evalúa PRIMERO (antes que isFirmas, isInforme, isActaCCL). Si es true, llama a `buildInfografiaModularHtml`.
+  - Nuevas funciones:
+    · `buildInfografiaModularHtml`: HTML con título "SOCIALIZACIÓN DE INFOGRAFÍA" + 3 secciones.
+    · `buildInfografiaModule1DatosGenerales`: tabla con Empresa/Tema, Enfoque, Lugar/Fecha, Hora inicio/Hora fin, Objetivo (multiline).
+    · `buildInfografiaModule2MaterialDivulgacion`: 1 imagen centrada (max-height 500px).
+    · `buildInfografiaParticipantes`: tabla con N°/Nombre y Apellido/Cédula/Cargo/Firma, auto-numeración, mínimo 8 filas, firmas renderizadas como imagen.
+
+- Tests:
+  - `scripts/test-infografia-parser.ts`: parseo del DOCX real → 10 campos en orden modular correcto:
+    · [company] Empresa, [text] Tema, [text] Enfoque a intervenir, [text] Lugar,
+    · [date] Fecha, [time] Hora inicio, [time] Hora fin,
+    · [notepad] Objetivo de la actividad (con texto del DOCX),
+    · [image] Material de divulgación,
+    · [participants] Participantes (cols: ["Nombre y Apellido","Cédula","Cargo","Firma"])
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado tras limpiar .next y node_modules/.cache → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "Socialización infografía.docx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las cabeceras en el texto).
+  · Genera 10 campos en el orden modular correcto: 7 datos generales + Objetivo (notepad) + Material de divulgación (image) + Participantes (participants con 4 columnas).
+  · El notepad "Objetivo de la actividad" viene pre-cargado con el texto del DOCX original.
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "SOCIALIZACIÓN DE INFOGRAFÍA".
+  · Módulo "1. Datos generales" con tabla horizontal (Empresa/Tema, Enfoque, Lugar/Fecha, Hora inicio/Hora fin, Objetivo multilínea).
+  · Módulo "2. MATERIAL DE DIVULGACIÓN" con la imagen cargada centrada.
+  · Tabla PARTICIPANTES con N° (auto-enumeración), Nombre y Apellido, Cédula, Cargo, Firma (mínimo 8 filas, formulario imprimible).
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isInfografia` solo es true cuando el nombre contiene "infografia" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe de actividades, Firmas de Reunión y plantillas de Inducción siguen funcionando exactamente igual que antes.

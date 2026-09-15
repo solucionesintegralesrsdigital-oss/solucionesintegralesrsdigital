@@ -141,11 +141,24 @@ export async function generateFilledPdfFromDocx(
     const isVigia = detectIsVigia(template);
     const isInforme = detectIsInforme(template);
     const isFirmas = detectIsFirmas(template);
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}`);
+    const isInfografia = detectIsInfografia(template);
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isFirmas) {
+    if (isInfografia) {
+      // ENFOQUE MODULAR para Socialización infografía:
+      // Módulo 1: Datos generales + Módulo 2: Material de divulgación + Participantes.
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR INFOGRAFIA): construyendo HTML modular...");
+      finalHtml = buildInfografiaModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Infografía construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isFirmas) {
       // ENFOQUE MODULAR para Firmas de Reunión:
       // 2 módulos (Datos generales + PARTICIPANTES EN LA REUNIÓN con 2 listados).
       console.log(LOG_PREFIX, "Paso 6 (MODULAR FIRMAS): construyendo HTML modular...");
@@ -563,6 +576,225 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (Socialización infografía)
+// ============================================================
+
+/**
+ * Detecta si el documento es "Socialización infografía".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "infografia").
+ *   - La presencia de un campo image "Material de divulgación" + un campo
+ *     participants con columnas que incluyen "Cédula" + un notepad
+ *     "Objetivo de la actividad".
+ */
+function detectIsInfografia(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/infografia/i.test(name)) return true;
+  if (/socializacion\s+infografia/i.test(name)) return true;
+
+  // 2. Buscar campos característicos: image "Material de divulgación" +
+  //    participants con columna "Cédula" + notepad "Objetivo de la actividad".
+  const norm = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const hasMaterialImage = template.fields.some((f) =>
+    f.type === "image" && norm(f.label) === "material de divulgacion"
+  );
+  const hasParticipantsWithCedula = template.fields.some((f) => {
+    if (f.type !== "participants") return false;
+    const cols = (f.columns ?? []).map(norm);
+    return cols.includes("cedula");
+  });
+  const hasObjetivo = template.fields.some((f) =>
+    f.type === "notepad" && norm(f.label).includes("objetivo de la actividad")
+  );
+  return hasMaterialImage && hasParticipantsWithCedula && hasObjetivo;
+}
+
+/**
+ * Construye el HTML completo de "Socialización infografía", módulo por módulo:
+ *   Módulo 1: 1. Datos generales (Empresa, Tema, Enfoque, Lugar, Fecha,
+ *              Hora inicio, Hora fin, Objetivo de la actividad)
+ *   Módulo 2: 2. MATERIAL DE DIVULGACIÓN (1 imagen)
+ *   Tabla de participantes con columnas: N°, Nombre y Apellido, Cédula, Cargo, Firma
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildInfografiaModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildInfografiaModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildInfografiaModule2MaterialDivulgacion(findFieldByTypeAndLabel, getValue);
+  const participantes = buildInfografiaParticipantes(findFieldByTypeAndLabel, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">SOCIALIZACIÓN DE INFOGRAFÍA</h1>
+      ${modulo1}
+      ${modulo2}
+      ${participantes}
+    </div>
+  `;
+}
+
+// Módulo 1: Datos generales
+function buildInfografiaModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const empresa = getValue(findField((l) => l === "empresa"));
+  const tema = getValue(findField((l) => l === "tema"));
+  const enfoque = getValue(findField((l) => l.startsWith("enfoque")));
+  const lugar = getValue(findField((l) => l === "lugar"));
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha" || l.startsWith("fecha"))));
+  const horaInicio = getValue(findField((l) => l === "hora inicio" || l.startsWith("hora inicio")));
+  const horaFin = getValue(findField((l) => l === "hora fin" || l.startsWith("hora fin")));
+  const objetivo = getValue(findField((l) => l.includes("objetivo de la actividad")));
+
+  return `
+    <h2 class="rs-section-title">1. Datos generales</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Empresa:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(empresa) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Tema:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(tema) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Enfoque a intervenir:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(enfoque) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Lugar:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(lugar) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Fecha:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Hora inicio:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(horaInicio) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Hora fin:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(horaFin) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Objetivo de la actividad:</strong></td>
+          <td class="rs-value-cell" colspan="3">${renderMultilineText(objetivo)}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 2: MATERIAL DE DIVULGACIÓN (1 imagen)
+function buildInfografiaModule2MaterialDivulgacion(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const imageField = findFieldByTypeAndLabel("image", (l) => l === "material de divulgacion");
+  const value = getValue(imageField);
+  const imgHtml = value && value.startsWith("data:image/")
+    ? `<img src="${escapeHtml(value)}" alt="Material de divulgación" style="max-width: 100%; max-height: 500px; object-fit: contain; display: block; margin: 0 auto;" />`
+    : `<div class="rs-photo-placeholder">Material de divulgación</div>`;
+
+  return `
+    <h2 class="rs-section-title">2. MATERIAL DE DIVULGACIÓN</h2>
+    <div class="rs-photo-single">${imgHtml}</div>
+  `;
+}
+
+// Tabla de participantes: N° (auto), Nombre y Apellido, Cédula, Cargo, Firma
+function buildInfografiaParticipantes(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const participantesField = findFieldByTypeAndLabel("participants", (l) => l === "participantes");
+  const value = getValue(participantesField);
+  const rows = parseParticipants(value);
+
+  // Cabecera: N° + Nombre y Apellido + Cédula + Cargo + Firma.
+  const headerCells = `
+    <th style="width: 5%;">N°</th>
+    <th style="width: 28%;">Nombre y Apellido</th>
+    <th style="width: 17%;">Cédula</th>
+    <th style="width: 22%;">Cargo</th>
+    <th style="width: 28%;">Firma</th>
+  `;
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    // Mostrar al menos 8 filas vacías (formulario imprimible).
+    for (let i = 0; i < 8; i++) {
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const nombre = getRowValue(row, ["Nombre y Apellido", "Nombre", "Nombres y Apellidos", "Nombre Completo"]);
+      const cedula = getRowValue(row, ["Cédula", "Cedula", "N° Cédula", "No. Cédula"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      rowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cedula) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    // Asegurar al menos 8 filas en blanco al final (formulario imprimible).
+    const remaining = Math.max(0, 8 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">PARTICIPANTES</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
 }
 
 // ============================================================

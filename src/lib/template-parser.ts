@@ -1459,6 +1459,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/participantes\s+en\s+la\s+reunion/i.test(text.slice(0, 5000)) &&
       /miembros\s+del\s+comite/i.test(text.slice(0, 5000)) &&
       /invitados\s+a\s+la\s+reunion/i.test(text.slice(0, 5000)));
+  // Detectar "Socialización infografía": documento con cabeceras
+  // "EMPRESA", "TEMA", "Enfoque a intervenir", "MATERIAL DE DIVULGACIÓN",
+  // "OBJETIVO DE LA ACTIVIDAD" y tabla con N°/NOMBRE/CEDULA/CARGO/FIRMA.
+  const isInfografia = /infografia/i.test(firmasName) ||
+    /socializacion\s+infografia/i.test(firmasName) ||
+    (/material\s+de\s+divulgacion/i.test(text.slice(0, 5000)) &&
+      /objetivo\s+de\s+la\s+ac/i.test(text.slice(0, 5000)) &&
+      /enfoque\s+a\s+intervenir/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1478,7 +1486,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1547,7 +1555,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1567,7 +1575,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1683,7 +1691,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1693,7 +1701,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1701,7 +1709,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas) {
+  } else if (!isInforme && !isFirmas && !isInfografia) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1772,7 +1780,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1845,10 +1853,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1856,10 +1864,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1868,10 +1876,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1894,7 +1902,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1904,7 +1912,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -1922,7 +1930,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas) {
+  } else if (!isInforme && !isFirmas && !isInfografia) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2045,7 +2053,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2178,7 +2186,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -2665,6 +2673,152 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = firmasReordered;
+  }
+
+  // ============================================================
+  // BLOQUE SOCIALIZACIÓN INFOGRAFÍA
+  // ============================================================
+  // Si el documento es "Socialización infografía", construimos la
+  // estructura modular con:
+  //   Módulo 1: "Datos generales" (Empresa, Tema, Enfoque, Lugar, Fecha,
+  //     Hora inicio, Hora fin, Objetivo de la actividad)
+  //   Módulo 2: "MATERIAL DE DIVULGACIÓN" (1 imagen)
+  //   Tabla de participantes: N° (auto), Nombre y Apellido, Cédula, Cargo, Firma.
+  if (isInfografia) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar cualquier campo participants existente que el parser
+    // general haya detectado por error. Lo vamos a crear específicamente
+    // con las columnas correctas (Nombre y Apellido, Cédula, Cargo, Firma).
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      const cols = (f.columns ?? []).map(normLbl);
+      return cols.includes("nombre y apellido") && cols.includes("cedula") &&
+        cols.includes("cargo") && cols.includes("firma");
+    });
+
+    // Filtrar campos espurios del parser general: las líneas del DOCX
+    // (N°, NOMBRE Y APELLIDO, CEDULA, CARGO, FIRMA, TEMAS A DE DIVULGACIÓN,
+    // DIRIGIDO A, RESPONSABLE, etc.) se detectan como campos individuales
+    // que NO queremos.
+    const infografiaSpurious = [
+      /^n\s*°$/i,
+      /^nombre\s+y\s+apellido$/i,
+      /^cedula$/i,
+      /^cargo$/i,
+      /^firma$/i,
+      /^empresa$/i,
+      /^tema$/i,
+      /^enfoque\s+a\s+intervenir$/i,
+      /^lugar$/i,
+      /^fecha$/i,
+      /^hora\s+inicio$/i,
+      /^hora\s+fin$/i,
+      /^objetivo\s+de\s+la\s+ac/i,
+      /^material\s+de\s+divulgacion$/i,
+      /^temas\s+a\s+de\s+divulgacion$/i,
+      /^dirigido\s+a$/i,
+      /^hora\s+de\s+inicio$/i,
+      /^hora\s+de\s+finalizacion$/i,
+      /^responsable$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      return !infografiaSpurious.some((rx) => rx.test(lbl));
+    });
+
+    // Filtrar image-gallery y convertir a campo image individual.
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Texto por defecto del objetivo (extraído del DOCX original).
+    const defaultObjetivo =
+      "Brindar a los colaboradores información clara sobre el procedimiento a seguir en caso de presentarse un accidente de trabajo, con el fin de garantizar una actuación adecuada, oportuna y alineada con los lineamientos del Sistema de Seguridad y Salud en el Trabajo.";
+
+    // Definir los campos del módulo infografía en orden.
+    const infografiaFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[] }> = [
+      // Módulo 1: Datos generales.
+      { label: "Empresa", type: "company" },
+      { label: "Tema", type: "text" },
+      { label: "Enfoque a intervenir", type: "text" },
+      { label: "Lugar", type: "text" },
+      { label: "Fecha", type: "date" },
+      { label: "Hora inicio", type: "time" },
+      { label: "Hora fin", type: "time" },
+      { label: "Objetivo de la actividad", type: "notepad", defaultValue: defaultObjetivo },
+      // Módulo 2: Material de divulgación (1 imagen).
+      { label: "Material de divulgación", type: "image" },
+      // Tabla de participantes.
+      { label: "Participantes", type: "participants", columns: ["Nombre y Apellido", "Cédula", "Cargo", "Firma"] },
+    ];
+
+    // Añadir los campos modulares si no existen ya.
+    for (const spec of infografiaFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+        });
+      } else {
+        // Si ya existe, forzamos columnas/defaultValue correctos.
+        if (spec.columns) {
+          enriched[existingIdx].columns = spec.columns;
+        }
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+      }
+    }
+
+    // Reordenar los campos en el orden modular esperado.
+    const infografiaOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "empresa",
+      (f) => normLbl(f.label) === "tema",
+      (f) => normLbl(f.label) === "enfoque a intervenir",
+      (f) => normLbl(f.label) === "lugar",
+      (f) => normLbl(f.label) === "fecha",
+      (f) => normLbl(f.label) === "hora inicio",
+      (f) => normLbl(f.label) === "hora fin",
+      (f) => normLbl(f.label) === "objetivo de la actividad",
+      (f) => f.type === "image" && normLbl(f.label) === "material de divulgacion",
+      (f) => f.type === "participants" && normLbl(f.label) === "participantes",
+    ];
+    const infografiaReordered: TemplateField[] = [];
+    const infografiaUsed = new Set<string>();
+    for (const matcher of infografiaOrderMatchers) {
+      for (const f of enriched) {
+        if (infografiaUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          infografiaReordered.push(f);
+          infografiaUsed.add(f.id);
+        }
+      }
+    }
+    // Añadir al final cualquier campo no clasificado.
+    for (const f of enriched) {
+      if (!infografiaUsed.has(f.id)) {
+        infografiaReordered.push(f);
+        infografiaUsed.add(f.id);
+      }
+    }
+    enriched = infografiaReordered;
   }
 
   return {
