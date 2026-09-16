@@ -142,11 +142,24 @@ export async function generateFilledPdfFromDocx(
     const isInforme = detectIsInforme(template);
     const isFirmas = detectIsFirmas(template);
     const isInfografia = detectIsInfografia(template);
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}`);
+    const isPreoperacional = detectIsPreoperacional(template);
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isInfografia) {
+    if (isPreoperacional) {
+      // ENFOQUE MODULAR para Formato preoperacional EPP y EPCC:
+      // Módulo 1: Datos generales + Módulo 2: Tabla de inspección + Módulo 3: Hallazgos.
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR PREOPERACIONAL): construyendo HTML modular...");
+      finalHtml = buildPreoperacionalModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Preoperacional construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isInfografia) {
       // ENFOQUE MODULAR para Socialización infografía:
       // Módulo 1: Datos generales + Módulo 2: Material de divulgación + Participantes.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR INFOGRAFIA): construyendo HTML modular...");
@@ -576,6 +589,247 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (Formato preoperacional EPP y EPCC)
+// ============================================================
+
+/**
+ * Detecta si el documento es "Formato preoperacional EPP y EPCC".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "preoperacional" o "epp y epcc").
+ *   - La presencia de un campo activities-table "Tabla de Inspección
+ *     Preoperacional" + un campo activities-table "Hallazgo y Seguimiento".
+ */
+function detectIsPreoperacional(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/preoperacional/i.test(name)) return true;
+  if (/epp\s+y\s+epcc/i.test(name)) return true;
+
+  // 2. Buscar campos activities-table característicos
+  const norm = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const hasTablaInspeccion = template.fields.some((f) =>
+    f.type === "activities-table" && norm(f.label).includes("tabla de inspeccion")
+  );
+  const hasHallazgo = template.fields.some((f) =>
+    f.type === "activities-table" && norm(f.label).includes("hallazgo")
+  );
+  return hasTablaInspeccion && hasHallazgo;
+}
+
+/**
+ * Construye el HTML completo del "Formato preoperacional EPP y EPCC",
+ * módulo por módulo, conservando la estructura del XLSX original:
+ *   Módulo 1: 1. Datos generales (Periodo, Responsable, Firmas)
+ *   Módulo 2: 2. TABLA DE INSPECCIÓN PREOPERACIONAL (28 ítems en 4 categorías)
+ *   Módulo 3: 3. HALLAZGO Y SEGUIMIENTO (tabla de hallazgos)
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildPreoperacionalModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildPreopModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildPreopModule2Inspeccion(findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildPreopModule3Hallazgos(findFieldByTypeAndLabel, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">FORMATO PREOPERACIONAL EPP Y EPCC</h1>
+      ${modulo1}
+      ${modulo2}
+      ${modulo3}
+    </div>
+  `;
+}
+
+// Módulo 1: Datos generales
+function buildPreopModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const periodo = getValue(findField((l) => l.includes("periodo") && l.includes("semana")));
+  const responsable = getValue(findField((l) => l.includes("responsable") && l.includes("inspec")));
+  const firmaResponsable = getValue(findField((l) => l === "firma del responsable"));
+  const firmaOperarios = getValue(findField((l) => l === "firma de los operarios"));
+
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+
+  return `
+    <h2 class="rs-section-title">1. Datos generales</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Periodo (Fecha) de la Semana:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(periodo) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Responsable de la Inspección:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(responsable) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Firma del Responsable:</strong></td>
+          <td class="rs-value-cell">${renderFirma(firmaResponsable)}</td>
+          <td class="rs-label-cell"><strong>Firma de los Operarios:</strong></td>
+          <td class="rs-value-cell">${renderFirma(firmaOperarios)}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 2: TABLA DE INSPECCIÓN PREOPERACIONAL
+function buildPreopModule2Inspeccion(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("activities-table", (l) => l.includes("tabla de inspeccion"));
+  const value = getValue(field);
+  const rows = parseActivitiesTableRows(value);
+
+  // Cabecera: N° + Actividad (Ítem de Revisión) + Responsable + Estado.
+  const headerCells = `
+    <th style="width: 5%;">N°</th>
+    <th style="width: 55%;">Ítem de Revisión</th>
+    <th style="width: 25%;">Responsable</th>
+    <th style="width: 15%;">Estado</th>
+  `;
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    rowsHtml = `<tr><td colspan="4" style="text-align: center;">Sin ítems de inspección</td></tr>`;
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const actividad = row.actividad || "";
+      const responsable = row.responsable || "";
+      const estado = row.estado || "";
+      // Resaltar filas que son cabecera de categoría (EPP, Arnés, Eslinga Y, Eslinga Posic.)
+      const isCategory = /^(EPP|Arnés|Eslinga Y|Eslinga Posic\.)\s*-/.test(actividad);
+      const categoryClass = isCategory ? "" : "";
+      // Detectar si es la primera fila de una categoría para agrupar visualmente
+      const rowStyle = isCategory ? "background-color: #f0f4f8; font-weight: bold;" : "";
+      rowsHtml += `
+        <tr style="${rowStyle}">
+          <td>${i + 1}</td>
+          <td>${escapeHtml(actividad) || "&nbsp;"}</td>
+          <td>${escapeHtml(responsable) || "&nbsp;"}</td>
+          <td>${escapeHtml(estado) || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">2. TABLA DE INSPECCIÓN PREOPERACIONAL</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 3: HALLAZGO Y SEGUIMIENTO
+function buildPreopModule3Hallazgos(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("activities-table", (l) => l.includes("hallazgo"));
+  const value = getValue(field);
+  const rows = parseActivitiesTableRows(value);
+
+  // Cabecera: N° + Fecha/Hallazgo + Acción correctiva/preventiva + Responsable + Fecha cierre.
+  const headerCells = `
+    <th style="width: 5%;">N°</th>
+    <th style="width: 25%;">Fecha / Hallazgo</th>
+    <th style="width: 35%;">Acción Correctiva/Preventiva</th>
+    <th style="width: 20%;">Responsable</th>
+    <th style="width: 15%;">Fecha Cierre</th>
+  `;
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    // Mostrar 5 filas vacías.
+    for (let i = 0; i < 5; i++) {
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const hallazgo = row.actividad || "";
+      const accion = row.responsable || "";
+      const responsable = row.estado || "";
+      const fechaCierre = row.mesEjecucion || "";
+      rowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(hallazgo) || "&nbsp;"}</td>
+          <td>${escapeHtml(accion) || "&nbsp;"}</td>
+          <td>${escapeHtml(responsable) || "&nbsp;"}</td>
+          <td>${escapeHtml(fechaCierre) || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    // Asegurar al menos 5 filas.
+    const remaining = Math.max(0, 5 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">3. HALLAZGO Y SEGUIMIENTO</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
 }
 
 // ============================================================

@@ -1896,3 +1896,73 @@ Stage Summary:
   · Módulo "2. MATERIAL DE DIVULGACIÓN" con la imagen cargada centrada.
   · Tabla PARTICIPANTES con N° (auto-enumeración), Nombre y Apellido, Cédula, Cargo, Firma (mínimo 8 filas, formulario imprimible).
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isInfografia` solo es true cuando el nombre contiene "infografia" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe de actividades, Firmas de Reunión y plantillas de Inducción siguen funcionando exactamente igual que antes.
+
+---
+Task ID: preoperacional-epp-epcc-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo XLSX "Formato preoperacional EPP Y EPCC.xlsx" sin modificar las otras estructuras o formularios. Conservar al máximo la estructura del archivo original e identificar campos y tipos convenientes.
+
+Work Log:
+- Inspección del XLSX (scripts/inspect + python openpyxl): el archivo tiene 2 hojas:
+  · INSTRUCTIVO: con código GS-FR-20, versión 02, fecha vigencia 02-Feb-2026.
+    Cabeceras: PERIODO (FECHA) DE LA SEMANA, RESPONSABLE DE LA INSPECICÓN, FIRMA DE LOS OPERARIOS.
+    Tabla principal: SISTEMA DEL VEHICULO | ITEM DE REVISION | N/A | LUNES/MARTES/MIERC/JUEVES/VIERNES/SABADO (c/u con E/S) | OBSERVACIONES.
+    4 categorías con 28 ítems: EPP (6), Arnés dieléctrico (9), Eslinga en Y dieléctrica (7), Eslinga de posicionamiento dieléctrico (6).
+    Sección HALLAZGO Y SEGUIMIENTO con Fecha, Hallazgo, Acción correctiva/preventiva, Responsable, Fecha.
+  · CONTROL: control de cambios (fecha, versión, descripción, elaborado/revisado/aprobado).
+
+- `src/lib/template-parser.ts`:
+  - Nuevo extractor XLSX `extractXlsxText(file)` usando la librería `xlsx` (SheetJS) instalada vía npm. Extrae texto formateado como "[Hoja: NOMBRE]" + "<fila N>: celdaA | celdaB | ..." que el parser general puede procesar.
+  - Nuevo bloque en `extractTextFromFile` para detectar .xlsx/.xls por mime type o extensión.
+  - Nueva detección `isPreoperacional`: regex sobre el nombre del archivo ("preoperacional" o "epp y epcc") o combinación de cabeceras en el texto ("periodo...semana" + "responsable de la inspec" + "hallazgo y seguimiento") o ("elementos de proteccion personal" + "arnes dielectrico" + "eslinga en y dielectrica").
+  - Excluido `isPreoperacional` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isPreoperacional` a las 18 condiciones existentes con `!isInforme && !isFirmas && !isInfografia`).
+  - Nuevo bloque `if (isPreoperacional) {...}` que:
+    · Filtra campos espurios del parser general: todas las cabeceras/labels del XLSX (periodo, firma, responsable, sistema del vehiculo, item de revision, N/A, lunes-sábado, observaciones, E, S, las 4 categorías, los 28 ítems, hallazgo, acción correctiva, código, versión, fecha de vigencia, formato preoperacional) + campos espurios del extractor XLSX ("<fila N>" → "fila N", "[Hoja" → "hoja") + prefijos de categoría "EPP -", "Arnés -", "Eslinga Y -", "Eslinga Posic. -".
+    · Filtra image-gallery.
+    · Crea 6 campos en orden modular:
+      1. Periodo (Fecha) de la Semana (text, placeholder "Ej: 10 al 14 de Febrero de 2026")
+      2. Responsable de la Inspección (text, placeholder "Nombre del responsable")
+      3. Firma del Responsable (signature)
+      4. Firma de los Operarios (signature)
+      5. Tabla de Inspección Preoperacional (activities-table con 28 filas pre-rellenadas: 6 EPP + 9 Arnés + 7 Eslinga Y + 6 Eslinga Posic.)
+      6. Hallazgo y Seguimiento (activities-table con 3 filas vacías para diligenciar)
+    · Reordena los 6 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsPreoperacional(template)`: detecta por nombre ("preoperacional" o "epp y epcc") o por presencia simultánea de campo activities-table "Tabla de Inspección" + activities-table "Hallazgo".
+  - Cableado en `generateFilledPdfFromDocx`: `isPreoperacional` se evalúa PRIMERO (antes que isInfografia, isFirmas, isInforme, isActaCCL). Si es true, llama a `buildPreoperacionalModularHtml`.
+  - Nuevas funciones:
+    · `buildPreoperacionalModularHtml`: HTML con título "FORMATO PREOPERACIONAL EPP Y EPCC" + 3 secciones.
+    · `buildPreopModule1DatosGenerales`: tabla con Periodo, Responsable, Firma del Responsable (img si data:image/), Firma de los Operarios (img si data:image/).
+    · `buildPreopModule2Inspeccion`: tabla con N°/Ítem de Revisión/Responsable/Estado. Las filas que empiezan con "EPP -", "Arnés -", "Eslinga Y -", "Eslinga Posic. -" se resaltan con fondo gris claro y negritas para agrupar visualmente las 4 categorías del XLSX original.
+    · `buildPreopModule3Hallazgos`: tabla con N°/Fecha-Hallazgo/Acción Correctiva-Preventiva/Responsable/Fecha Cierre, mínimo 5 filas.
+
+- Instalación de dependencia: `xlsx` (SheetJS) v0.18.5 añadida al package.json.
+
+- Tests:
+  - `scripts/test-preoperacional-parser.ts`: parseo del XLSX real → 6 campos en orden modular correcto:
+    · [text] Periodo (Fecha) de la Semana
+    · [text] Responsable de la Inspección
+    · [signature] Firma del Responsable
+    · [signature] Firma de los Operarios
+    · [activities-table] Tabla de Inspección Preoperacional (28 filas pre-rellenadas con los ítems del XLSX)
+    · [activities-table] Hallazgo y Seguimiento (3 filas vacías)
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado tras limpiar .next y node_modules/.cache → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "Formato preoperacional EPP Y EPCC.xlsx" como plantilla, el parser:
+  · Extrae el texto del XLSX usando SheetJS (primer soporte XLSX en el sistema).
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las cabeceras en el texto).
+  · Genera 6 campos en el orden modular correcto: 4 datos generales + 2 activities-table (inspección con 28 ítems + hallazgos).
+  · La "Tabla de Inspección Preoperacional" viene pre-rellenada con los 28 ítems del XLSX original, agrupados en 4 categorías (EPP, Arnés, Eslinga Y, Eslinga Posic.).
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "FORMATO PREOPERACIONAL EPP Y EPCC".
+  · Módulo "1. Datos generales" con Periodo, Responsable, Firmas (renderizadas como imagen si son data:image/).
+  · Módulo "2. TABLA DE INSPECCIÓN PREOPERACIONAL" con 28 filas (N°, Ítem de Revisión, Responsable, Estado), categorías resaltadas visualmente.
+  · Módulo "3. HALLAZGO Y SEGUIMIENTO" con tabla de 5 columnas (N°, Fecha/Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Cierre), mínimo 5 filas.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isPreoperacional` solo es true cuando el nombre contiene "preoperacional" o "epp y epcc" o el texto tiene las cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe de actividades, Firmas de Reunión, Socialización de Infografía y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Formato preoperacional EPP Y EPCC.xlsx" como plantilla, verificar que se detectan los 6 campos en el orden modular, diligenciar el formulario (periodo, responsable, firmas, completar la tabla de inspección con responsable/estado por ítem, registrar hallazgos) y generar el PDF.

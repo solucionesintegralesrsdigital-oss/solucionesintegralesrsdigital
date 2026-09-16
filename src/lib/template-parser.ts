@@ -103,6 +103,25 @@ async function extractTextFromFile(file: File): Promise<{
     }
   }
 
+  // --- XLSX (Excel) ---
+  if (
+    type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    type === "application/vnd.ms-excel" ||
+    name.endsWith(".xlsx") ||
+    name.endsWith(".xls")
+  ) {
+    try {
+      const text = await extractXlsxText(file);
+      return { text, source: "xlsx", warnings, positions: {} };
+    } catch (err) {
+      console.error("[parser] XLSX error:", err);
+      warnings.push(
+        "No se pudo procesar el XLSX. Puedes agregar los campos manualmente."
+      );
+      return { text: "", source: "xlsx", warnings, positions: {} };
+    }
+  }
+
   // --- Texto plano ---
   if (
     type.startsWith("text/") ||
@@ -253,6 +272,41 @@ async function extractDocxText(file: File): Promise<string> {
     mammoth.extractRawText({ buffer: arrayBuffer })
   );
   return result.value || "";
+}
+
+/**
+ * Extrae texto de un archivo XLSX (Excel) preservando la estructura de
+ * hojas, filas y columnas. El texto se formatea como:
+ *   [Hoja: NOMBRE]
+ *   <fila 1>: celdaA | celdaB | celdaC
+ *   <fila 2>: ...
+ * Esto permite que el parser detecte cabeceras y campos igual que con DOCX.
+ */
+async function extractXlsxText(file: File): Promise<string> {
+  const XLSX: any = await import("xlsx");
+  const arrayBuffer = await file.arrayBuffer();
+  const workbook = XLSX.read(arrayBuffer, { type: "array" });
+  const lines: string[] = [];
+  for (const sheetName of workbook.SheetNames) {
+    lines.push(`[Hoja: ${sheetName}]`);
+    const sheet = workbook.Sheets[sheetName];
+    // sheet_to_json con header:1 devuelve array de arrays (filas).
+    const rows: any[][] = XLSX.utils.sheet_to_json(sheet, {
+      header: 1,
+      raw: false,
+      defval: "",
+    });
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] || [];
+      // Saltar filas completamente vacías.
+      if (row.every((c) => c === "" || c === null || c === undefined)) continue;
+      const cells = row.map((c) => String(c ?? "").trim()).filter((c) => c !== "");
+      if (cells.length === 0) continue;
+      lines.push(`<fila ${i + 1}>: ${cells.join(" | ")}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 // ============================================================
@@ -1467,6 +1521,18 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/material\s+de\s+divulgacion/i.test(text.slice(0, 5000)) &&
       /objetivo\s+de\s+la\s+ac/i.test(text.slice(0, 5000)) &&
       /enfoque\s+a\s+intervenir/i.test(text.slice(0, 5000)));
+  // Detectar "Formato preoperacional EPP y EPCC": documento con cabeceras
+  // "PERIODO (FECHA) DE LA SEMANA", "RESPONSABLE DE LA INSPECCIÓN",
+  // "SISTEMA DEL VEHÍCULO", "ÍTEM DE REVISIÓN", "HALLAZGO Y SEGUIMIENTO",
+  // "ELEMENTOS DE PROTECCIÓN PERSONAL", "ARNÉS DIELÉCTRICO", etc.
+  const isPreoperacional = /preoperacional/i.test(firmasName) ||
+    /epp\s+y\s+epcc/i.test(firmasName) ||
+    (/periodo\s*\(.*\)\s*de\s+la\s+semana/i.test(text.slice(0, 5000)) &&
+      /responsable\s+de\s+la\s+inspec/i.test(text.slice(0, 5000)) &&
+      /hallazgo\s+y\s+seguimiento/i.test(text.slice(0, 5000))) ||
+    (/elementos\s+de\s+proteccion\s+personal/i.test(text.slice(0, 5000)) &&
+      /arnes\s+dielectrico/i.test(text.slice(0, 5000)) &&
+      /eslinga\s+en\s+y\s+dielectrica/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1486,7 +1552,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1555,7 +1621,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1575,7 +1641,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1691,7 +1757,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1701,7 +1767,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1709,7 +1775,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1780,7 +1846,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1853,10 +1919,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1864,10 +1930,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1876,10 +1942,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1902,7 +1968,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1912,7 +1978,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -1930,7 +1996,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2053,7 +2119,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2186,7 +2252,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -2819,6 +2885,221 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = infografiaReordered;
+  }
+
+  // ============================================================
+  // BLOQUE FORMATO PREOPERACIONAL EPP Y EPCC
+  // ============================================================
+  // Si el documento es "Formato preoperacional EPP y EPCC", construimos
+  // la estructura modular conservando la estructura del XLSX original:
+  //   Módulo 1: Datos generales (Periodo, Responsable inspección, Firma operarios)
+  //   Módulo 2: Tabla de inspección (4 categorías x 22 ítems, con columnas
+  //     N/A + 6 días [Lun-Sáb] c/u con E/S + Observaciones)
+  //   Módulo 3: HALLAZGO Y SEGUIMIENTO (tabla con Fecha, Hallazgo,
+  //     Acción correctiva/preventiva, Responsable, Fecha)
+  if (isPreoperacional) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar campos espurios del parser general: las celdas del XLSX
+    // se detectan como campos individuales que NO queremos. Conservamos
+    // solo los que NO coincidan con las cabeceras/labels del XLSX.
+    const preoperacionalSpurious = [
+      /^periodo\s*\(.*\)\s*de\s+la\s+semana$/i,
+      /^firma\s+de\s+los\s+operarios$/i,
+      /^responsable\s+de\s+la\s+inspec/i,
+      /^sistema\s+del\s+vehiculo$/i,
+      /^item\s+de\s+revision$/i,
+      /^n\/?a$/i,
+      /^lunes$/i,
+      /^martes$/i,
+      /^mierc\.?$/i,
+      /^jueves$/i,
+      /^viernes$/i,
+      /^sabado$/i,
+      /^observaciones$/i,
+      /^e$/i,
+      /^s$/i,
+      /^elementos\s+de\s+proteccion\s+personal$/i,
+      /^arnes\s+dielectrico$/i,
+      /^eslinga\s+en\s+y\s+dielectrica$/i,
+      /^eslinga\s+de\s+posicionamiento\s+dielectrico$/i,
+      /^hallazgo\s+y\s+seguimiento$/i,
+      /^fecha$/i,
+      /^hallazgo$/i,
+      /^accion\s+correctiva\s*\/\s*preventiva$/i,
+      /^responsable$/i,
+      /^casco\s+dielectrico$/i,
+      /^guantes\s+dielectricos$/i,
+      /^calzado\s+dielectrico$/i,
+      /^gafas\s+de\s+seguridad$/i,
+      /^protector\s+auditivo/i,
+      /^ropa\s+de\s+seguridad/i,
+      /^arnes\s+limpio/i,
+      /^material\s+no\s+rigido/i,
+      /^cintas\s+sin\s+cortes/i,
+      /^no\s+presenta\s+abrasion/i,
+      /^costuras\s+completas/i,
+      /^etiquetas\s+legibles/i,
+      /^argollas\s+sin\s+grietas/i,
+      /^no\s+presentan\s+corrosion$/i,
+      /^funcionamiento\s+correcto/i,
+      /^eslinga\s+limpia/i,
+      /^sin\s+cortes/i,
+      /^no\s+presenta\s+quemaduras/i,
+      /^costuras\s+intactas/i,
+      /^apertura\s+y\s+cierre/i,
+      /^material\s+dielectrico$/i,
+      /^longitud\s+adecuada/i,
+      /^no\s+presenta\s+fisuras/i,
+      /^sin\s+corrosion$/i,
+      /^cierre\s+seguro/i,
+      /^material\s+no\s+conductor/i,
+      /^codigo\s*:/i,
+      /^version\s*:/i,
+      /^fecha\s+de\s+vigencia/i,
+      /^formato\s+preoperacional/i,
+      // Campos espurios del extractor XLSX: etiquetas como "<fila N>"
+      // o "[Hoja" que el parser general detecta como campos.
+      // Nota: la normalización quita [] y <>, por lo que "<fila 4>" se
+      // convierte en "fila 4" y "[Hoja" se convierte en "hoja".
+      /^fila\s+\d+$/i,
+      /^hoja$/i,
+      /^hoja:.*$/i,
+      // Texto suelto de celdas del XLSX que se detecta como campos.
+      /^epp\s*-/i,
+      /^arnes\s*-/i,
+      /^eslinga\s+y\s*-/i,
+      /^eslinga\s+posic\s*\./i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      return !preoperacionalSpurious.some((rx) => rx.test(lbl));
+    });
+    // Filtrar image-gallery también.
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Definir los campos del módulo preoperacional en orden.
+    // Módulo 1: Datos generales.
+    // Módulo 2: Tabla de inspección (activities-table con los 22 ítems).
+    // Módulo 3: Hallazgos (activities-table).
+    const preoperacionalFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[] }> = [
+      // Módulo 1: Datos generales.
+      { label: "Periodo (Fecha) de la Semana", type: "text", placeholder: "Ej: 10 al 14 de Febrero de 2026" },
+      { label: "Responsable de la Inspección", type: "text", placeholder: "Nombre del responsable" },
+      { label: "Firma del Responsable", type: "signature" },
+      { label: "Firma de los Operarios", type: "signature" },
+      // Módulo 2: Tabla de inspección preoperacional.
+      // Se usa activities-table con filas pre-rellenadas (categoría + ítem).
+      // Las columnas: Sistema del Vehículo, Ítem de Revisión, N/A, Lunes (E/S),
+      // Martes (E/S), Miérc (E/S), Jueves (E/S), Viernes (E/S), Sábado (E/S),
+      // Observaciones. Pero como activities-table tiene columnas fijas
+      // (Actividad/Responsable/Mes/Estado), usamos topics-table que es más
+      // flexible, o simplemente un campo activities-table con los ítems.
+      {
+        label: "Tabla de Inspección Preoperacional",
+        type: "activities-table",
+        defaultValue: JSON.stringify([
+          { actividad: "EPP - Casco dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "EPP - Guantes dieléctricos", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "EPP - Calzado dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "EPP - Gafas de seguridad", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "EPP - Protector auditivo (uso de motosierra)", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "EPP - Ropa de seguridad ceñida y reflectiva", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Arnés limpio, seco y sin contaminación", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Material no rígido, quebradizo ni cristalizado", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Cintas sin cortes, deshilachados o perforaciones", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - No presenta abrasión, quemaduras o decoloración", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Costuras completas, firmes y sin hilos sueltos", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Etiquetas legibles (marca, certificación, fecha)", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Argollas sin grietas, deformaciones o desgaste", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - No presentan corrosión", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Arnés - Funcionamiento correcto de ajuste y cierre", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Eslinga limpia y en buen estado", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Etiquetas legibles", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Sin cortes, nudos o deshilachados", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - No presenta quemaduras o decoloración", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Costuras intactas", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Apertura y cierre automático funcional", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Y - Material dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - Sin cortes, abrasión o desgaste", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - Longitud adecuada y regulable", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - No presenta fisuras ni deformaciones", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - Sin corrosión", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - Cierre seguro y automático", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "Eslinga Posic. - Material no conductor", responsable: "", mesEjecucion: "", estado: "" },
+        ]),
+      },
+      // Módulo 3: HALLAZGO Y SEGUIMIENTO.
+      {
+        label: "Hallazgo y Seguimiento",
+        type: "activities-table",
+        defaultValue: JSON.stringify([
+          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
+          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
+        ]),
+      },
+    ];
+
+    // Añadir los campos modulares si no existen ya.
+    for (const spec of preoperacionalFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+      }
+    }
+
+    // Reordenar los campos en el orden modular esperado.
+    const preopOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label).includes("periodo") && normLbl(f.label).includes("semana"),
+      (f) => normLbl(f.label).includes("responsable") && normLbl(f.label).includes("inspec"),
+      (f) => normLbl(f.label) === "firma del responsable",
+      (f) => normLbl(f.label) === "firma de los operarios",
+      (f) => f.type === "activities-table" && normLbl(f.label).includes("tabla de inspeccion"),
+      (f) => f.type === "activities-table" && normLbl(f.label).includes("hallazgo"),
+    ];
+    const preopReordered: TemplateField[] = [];
+    const preopUsed = new Set<string>();
+    for (const matcher of preopOrderMatchers) {
+      for (const f of enriched) {
+        if (preopUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          preopReordered.push(f);
+          preopUsed.add(f.id);
+        }
+      }
+    }
+    for (const f of enriched) {
+      if (!preopUsed.has(f.id)) {
+        preopReordered.push(f);
+        preopUsed.add(f.id);
+      }
+    }
+    enriched = preopReordered;
   }
 
   return {
