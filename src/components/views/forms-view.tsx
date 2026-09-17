@@ -1977,7 +1977,30 @@ function TopicsTableEditor({
     if (!src) return [];
     try {
       const parsed = JSON.parse(src);
-      if (Array.isArray(parsed)) return parsed as Topic[];
+      if (Array.isArray(parsed)) {
+        // Filtrar elementos que no tienen `aspectos` (pueden ser datos
+        // de activities-table que se colaron por error) y normalizar
+        // para asegurar que cada topic tenga `aspectos` como array.
+        return parsed
+          .filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              !Array.isArray(item) &&
+              typeof (item as any).tema === "string" &&
+              Array.isArray((item as any).aspectos)
+          )
+          .map((item: any) => ({
+            tema: String(item.tema ?? ""),
+            aspectos: Array.isArray(item.aspectos)
+              ? item.aspectos.filter((a: any) => a && typeof a === "object").map((a: any) => ({
+                  aspecto: String(a.aspecto ?? ""),
+                  revisado: String(a.revisado ?? ""),
+                  observaciones: String(a.observaciones ?? ""),
+                }))
+              : [],
+          })) as Topic[];
+      }
     } catch {
       /* noop */
     }

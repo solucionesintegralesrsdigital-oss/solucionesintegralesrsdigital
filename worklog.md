@@ -1966,3 +1966,28 @@ Stage Summary:
   · Módulo "3. HALLAZGO Y SEGUIMIENTO" con tabla de 5 columnas (N°, Fecha/Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Cierre), mínimo 5 filas.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isPreoperacional` solo es true cuando el nombre contiene "preoperacional" o "epp y epcc" o el texto tiene las cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe de actividades, Firmas de Reunión, Socialización de Infografía y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "Formato preoperacional EPP Y EPCC.xlsx" como plantilla, verificar que se detectan los 6 campos en el orden modular, diligenciar el formulario (periodo, responsable, firmas, completar la tabla de inspección con responsable/estado por ítem, registrar hallazgos) y generar el PDF.
+
+---
+Task ID: fix-topics-table-crash
+Agent: main
+Task: Error al diligenciar formulario de la última plantilla cargada (Formato preoperacional EPP y EPCC): "Uncaught TypeError: can't access property 'length', e.aspectos is undefined".
+
+Work Log:
+- Diagnóstico: el `TopicsTableEditor` en `forms-view.tsx` hacía `topic.aspectos.length` y `topic.aspectos.map(...)` asumiendo que todos los elementos del JSON parseado tenían la propiedad `aspectos` como array. Si el template tenía un campo `topics-table` con datos malformados (ej: datos de activities-table con `actividad`/`responsable` en vez de `tema`/`aspectos`), el componente crasheaba al intentar acceder a `.aspectos.length`.
+
+- Fix en `src/components/views/forms-view.tsx` (`TopicsTableEditor`):
+  - El `useMemo` que parsea el JSON ahora:
+    · Filtra elementos que NO tienen `tema` (string) Y `aspectos` (array).
+    · Normaliza cada topic válido: `tema` como string, `aspectos` como array de `{ aspecto, revisado, observaciones }` con valores string.
+    · Filtra aspectos que no son objetos válidos.
+    · Si un aspecto no tiene una propiedad, se rellena con "" (string vacío).
+  - Esto hace que el componente sea defensivo: si recibe datos malformados (de activities-table, o de un template previamente guardado con datos incorrectos), simplemente filtra los elementos inválidos y muestra los válidos sin crashear.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- El `TopicsTableEditor` ahora es defensivo: filtra y normaliza datos malformados en lugar de crashear.
+- Si un template tiene un campo `topics-table` con datos que no tienen `aspectos` (ej: datos de activities-table colados por error del parser, o templates previamente guardados con datos incorrectos), el componente simplemente muestra los topics válidos y ignora los inválidos.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R) e intentar diligenciar el formulario nuevamente. Si el error persiste, puede re-subir la plantilla XLSX para que el parser la regenere con los campos correctos.
