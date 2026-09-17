@@ -54,10 +54,13 @@ export async function generateFilledPdf(
   const kind = getTemplateKind(template);
   console.log("[generateFilledPdf] template kind:", kind, "fileName:", template.fileName, "mimeType:", template.mimeType);
 
-  // Para DOCX: usar el nuevo generador que preserva diseño e
-  // inyecta valores directamente en el HTML antes de renderizar.
-  if (kind === "docx") {
-    console.log("[generateFilledPdf] usando rama DOCX → generateFilledPdfFromDocx");
+  // Para DOCX y XLSX: usar el generador modular que construye el HTML
+  // desde cero (módulo por módulo) y lo renderiza a PDF. Esto permite
+  // tener arquitectura modular para todos los tipos de documento que
+  // detectamos (CCL, COPASST, VIGÍA, Informe, Firmas, Socialización,
+  // Norma, Infografía, Preoperacional, etc.).
+  if (kind === "docx" || kind === "xlsx") {
+    console.log(`[generateFilledPdf] usando rama ${kind.toUpperCase()} → generateFilledPdfFromDocx`);
     const { generateFilledPdfFromDocx } = await import("./docx-fill-pdf");
     const docxResult = await generateFilledPdfFromDocx(template, submission, headerConfig);
     if (docxResult) {

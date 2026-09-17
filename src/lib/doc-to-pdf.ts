@@ -19,7 +19,7 @@
 import type { DocumentTemplate } from "./types";
 
 /** Tipo de documento detectado a partir del mimeType y la extensión. */
-export type TemplateKind = "pdf" | "docx" | "other";
+export type TemplateKind = "pdf" | "docx" | "xlsx" | "other";
 
 /**
  * Determina el tipo de documento de la plantilla a partir del
@@ -35,6 +35,14 @@ export function getTemplateKind(template: DocumentTemplate): TemplateKind {
     name.endsWith(".docx")
   ) {
     return "docx";
+  }
+  if (
+    mime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    mime === "application/vnd.ms-excel" ||
+    name.endsWith(".xlsx") ||
+    name.endsWith(".xls")
+  ) {
+    return "xlsx";
   }
   return "other";
 }

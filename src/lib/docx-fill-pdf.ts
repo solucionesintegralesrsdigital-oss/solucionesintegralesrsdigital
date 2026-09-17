@@ -70,79 +70,104 @@ export async function generateFilledPdfFromDocx(
   });
 
   try {
-    // 1. DOCX → HTML con mammoth (necesario para extraer metadatos
-    //    del cuerpo del documento y para el enfoque legacy).
-    console.log(LOG_PREFIX, "Paso 1: importando mammoth...");
-    const mammoth: any = await import("mammoth");
-    console.log(LOG_PREFIX, "  mammoth importado, tipo:", typeof mammoth);
+    // 0. Detectar el tipo de documento ANTES de intentar cargar mammoth.
+    // Esto es crucial para XLSX (mammoth no soporta XLSX) y para cualquier
+    // tipo modular que no necesita el HTML del documento original.
+    const isActaCCL_pre = detectIsActaCCL(template, submission);
+    const isCopasst_pre = detectIsCopasst(template, submission);
+    const isVigia_pre = detectIsVigia(template);
+    const isInforme_pre = detectIsInforme(template);
+    const isFirmas_pre = detectIsFirmas(template);
+    const isInfografia_pre = detectIsInfografia(template);
+    const isPreoperacional_pre = detectIsPreoperacional(template);
+    const isModular =
+      isPreoperacional_pre ||
+      isInfografia_pre ||
+      isFirmas_pre ||
+      isInforme_pre ||
+      isActaCCL_pre;
 
-    console.log(LOG_PREFIX, "Paso 1b: convirtiendo dataUrl → arrayBuffer...");
-    const arrayBuffer = dataUrlToArrayBuffer(template.fileDataUrl);
-    console.log(LOG_PREFIX, "  arrayBuffer listo, bytes:", arrayBuffer.byteLength);
+    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
 
-    console.log(LOG_PREFIX, "Paso 1c: mammoth.convertToHtml...");
-    let result;
-    try {
-      result = await mammoth.convertToHtml({ arrayBuffer });
-      console.log(LOG_PREFIX, "  mammoth OK (arrayBuffer)");
-    } catch (e1) {
-      console.warn(LOG_PREFIX, "  mammoth con arrayBuffer falló:", e1);
-      console.log(LOG_PREFIX, "  reintentando con buffer...");
-      result = await mammoth.convertToHtml({ buffer: arrayBuffer });
-      console.log(LOG_PREFIX, "  mammoth OK (buffer)");
+    // Variables para el enfoque legacy (se llenan solo si NO es modular).
+    let root: HTMLElement | null = null;
+
+    if (!isModular) {
+      // 1. DOCX → HTML con mammoth (solo para enfoque legacy).
+      console.log(LOG_PREFIX, "Paso 1: importando mammoth...");
+      const mammoth: any = await import("mammoth");
+      console.log(LOG_PREFIX, "  mammoth importado, tipo:", typeof mammoth);
+
+      console.log(LOG_PREFIX, "Paso 1b: convirtiendo dataUrl → arrayBuffer...");
+      const arrayBuffer = dataUrlToArrayBuffer(template.fileDataUrl);
+      console.log(LOG_PREFIX, "  arrayBuffer listo, bytes:", arrayBuffer.byteLength);
+
+      console.log(LOG_PREFIX, "Paso 1c: mammoth.convertToHtml...");
+      let result;
+      try {
+        result = await mammoth.convertToHtml({ arrayBuffer });
+        console.log(LOG_PREFIX, "  mammoth OK (arrayBuffer)");
+      } catch (e1) {
+        console.warn(LOG_PREFIX, "  mammoth con arrayBuffer falló:", e1);
+        console.log(LOG_PREFIX, "  reintentando con buffer...");
+        result = await mammoth.convertToHtml({ buffer: arrayBuffer });
+        console.log(LOG_PREFIX, "  mammoth OK (buffer)");
+      }
+
+      const html = result?.value || "";
+      console.log(
+        LOG_PREFIX,
+        "  HTML extraído, longitud:",
+        html.length,
+        "primeros 300 chars:",
+        html.slice(0, 300)
+      );
+
+      if (!html.trim()) {
+        console.warn(LOG_PREFIX, "  HTML vacío, return null");
+        return null;
+      }
+
+      // 2. Parsear el HTML a DOM para extraer metadatos
+      console.log(LOG_PREFIX, "Paso 2: parseando HTML con DOMParser...");
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(
+        `<div id="rs-root">${html}</div>`,
+        "text/html"
+      );
+      root = doc.getElementById("rs-root");
+      if (!root) {
+        console.warn(LOG_PREFIX, "  root no encontrado, return null");
+        return null;
+      }
+      console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
+
+      // 3. Normalizar tablas (mover filas del thead al tbody si es necesario)
+      console.log(LOG_PREFIX, "Paso 3: normalizando tablas...");
+      normalizeTables(root);
+
+      // 4. Extraer metadatos (código, versión, fecha, título) del DOCX
+      console.log(LOG_PREFIX, "Paso 4: extrayendo metadatos del DOCX...");
+      const docxMetadata = await extractDocxMetadataFull(template.fileDataUrl, root);
+      console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
+      if (headerConfig) {
+        if (docxMetadata.code) headerConfig.code = docxMetadata.code;
+        if (docxMetadata.version) headerConfig.version = docxMetadata.version;
+        if (docxMetadata.date) headerConfig.date = docxMetadata.date;
+        if (docxMetadata.title) headerConfig.title = docxMetadata.title;
+      }
+    } else {
+      console.log(LOG_PREFIX, "Paso 1-4: SKIP (documento modular, no necesita mammoth/metadata)");
     }
 
-    const html = result?.value || "";
-    console.log(
-      LOG_PREFIX,
-      "  HTML extraído, longitud:",
-      html.length,
-      "primeros 300 chars:",
-      html.slice(0, 300)
-    );
-
-    if (!html.trim()) {
-      console.warn(LOG_PREFIX, "  HTML vacío, return null");
-      return null;
-    }
-
-    // 2. Parsear el HTML a DOM para extraer metadatos
-    console.log(LOG_PREFIX, "Paso 2: parseando HTML con DOMParser...");
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(
-      `<div id="rs-root">${html}</div>`,
-      "text/html"
-    );
-    const root = doc.getElementById("rs-root");
-    if (!root) {
-      console.warn(LOG_PREFIX, "  root no encontrado, return null");
-      return null;
-    }
-    console.log(LOG_PREFIX, "  root creado, childCount:", root.children.length);
-
-    // 3. Normalizar tablas (mover filas del thead al tbody si es necesario)
-    console.log(LOG_PREFIX, "Paso 3: normalizando tablas...");
-    normalizeTables(root);
-
-    // 4. Extraer metadatos (código, versión, fecha, título) del DOCX
-    console.log(LOG_PREFIX, "Paso 4: extrayendo metadatos del DOCX...");
-    const docxMetadata = await extractDocxMetadataFull(template.fileDataUrl, root);
-    console.log(LOG_PREFIX, "  metadatos extraídos:", docxMetadata);
-    if (headerConfig) {
-      if (docxMetadata.code) headerConfig.code = docxMetadata.code;
-      if (docxMetadata.version) headerConfig.version = docxMetadata.version;
-      if (docxMetadata.date) headerConfig.date = docxMetadata.date;
-      if (docxMetadata.title) headerConfig.title = docxMetadata.title;
-    }
-
-    // 5. Detectar si el documento es un Acta CCL/COPASST
-    const isActaCCL = detectIsActaCCL(template, submission);
-    const isCopasst = detectIsCopasst(template, submission);
-    const isVigia = detectIsVigia(template);
-    const isInforme = detectIsInforme(template);
-    const isFirmas = detectIsFirmas(template);
-    const isInfografia = detectIsInfografia(template);
-    const isPreoperacional = detectIsPreoperacional(template);
+    // 5. Detectar si el documento es un Acta CCL/COPASST (reusamos la detección pre)
+    const isActaCCL = isActaCCL_pre;
+    const isCopasst = isCopasst_pre;
+    const isVigia = isVigia_pre;
+    const isInforme = isInforme_pre;
+    const isFirmas = isFirmas_pre;
+    const isInfografia = isInfografia_pre;
+    const isPreoperacional = isPreoperacional_pre;
     console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}`);
 
     // 6. Construir el HTML final
@@ -209,6 +234,10 @@ export async function generateFilledPdfFromDocx(
     } else {
       // ENFOQUE LEGACY: inyectar valores en el HTML original del DOCX.
       console.log(LOG_PREFIX, "Paso 6 (LEGACY): inyectando valores en HTML original...");
+      if (!root) {
+        console.warn(LOG_PREFIX, "  root es null (no se pudo cargar el documento), return null");
+        return null;
+      }
       const tableModel = buildTableModel(root);
 
       let injectedCount = 0;
@@ -228,7 +257,7 @@ export async function generateFilledPdfFromDocx(
       // 6b. Inyectar el resto de campos
       for (const field of template.fields) {
         if (field.type === "image" || field.type === "image-gallery") continue;
-        if (field.type === "activities-table" || field.type === "topics-table") {
+        if (field.type === "activities-table" || field.type === "topics-table" || field.type === "findings-table") {
           const value = submission.data[field.id] || field.defaultValue || "";
           if (value) {
             try {

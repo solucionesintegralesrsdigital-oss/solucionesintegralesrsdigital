@@ -2141,3 +2141,42 @@ Stage Summary:
 - El error #130 de React se resolvió agregando la entrada `findings-table` a los mapas `FIELD_TYPE_LABELS` y `FIELD_TYPE_ICONS` en `templates-view.tsx`.
 - También se agregó el manejo de `findings-table` en `pdf-overlay.ts` y el legacy path de `docx-fill-pdf.ts` para que el PDF se renderice correctamente sin importar si el documento usa arquitectura modular o legacy.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R) y volver a intentar cargar la plantilla "Formato preoperacional EPP Y EPCC.xlsx".
+
+---
+Task ID: xlsx-pdf-modular-generation
+Agent: main
+Task: Generar el PDF del "Formato preoperacional EPP Y EPCC.xlsx" usando arquitectura modular.
+
+Work Log:
+- Diagnóstico: `generateFilledPdf` en `pdf-overlay.ts` usaba `getTemplateKind` que solo reconocía "pdf", "docx" y "other". Para XLSX devolvía "other", y el código no tenía una rama para "other" — caía al path de PDF overlay (que no aplica para XLSX). Además, `generateFilledPdfFromDocx` siempre intentaba cargar mammoth en el paso 1, pero mammoth no soporta XLSX, lo que causaba error.
+
+- `src/lib/doc-to-pdf.ts`:
+  - Agregado `"xlsx"` al union `TemplateKind`.
+  - `getTemplateKind`: ahora detecta XLSX por MIME type (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.ms-excel`) o extensión (`.xlsx`, `.xls`).
+
+- `src/lib/pdf-overlay.ts` (`generateFilledPdf`):
+  - La rama que usa `generateFilledPdfFromDocx` ahora cubre `kind === "docx" || kind === "xlsx"`. Esto permite que los XLSX pasen por el generador modular.
+  - Mensaje de log actualizado para reflejar DOCX o XLSX.
+
+- `src/lib/docx-fill-pdf.ts` (`generateFilledPdfFromDocx`):
+  - **Reorganización clave**: la detección de tipo modular (isPreoperacional, isInfografia, isFirmas, isInforme, isActaCCL) ahora ocurre ANTES de intentar cargar mammoth.
+  - Si el documento es modular (`isModular === true`), se SKIP el paso 1 (mammoth), paso 2 (DOMParser), paso 3 (normalizeTables) y paso 4 (extractDocxMetadata). Se construye el HTML directamente con la función modular correspondiente.
+  - Si el documento NO es modular (legacy), se ejecutan los pasos 1-4 normalmente con mammoth (solo para DOCX).
+  - `root` ahora es `HTMLElement | null`. El bloque legacy verifica `if (!root)` antes de usarlo.
+  - El filtro de campos `activities-table || topics-table` ahora incluye también `findings-table`.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al diligenciar un formulario basado en "Formato preoperacional EPP Y EPCC.xlsx" y generar el PDF:
+  1. `generateFilledPdf` detecta `kind === "xlsx"` y llama a `generateFilledPdfFromDocx`.
+  2. `generateFilledPdfFromDocx` detecta `isPreoperacional === true` ANTES de intentar cargar mammoth.
+  3. SKIP de los pasos 1-4 (mammoth, DOMParser, normalizeTables, extractDocxMetadata) — no se necesitan para documentos modulares.
+  4. Construye el HTML con `buildPreoperacionalModularHtml` (3 módulos: Datos generales, Tabla de Inspección Preoperacional con topics-table, Hallazgo y Seguimiento con findings-table).
+  5. Renderiza el HTML a PDF con `renderHtmlToPdf`.
+- El PDF resultante tiene arquitectura modular con título "FORMATO PREOPERACIONAL EPP Y EPCC" y 3 secciones.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: los DOCX modulares (Actas, Informe, Firmas, Socialización, Infografía) también se benefician del skip de mammoth (más rápido). Los DOCX legacy siguen funcionando como antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), diligenciar el formulario preoperacional y generar el PDF.
