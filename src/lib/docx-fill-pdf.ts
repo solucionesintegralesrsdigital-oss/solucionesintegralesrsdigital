@@ -2321,6 +2321,29 @@ function injectFieldValue(
     return;
   }
 
+  if (field.type === "findings-table") {
+    // Fallback legacy: simplemente inyecta el valor como texto multilínea.
+    const findings = parseFindingsTableRows(value);
+    if (findings.length === 0) return;
+    const lines: string[] = [];
+    for (let i = 0; i < findings.length; i++) {
+      const f = findings[i];
+      lines.push(
+        `${i + 1}. Fecha: ${formatDateForDocx(f.fecha)} | Hallazgo: ${f.hallazgo} | Acción Correctiva/Preventiva: ${f.accionCorrectiva} | Responsable: ${f.responsable} | Fecha Nueva Revisión: ${formatDateForDocx(f.fechaNuevaRevision)}`
+      );
+    }
+    const labelMatches = findCellsMatchingLabel(root, field.label);
+    if (labelMatches.length > 0) {
+      for (const match of labelMatches) {
+        const targetCell = findTargetCellForLabel(root, tableModels, match);
+        if (!targetCell) continue;
+        injectTextIntoCell(targetCell, lines.join("\n"));
+        break;
+      }
+    }
+    return;
+  }
+
   if (field.type === "quiz") {
     const formatted = formatQuizValueForDocx(value);
     const labelMatches = findCellsMatchingLabel(root, field.label);

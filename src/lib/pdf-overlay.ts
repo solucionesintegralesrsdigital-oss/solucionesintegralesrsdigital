@@ -994,6 +994,45 @@ async function appendAdditionalInfoPage(
       } catch {
         /* noop */
       }
+    } else if (field.type === "findings-table") {
+      // Tabla de hallazgos: una línea por cada hallazgo con sus 5 campos.
+      try {
+        const parsed = JSON.parse(value) as Array<{
+          fecha?: string;
+          hallazgo?: string;
+          accionCorrectiva?: string;
+          responsable?: string;
+          fechaNuevaRevision?: string;
+        }>;
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) {
+            const h = parsed[i];
+            // Formatear fechas YYYY-MM-DD → DD/MM/YYYY.
+            const fmtDate = (s: string) => {
+              const m = (s || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              return m ? `${m[3]}/${m[2]}/${m[1]}` : (s || "");
+            };
+            const fechaStr = fmtDate(h.fecha ?? "");
+            const fechaRevStr = fmtDate(h.fechaNuevaRevision ?? "");
+            const line = `${i + 1}. Fecha: ${fechaStr} | Hallazgo: ${h.hallazgo ?? ""} | Acción Correctiva/Preventiva: ${h.accionCorrectiva ?? ""} | Responsable: ${h.responsable ?? ""} | Fecha Nueva Revisión: ${fechaRevStr}`;
+            const lines = wrapText(line, pageWidth - 2 * margin, 9, font);
+            for (const ln of lines) {
+              if (y < margin) break;
+              page.drawText(ln, {
+                x: margin,
+                y,
+                size: 9,
+                font,
+                color: rgb(0, 0, 0),
+              });
+              y -= 12;
+            }
+            y -= 4;
+          }
+        }
+      } catch {
+        /* noop */
+      }
     } else if (field.type === "quiz") {
       // Renderizar el cuestionario: cada pregunta con su respuesta
       const quizText = formatQuizValueForPdf(value);

@@ -2115,3 +2115,29 @@ Stage Summary:
 - Al generar el PDF, la sección "3. HALLAZGO Y SEGUIMIENTO" muestra una tabla con 6 columnas: N°, Fecha (DD/MM/YYYY), Hallazgo (multilínea), Acción Correctiva/Preventiva (multilínea), Responsable, Fecha Nueva Revisión (DD/MM/YYYY). Mínimo 5 filas.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: el tipo `findings-table` es nuevo y solo se usa en la plantilla preoperacional. Las Actas CCL/COPASST/VIGÍA que usan activities-table para compromisos siguen funcionando exactamente igual.
 - Próximo paso: el usuario debe eliminar la plantilla preoperacional anterior (si existe en la base de datos) y volver a subir el XLSX, luego diligenciar el formulario y generar el PDF para verificar la nueva estructura de hallazgos.
+
+---
+Task ID: fix-findings-table-react-error-130
+Agent: main
+Task: Error al cargar plantilla "Formato preoperacional EPP Y EPCC": "Uncaught Error: Minified React error #130" en consola del navegador.
+
+Work Log:
+- Diagnóstico: el error #130 de React ocurre cuando se intenta renderizar `undefined` como componente. La causa fue que al agregar el tipo `"findings-table"` al union `FieldType`, los mapas `FIELD_TYPE_LABELS` y `FIELD_TYPE_ICONS` en `templates-view.tsx` (declarados como `Record<FieldType, string>` y `Record<FieldType, React.ElementType>`) NO incluían la entrada para `findings-table`. En runtime, al acceder a `FIELD_TYPE_ICONS[field.type]` con `field.type === "findings-table"`, se obtenía `undefined`, y React fallaba al intentar renderizar `undefined` como componente (error #130).
+
+- Fix en `src/components/views/templates-view.tsx`:
+  - Agregada entrada `"findings-table": "Tabla de hallazgos (Preoperacional)"` a `FIELD_TYPE_LABELS`.
+  - Agregada entrada `"findings-table": ClipboardList` a `FIELD_TYPE_ICONS`.
+
+- Adicional: manejo de `findings-table` en archivos PDF que faltaban:
+  - `src/lib/pdf-overlay.ts`: agregado `else if (field.type === "findings-table")` que renderiza cada hallazgo como una línea con los 5 campos (Fecha, Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Nueva Revisión). Las fechas se formatean inline YYYY-MM-DD → DD/MM/YYYY.
+  - `src/lib/docx-fill-pdf.ts` (legacy path en `injectFieldValue`): agregado `if (field.type === "findings-table")` que busca la celda del DOCX por label y le inyecta el texto multilínea con todos los hallazgos (fallback por si el documento no usa arquitectura modular).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- El error #130 de React se resolvió agregando la entrada `findings-table` a los mapas `FIELD_TYPE_LABELS` y `FIELD_TYPE_ICONS` en `templates-view.tsx`.
+- También se agregó el manejo de `findings-table` en `pdf-overlay.ts` y el legacy path de `docx-fill-pdf.ts` para que el PDF se renderice correctamente sin importar si el documento usa arquitectura modular o legacy.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R) y volver a intentar cargar la plantilla "Formato preoperacional EPP Y EPCC.xlsx".

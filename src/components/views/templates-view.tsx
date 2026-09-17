@@ -95,6 +95,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   participants: "Tabla de participantes",
   "activities-table": "Tabla de actividades (Acta CCL)",
   "topics-table": "Tabla de temas a tratar (CCL)",
+  "findings-table": "Tabla de hallazgos (Preoperacional)",
   quiz: "Cuestionario (quiz)",
 };
 
@@ -117,6 +118,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   participants: Users,
   "activities-table": ClipboardList,
   "topics-table": ClipboardList,
+  "findings-table": ClipboardList,
   quiz: HelpCircle,
 };
 
