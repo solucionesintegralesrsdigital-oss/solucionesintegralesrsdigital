@@ -1054,6 +1054,8 @@ function FieldRenderer({
             value={value}
             onChange={onChange}
             defaultRows={field.defaultValue}
+            revisadoOptions={field.topicRevisadoOptions}
+            hasDia={field.topicHasDia}
           />
         );
       default:
@@ -1951,11 +1953,13 @@ function ActivitiesTableEditor({
 // ============================================================
 // Tabla de temas a tratar (campo tipo "topics-table")
 // ============================================================
-// Estructura jerárquica: Tema → Aspectos → (Revisado + Observaciones).
-// Cada aspecto tiene: revisado (Sí/No) y observaciones (texto libre).
+// Estructura jerárquica: Tema → Aspectos → (Revisado + Día + Observaciones).
+// Cada aspecto tiene: revisado (Sí/No/N/A/E/S/...), día (Lun-Sáb, opcional)
+// y observaciones (texto libre).
 type TopicAspect = {
   aspecto: string;
-  revisado: string; // "Sí" | "No" | ""
+  revisado: string; // "Sí" | "No" | "N/A" | "E" | "S" | ""
+  dia: string; // "" | "Lunes" | "Martes" | ... | "Sábado"
   observaciones: string;
 };
 type Topic = {
@@ -1967,10 +1971,16 @@ function TopicsTableEditor({
   value,
   onChange,
   defaultRows,
+  revisadoOptions,
+  hasDia,
 }: {
   value: string;
   onChange: (v: string) => void;
   defaultRows?: string;
+  /** Opciones del select "Revisado". Default: ["Sí", "No"]. */
+  revisadoOptions?: string[];
+  /** Si true, muestra el select "Día" (Lunes-Sábado) por cada aspecto. */
+  hasDia?: boolean;
 }) {
   const topics: Topic[] = useMemo(() => {
     const src = value || defaultRows;
@@ -1996,6 +2006,7 @@ function TopicsTableEditor({
               ? item.aspectos.filter((a: any) => a && typeof a === "object").map((a: any) => ({
                   aspecto: String(a.aspecto ?? ""),
                   revisado: String(a.revisado ?? ""),
+                  dia: String(a.dia ?? ""),
                   observaciones: String(a.observaciones ?? ""),
                 }))
               : [],
@@ -2006,6 +2017,10 @@ function TopicsTableEditor({
     }
     return [];
   }, [value, defaultRows]);
+
+  // Opciones por defecto para "Revisado" si no se pasan personalizadas.
+  const effectiveRevisadoOptions = revisadoOptions ?? ["Sí", "No"];
+  const diasSemana = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
 
   // Si el valor está vacío pero hay defaultRows, inicializar el valor
   // una sola vez.
@@ -2034,7 +2049,7 @@ function TopicsTableEditor({
   function addAspect(topicIdx: number) {
     const next = topics.map((t, i) =>
       i === topicIdx
-        ? { ...t, aspectos: [...t.aspectos, { aspecto: "", revisado: "", observaciones: "" }] }
+        ? { ...t, aspectos: [...t.aspectos, { aspecto: "", revisado: "", dia: "", observaciones: "" }] }
         : t
     );
     commit(next);
@@ -2050,7 +2065,7 @@ function TopicsTableEditor({
   }
 
   function addTopic() {
-    commit([...topics, { tema: "", aspectos: [{ aspecto: "", revisado: "", observaciones: "" }] }]);
+    commit([...topics, { tema: "", aspectos: [{ aspecto: "", revisado: "", dia: "", observaciones: "" }] }]);
   }
 
   function removeTopic(topicIdx: number) {
@@ -2132,8 +2147,8 @@ function TopicsTableEditor({
                     <X className="size-3" />
                   </Button>
                 </div>
-                {/* Revisado + Observaciones */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-4">
+                {/* Revisado + Día + Observaciones */}
+                <div className={`grid gap-2 pl-4 ${hasDia ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-1 sm:grid-cols-2"}`}>
                   <div className="space-y-0.5">
                     <Label className="text-[11px] text-muted-foreground">Revisado</Label>
                     <Select
@@ -2144,11 +2159,30 @@ function TopicsTableEditor({
                         <SelectValue placeholder="Selecciona…" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="Sí">Sí</SelectItem>
-                        <SelectItem value="No">No</SelectItem>
+                        {effectiveRevisadoOptions.map((opt) => (
+                          <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
+                  {hasDia && (
+                    <div className="space-y-0.5">
+                      <Label className="text-[11px] text-muted-foreground">Día</Label>
+                      <Select
+                        value={aspect.dia}
+                        onValueChange={(v) => updateAspect(tIdx, aIdx, { dia: v })}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Día…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {diasSemana.map((d) => (
+                            <SelectItem key={d} value={d}>{d}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                   <div className="space-y-0.5">
                     <Label className="text-[11px] text-muted-foreground">Observaciones</Label>
                     <Input

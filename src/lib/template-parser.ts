@@ -2988,53 +2988,74 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
 
     // Definir los campos del módulo preoperacional en orden.
     // Módulo 1: Datos generales.
-    // Módulo 2: Tabla de inspección (activities-table con los 22 ítems).
+    // Módulo 2: Tabla de inspección (topics-table con 4 temas y aspectos).
     // Módulo 3: Hallazgos (activities-table).
-    const preoperacionalFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[] }> = [
+    const preoperacionalFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; topicRevisadoOptions?: string[]; topicHasDia?: boolean }> = [
       // Módulo 1: Datos generales.
       { label: "Periodo (Fecha) de la Semana", type: "text", placeholder: "Ej: 10 al 14 de Febrero de 2026" },
       { label: "Responsable de la Inspección", type: "text", placeholder: "Nombre del responsable" },
       { label: "Firma del Responsable", type: "signature" },
       { label: "Firma de los Operarios", type: "signature" },
       // Módulo 2: Tabla de inspección preoperacional.
-      // Se usa activities-table con filas pre-rellenadas (categoría + ítem).
-      // Las columnas: Sistema del Vehículo, Ítem de Revisión, N/A, Lunes (E/S),
-      // Martes (E/S), Miérc (E/S), Jueves (E/S), Viernes (E/S), Sábado (E/S),
-      // Observaciones. Pero como activities-table tiene columnas fijas
-      // (Actividad/Responsable/Mes/Estado), usamos topics-table que es más
-      // flexible, o simplemente un campo activities-table con los ítems.
+      // Se usa topics-table con 4 temas (categorías) y aspectos predefinidos
+      // extraídos del XLSX original. Cada aspecto tiene:
+      //   - revisado: opciones ["N/A", "E", "S"]
+      //   - dia: select Lunes-Sábado
+      //   - observaciones: texto libre
       {
         label: "Tabla de Inspección Preoperacional",
-        type: "activities-table",
+        type: "topics-table",
+        topicRevisadoOptions: ["N/A", "E", "S"],
+        topicHasDia: true,
         defaultValue: JSON.stringify([
-          { actividad: "EPP - Casco dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "EPP - Guantes dieléctricos", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "EPP - Calzado dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "EPP - Gafas de seguridad", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "EPP - Protector auditivo (uso de motosierra)", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "EPP - Ropa de seguridad ceñida y reflectiva", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Arnés limpio, seco y sin contaminación", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Material no rígido, quebradizo ni cristalizado", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Cintas sin cortes, deshilachados o perforaciones", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - No presenta abrasión, quemaduras o decoloración", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Costuras completas, firmes y sin hilos sueltos", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Etiquetas legibles (marca, certificación, fecha)", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Argollas sin grietas, deformaciones o desgaste", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - No presentan corrosión", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Arnés - Funcionamiento correcto de ajuste y cierre", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Eslinga limpia y en buen estado", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Etiquetas legibles", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Sin cortes, nudos o deshilachados", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - No presenta quemaduras o decoloración", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Costuras intactas", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Apertura y cierre automático funcional", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Y - Material dieléctrico", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - Sin cortes, abrasión o desgaste", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - Longitud adecuada y regulable", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - No presenta fisuras ni deformaciones", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - Sin corrosión", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - Cierre seguro y automático", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "Eslinga Posic. - Material no conductor", responsable: "", mesEjecucion: "", estado: "" },
+          {
+            tema: "ELEMENTOS DE PROTECCIÓN PERSONAL",
+            aspectos: [
+              { aspecto: "Casco dieléctrico", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Guantes dieléctricos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Calzado dieléctrico", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Gafas de seguridad", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Protector auditivo (uso de motosierra)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Ropa de seguridad ceñida y reflectiva", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ARNÉS DIELÉCTRICO",
+            aspectos: [
+              { aspecto: "Arnés limpio, seco y sin contaminación (aceites, grasas, químicos)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Material no rígido, quebradizo ni cristalizado", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Cintas sin cortes, deshilachados o perforaciones", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "No presenta abrasión, quemaduras o decoloración", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Costuras completas, firmes y sin hilos sueltos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Etiquetas legibles (marca, certificación, fecha)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Argollas sin grietas, deformaciones o desgaste", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "No presentan corrosión", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Funcionamiento correcto de ajuste y cierre", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ESLINGA EN Y DIELÉCTRICA",
+            aspectos: [
+              { aspecto: "Eslinga limpia y en buen estado", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Etiquetas legibles", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Sin cortes, nudos o deshilachados", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "No presenta quemaduras o decoloración", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Costuras intactas", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Apertura y cierre automático funcional", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Material dieléctrico", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ESLINGA DE POSICIONAMIENTO DIELÉCTRICO",
+            aspectos: [
+              { aspecto: "Sin cortes, abrasión o desgaste", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Longitud adecuada y regulable", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "No presenta fisuras ni deformaciones", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Sin corrosión", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Cierre seguro y automático", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Material no conductor", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
         ]),
       },
       // Módulo 3: HALLAZGO Y SEGUIMIENTO.
@@ -3065,10 +3086,19 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
           defaultValue: spec.defaultValue,
           placeholder: spec.placeholder,
           columns: spec.columns,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+          topicHasDia: spec.topicHasDia,
         });
       } else {
         if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
           enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        // Forzar las opciones personalizadas si se especifican.
+        if (spec.topicRevisadoOptions) {
+          enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+        }
+        if (spec.topicHasDia !== undefined) {
+          enriched[existingIdx].topicHasDia = spec.topicHasDia;
         }
       }
     }

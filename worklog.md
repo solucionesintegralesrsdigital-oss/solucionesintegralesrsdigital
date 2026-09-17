@@ -1991,3 +1991,68 @@ Stage Summary:
 - El `TopicsTableEditor` ahora es defensivo: filtra y normaliza datos malformados en lugar de crashear.
 - Si un template tiene un campo `topics-table` con datos que no tienen `aspectos` (ej: datos de activities-table colados por error del parser, o templates previamente guardados con datos incorrectos), el componente simplemente muestra los topics válidos y ignora los inválidos.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R) e intentar diligenciar el formulario nuevamente. Si el error persiste, puede re-subir la plantilla XLSX para que el parser la regenere con los campos correctos.
+
+---
+Task ID: preoperacional-topics-table
+Agent: main
+Task: Cambiar la "Tabla de Inspección Preoperacional" de la última plantilla (Formato preoperacional EPP y EPCC) de activities-table a topics-table, donde el Tema sea "ELEMENTOS DE PROTECCIÓN PERSONAL" y los aspectos a revisar sean individuales (Casco dieléctrico, Guantes dieléctricos, etc.). Las opciones de "Revisado" sean N/A, E, S. Adicionalmente un campo para seleccionar el día de la semana (Lunes a Sábado). Conservar el campo "Observaciones" para cada aspecto. Sin afectar las otras plantillas que tengan tablas de Temas a tratar.
+
+Work Log:
+- `src/lib/types.ts`: agregados 2 nuevos campos opcionales a `TemplateField`:
+  - `topicRevisadoOptions?: string[]` — opciones del select "Revisado" (default: ["Sí", "No"]).
+  - `topicHasDia?: boolean` — si true, muestra select "Día" (Lun-Sáb) por cada aspecto.
+
+- `src/components/views/forms-view.tsx`:
+  - `TopicAspect`: agregado campo `dia: string`.
+  - `TopicsTableEditor`: nuevas props `revisadoOptions?: string[]` y `hasDia?: boolean`.
+    - El `useMemo` ahora normaliza `dia` (String(a.dia ?? "")).
+    - `effectiveRevisadoOptions` = revisadoOptions ?? ["Sí", "No"].
+    - `diasSemana` = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"].
+    - `addAspect` y `addTopic` inicializan `dia: ""`.
+    - Render: si `hasDia` es true, muestra un Select "Día" adicional entre "Revisado" y "Observaciones" (grid 3 columnas en vez de 2).
+  - `FieldRenderer` case "topics-table": pasa `revisadoOptions={field.topicRevisadoOptions}` y `hasDia={field.topicHasDia}`.
+
+- `src/lib/template-parser.ts` (bloque `isPreoperacional`):
+  - El campo "Tabla de Inspección Preoperacional" cambió de `activities-table` a `topics-table`.
+  - `topicRevisadoOptions: ["N/A", "E", "S"]`.
+  - `topicHasDia: true`.
+  - `defaultValue`: JSON con 4 temas:
+    1. "ELEMENTOS DE PROTECCIÓN PERSONAL" con 6 aspectos: Casco dieléctrico, Guantes dieléctricos, Calzado dieléctrico, Gafas de seguridad, Protector auditivo (uso de motosierra), Ropa de seguridad ceñida y reflectiva.
+    2. "ARNÉS DIELÉCTRICO" con 9 aspectos (Arnés limpio, Material no rígido, Cintas sin cortes, etc.).
+    3. "ESLINGA EN Y DIELÉCTRICA" con 7 aspectos.
+    4. "ESLINGA DE POSICIONAMIENTO DIELÉCTRICO" con 6 aspectos.
+  - Cada aspecto inicializa `revisado: ""`, `dia: ""`, `observaciones: ""`.
+  - El bloque `for ... push` ahora asigna `topicRevisadoOptions` y `topicHasDia` al crear el campo y al actualizar uno existente.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsPreoperacional`: ahora busca campo topics-table o activities-table con label "tabla de inspeccion" + activities-table con label "hallazgo".
+  - `TopicAspectData`: agregado campo `dia: string`.
+  - `parseTopicsTableRows`: ahora normaliza cada aspecto con `dia: String(a.dia ?? "")`.
+  - `buildPreopModule2Inspeccion`:
+    - Busca campo `topics-table` (no activities-table).
+    - Renderiza tabla con 5 columnas: N°, Aspecto a Revisar, Revisado, Día, Observaciones.
+    - Cada tema se renderiza como fila cabecera (colspan=5, fondo azul claro, negritas, mayúsculas).
+    - Los aspectos se numeran secuencialmente (N° continúa entre temas).
+    - El campo "Revisado" se centra, el "Día" se muestra como texto.
+
+- Tests:
+  - `scripts/test-preoperacional-parser.ts`: confirma 6 campos, el #5 ahora es `[topics-table] "Tabla de Inspección Preoperacional"` con 4 temas predefinidos.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "Formato preoperacional EPP Y EPCC.xlsx" como plantilla, el campo "Tabla de Inspección Preoperacional" ahora es de tipo `topics-table` (no activities-table).
+- Estructura: 4 temas (ELEMENTOS DE PROTECCIÓN PERSONAL, ARNÉS DIELÉCTRICO, ESLINGA EN Y DIELÉCTRICA, ESLINGA DE POSICIONAMIENTO DIELÉCTRICO), cada uno con sus aspectos predefinidos.
+- Al diligenciar el formulario, cada aspecto muestra:
+  - Aspecto a revisar (textarea)
+  - Revisado: select con opciones N/A, E, S
+  - Día: select con opciones Lunes, Martes, Miércoles, Jueves, Viernes, Sábado
+  - Observaciones: texto libre
+- Al generar el PDF, la "TABLA DE INSPECCIÓN PREOPERACIONAL" muestra:
+  - Filas cabecera de cada tema (categoría) con fondo azul claro y negritas.
+  - Filas de aspectos con columnas N°, Aspecto a Revisar, Revisado, Día, Observaciones.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: las Actas CCL/COPASST/VIGÍA que usan topics-table siguen usando las opciones por defecto ["Sí", "No"] y sin campo "Día", porque `topicRevisadoOptions` y `topicHasDia` son opcionales (undefined → default).
+- Próximo paso: el usuario debe eliminar la plantilla preoperacional anterior (si existe en la base de datos) y volver a subir el XLSX, luego diligenciar el formulario y generar el PDF para verificar la nueva estructura.

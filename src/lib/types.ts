@@ -103,6 +103,18 @@ export type TemplateField = {
    */
   maxImages?: number;
   /**
+   * Solo para tipo 'topics-table': opciones del select "Revisado".
+   * Por defecto es ["Sí", "No"]. Útil para plantillas como el Formato
+   * Preoperacional que usa opciones ["N/A", "E", "S"].
+   */
+  topicRevisadoOptions?: string[];
+  /**
+   * Solo para tipo 'topics-table': si true, muestra un select "Día"
+   * con opciones Lunes a Sábado para cada aspecto. Útil para plantillas
+   * como el Formato Preoperacional que registra el día de inspección.
+   */
+  topicHasDia?: boolean;
+  /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento
    * subido: en lugar de generar un PDF genérico, clonamos el original

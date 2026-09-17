@@ -609,7 +609,8 @@ function detectIsPreoperacional(template: DocumentTemplate): boolean {
   if (/preoperacional/i.test(name)) return true;
   if (/epp\s+y\s+epcc/i.test(name)) return true;
 
-  // 2. Buscar campos activities-table característicos
+  // 2. Buscar campos característicos: topics-table "Tabla de Inspección"
+  //    + activities-table "Hallazgo".
   const norm = (s: string) =>
     s.toLowerCase()
       .normalize("NFD")
@@ -618,7 +619,8 @@ function detectIsPreoperacional(template: DocumentTemplate): boolean {
       .replace(/\s+/g, " ")
       .trim();
   const hasTablaInspeccion = template.fields.some((f) =>
-    f.type === "activities-table" && norm(f.label).includes("tabla de inspeccion")
+    (f.type === "topics-table" || f.type === "activities-table") &&
+    norm(f.label).includes("tabla de inspeccion")
   );
   const hasHallazgo = template.fields.some((f) =>
     f.type === "activities-table" && norm(f.label).includes("hallazgo")
@@ -710,7 +712,7 @@ function buildPreopModule1DatosGenerales(
   `;
 }
 
-// Módulo 2: TABLA DE INSPECCIÓN PREOPERACIONAL
+// Módulo 2: TABLA DE INSPECCIÓN PREOPERACIONAL (topics-table)
 function buildPreopModule2Inspeccion(
   findFieldByTypeAndLabel: (
     type: TemplateField["type"],
@@ -718,40 +720,45 @@ function buildPreopModule2Inspeccion(
   ) => TemplateField | undefined,
   getValue: (field: TemplateField | undefined) => string
 ): string {
-  const field = findFieldByTypeAndLabel("activities-table", (l) => l.includes("tabla de inspeccion"));
+  // Buscar el campo topics-table con label "Tabla de Inspección".
+  const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes("tabla de inspeccion"));
   const value = getValue(field);
-  const rows = parseActivitiesTableRows(value);
+  const topics = parseTopicsTableRows(value);
 
-  // Cabecera: N° + Actividad (Ítem de Revisión) + Responsable + Estado.
+  // Cabecera: N° + Aspecto a Revisar + Revisado + Día + Observaciones.
   const headerCells = `
     <th style="width: 5%;">N°</th>
-    <th style="width: 55%;">Ítem de Revisión</th>
-    <th style="width: 25%;">Responsable</th>
-    <th style="width: 15%;">Estado</th>
+    <th style="width: 40%;">Aspecto a Revisar</th>
+    <th style="width: 10%;">Revisado</th>
+    <th style="width: 15%;">Día</th>
+    <th style="width: 30%;">Observaciones</th>
   `;
 
   let rowsHtml = "";
-  if (rows.length === 0) {
-    rowsHtml = `<tr><td colspan="4" style="text-align: center;">Sin ítems de inspección</td></tr>`;
+  let n = 0;
+  if (topics.length === 0) {
+    rowsHtml = `<tr><td colspan="5" style="text-align: center;">Sin ítems de inspección</td></tr>`;
   } else {
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const actividad = row.actividad || "";
-      const responsable = row.responsable || "";
-      const estado = row.estado || "";
-      // Resaltar filas que son cabecera de categoría (EPP, Arnés, Eslinga Y, Eslinga Posic.)
-      const isCategory = /^(EPP|Arnés|Eslinga Y|Eslinga Posic\.)\s*-/.test(actividad);
-      const categoryClass = isCategory ? "" : "";
-      // Detectar si es la primera fila de una categoría para agrupar visualmente
-      const rowStyle = isCategory ? "background-color: #f0f4f8; font-weight: bold;" : "";
+    for (const topic of topics) {
+      // Fila cabecera del Tema (categoría).
       rowsHtml += `
-        <tr style="${rowStyle}">
-          <td>${i + 1}</td>
-          <td>${escapeHtml(actividad) || "&nbsp;"}</td>
-          <td>${escapeHtml(responsable) || "&nbsp;"}</td>
-          <td>${escapeHtml(estado) || "&nbsp;"}</td>
+        <tr style="background-color: #d6e4f0; font-weight: bold;">
+          <td colspan="5" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td>
         </tr>
       `;
+      // Filas de aspectos.
+      for (const aspect of topic.aspectos) {
+        n++;
+        rowsHtml += `
+          <tr>
+            <td>${n}</td>
+            <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+            <td style="text-align: center;">${escapeHtml(aspect.revisado) || "&nbsp;"}</td>
+            <td>${escapeHtml(aspect.dia) || "&nbsp;"}</td>
+            <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+          </tr>
+        `;
+      }
     }
   }
 
@@ -2186,6 +2193,7 @@ type ActivityRowData = {
 type TopicAspectData = {
   aspecto: string;
   revisado: string;
+  dia: string;
   observaciones: string;
 };
 
@@ -2557,12 +2565,26 @@ function parseTopicsTableRows(value: string): TopicData[] {
   try {
     const parsed = JSON.parse(value);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item: any) =>
-        item && typeof item === "object" &&
-        typeof item.tema === "string" &&
-        Array.isArray(item.aspectos)
-    ) as TopicData[];
+    return parsed
+      .filter(
+        (item: any) =>
+          item && typeof item === "object" &&
+          typeof item.tema === "string" &&
+          Array.isArray(item.aspectos)
+      )
+      .map((item: any) => ({
+        tema: String(item.tema ?? ""),
+        aspectos: Array.isArray(item.aspectos)
+          ? item.aspectos
+              .filter((a: any) => a && typeof a === "object")
+              .map((a: any) => ({
+                aspecto: String(a.aspecto ?? ""),
+                revisado: String(a.revisado ?? ""),
+                dia: String(a.dia ?? ""),
+                observaciones: String(a.observaciones ?? ""),
+              }))
+          : [],
+      })) as TopicData[];
   } catch {
     return [];
   }
