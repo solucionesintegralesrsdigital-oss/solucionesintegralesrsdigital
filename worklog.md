@@ -2056,3 +2056,62 @@ Stage Summary:
   - Filas de aspectos con columnas N°, Aspecto a Revisar, Revisado, Día, Observaciones.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: las Actas CCL/COPASST/VIGÍA que usan topics-table siguen usando las opciones por defecto ["Sí", "No"] y sin campo "Día", porque `topicRevisadoOptions` y `topicHasDia` son opcionales (undefined → default).
 - Próximo paso: el usuario debe eliminar la plantilla preoperacional anterior (si existe en la base de datos) y volver a subir el XLSX, luego diligenciar el formulario y generar el PDF para verificar la nueva estructura.
+
+---
+Task ID: preoperacional-findings-table
+Agent: main
+Task: Cambiar la sección "HALLAZGO Y SEGUIMIENTO" de la plantilla preoperacional de activities-table a una tabla de hallazgos con campos: FECHA (date), HALLAZGO (textarea/respuesta larga), ACCIÓN CORRECTIVA/PREVENTIVA (textarea/respuesta larga), RESPONSABLE (text/respuesta corta), FECHA NUEVA REVISIÓN (date). Sin afectar otras plantillas.
+
+Work Log:
+- `src/lib/types.ts`:
+  - Agregado `"findings-table"` al union `FieldType`.
+  - Tipo: tabla de hallazgos con columnas fecha (date), hallazgo (textarea), accionCorrectiva (textarea), responsable (text), fechaNuevaRevision (date).
+
+- `src/components/views/forms-view.tsx`:
+  - Nuevo tipo `FindingRow` con 5 campos: fecha, hallazgo, accionCorrectiva, responsable, fechaNuevaRevision.
+  - Nuevo componente `FindingsTableEditor`:
+    · Props: `value`, `onChange`, `defaultRows`.
+    · `useMemo` parsea el JSON y normaliza cada campo con `String(item.xxx ?? "")`.
+    · Render: cada hallazgo se muestra como una tarjeta con:
+      - Fila 1: Fecha (input type=date) + Responsable (input text, placeholder "Nombre del responsable").
+      - Fila 2: Hallazgo (Textarea, 2 rows, placeholder "Describa el hallazgo…").
+      - Fila 3: Acción Correctiva/Preventiva (Textarea, 2 rows, placeholder "Describa la acción correctiva o preventiva…").
+      - Fila 4: Fecha Nueva Revisión (input type=date).
+    · Botón "Añadir hallazgo" agrega una fila vacía.
+    · Botón eliminar (Trash2) por cada hallazgo.
+  - `FieldRenderer`: agregado `case "findings-table"` que renderiza `<FindingsTableEditor>`.
+
+- `src/lib/template-parser.ts` (bloque `isPreoperacional`):
+  - El campo "Hallazgo y Seguimiento" cambió de `activities-table` a `findings-table`.
+  - `defaultValue`: JSON con 3 filas vacías, cada una con los 5 campos en formato `{ fecha: "", hallazgo: "", accionCorrectiva: "", responsable: "", fechaNuevaRevision: "" }`.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsPreoperacional`: ahora busca campo findings-table o activities-table con label "hallazgo" (acepta ambos para retrocompatibilidad).
+  - Nuevo tipo `FindingRowData` con los 5 campos.
+  - Nueva función `parseFindingsTableRows(value)`: parsea el JSON y normaliza cada campo con `String(item.xxx ?? "")`.
+  - `buildPreopModule3Hallazgos`:
+    · Busca campo `findings-table` con label "hallazgo".
+    · Renderiza tabla con 6 columnas: N°, Fecha, Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Nueva Revisión.
+    · Fecha y Fecha Nueva Revisión se formatean con `formatDateForDocx` (DD/MM/YYYY).
+    · Hallazgo y Acción Correctiva se renderizan con `renderMultilineText` (preserva saltos de línea).
+    · Mínimo 5 filas (formulario imprimible).
+
+- Tests:
+  - `scripts/test-preoperacional-parser.ts`: confirma que el campo #6 ahora es `[findings-table] "Hallazgo y Seguimiento"` con 3 filas vacías predefinidas.
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "Formato preoperacional EPP Y EPCC.xlsx" como plantilla, el campo "Hallazgo y Seguimiento" ahora es de tipo `findings-table` (no activities-table).
+- Al diligenciar el formulario, cada hallazgo muestra:
+  - Fecha: input type=date (selector de fecha).
+  - Hallazgo: textarea (respuesta larga).
+  - Acción Correctiva/Preventiva: textarea (respuesta larga).
+  - Responsable: input text (respuesta corta).
+  - Fecha Nueva Revisión: input type=date (selector de fecha).
+- Al generar el PDF, la sección "3. HALLAZGO Y SEGUIMIENTO" muestra una tabla con 6 columnas: N°, Fecha (DD/MM/YYYY), Hallazgo (multilínea), Acción Correctiva/Preventiva (multilínea), Responsable, Fecha Nueva Revisión (DD/MM/YYYY). Mínimo 5 filas.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: el tipo `findings-table` es nuevo y solo se usa en la plantilla preoperacional. Las Actas CCL/COPASST/VIGÍA que usan activities-table para compromisos siguen funcionando exactamente igual.
+- Próximo paso: el usuario debe eliminar la plantilla preoperacional anterior (si existe en la base de datos) y volver a subir el XLSX, luego diligenciar el formulario y generar el PDF para verificar la nueva estructura de hallazgos.

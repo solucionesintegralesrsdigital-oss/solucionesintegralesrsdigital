@@ -1058,6 +1058,14 @@ function FieldRenderer({
             hasDia={field.topicHasDia}
           />
         );
+      case "findings-table":
+        return (
+          <FindingsTableEditor
+            value={value}
+            onChange={onChange}
+            defaultRows={field.defaultValue}
+          />
+        );
       default:
         return (
           <Input
@@ -2218,6 +2226,185 @@ function TopicsTableEditor({
       >
         <Plus className="size-3.5" />
         Añadir tema
+      </Button>
+    </div>
+  );
+}
+
+// ============================================================
+// Tabla de hallazgos (campo tipo "findings-table")
+// ============================================================
+// Estructura: filas con FECHA (date), HALLAZGO (textarea),
+// ACCIÓN CORRECTIVA/PREVENTIVA (textarea), RESPONSABLE (text),
+// FECHA NUEVA REVISIÓN (date).
+type FindingRow = {
+  fecha: string; // YYYY-MM-DD
+  hallazgo: string;
+  accionCorrectiva: string;
+  responsable: string;
+  fechaNuevaRevision: string; // YYYY-MM-DD
+};
+
+function FindingsTableEditor({
+  value,
+  onChange,
+  defaultRows,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  defaultRows?: string;
+}) {
+  const rows: FindingRow[] = useMemo(() => {
+    const parseSafe = (src: string): FindingRow[] => {
+      if (!src) return [];
+      try {
+        const parsed = JSON.parse(src);
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              !Array.isArray(item)
+          )
+          .map((item: any) => ({
+            fecha: String(item.fecha ?? ""),
+            hallazgo: String(item.hallazgo ?? ""),
+            accionCorrectiva: String(item.accionCorrectiva ?? ""),
+            responsable: String(item.responsable ?? ""),
+            fechaNuevaRevision: String(item.fechaNuevaRevision ?? ""),
+          })) as FindingRow[];
+      } catch {
+        /* noop */
+      }
+      return [];
+    };
+    const fromValue = parseSafe(value);
+    if (fromValue.length > 0) return fromValue;
+    return parseSafe(defaultRows ?? "");
+  }, [value, defaultRows]);
+
+  // Si el valor está vacío pero hay defaultRows, inicializar el valor
+  // una sola vez.
+  useEffect(() => {
+    if (!value && defaultRows && rows.length > 0) {
+      onChange(JSON.stringify(rows));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function commit(newRows: FindingRow[]) {
+    onChange(newRows.length > 0 ? JSON.stringify(newRows) : "");
+  }
+
+  function updateRow(idx: number, patch: Partial<FindingRow>) {
+    const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    commit(next);
+  }
+
+  function addRow() {
+    commit([
+      ...rows,
+      { fecha: "", hallazgo: "", accionCorrectiva: "", responsable: "", fechaNuevaRevision: "" },
+    ]);
+  }
+
+  function removeRow(idx: number) {
+    commit(rows.filter((_, i) => i !== idx));
+  }
+
+  return (
+    <div className="space-y-2">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay hallazgos. Toca <b>&quot;Añadir hallazgo&quot;</b> para agregar el primero.
+        </p>
+      )}
+      {rows.map((row, idx) => (
+        <div
+          key={idx}
+          className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+              <ClipboardList className="size-3" />
+              Hallazgo {idx + 1}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-destructive"
+              onClick={() => removeRow(idx)}
+              aria-label={`Eliminar hallazgo ${idx + 1}`}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+          {/* Fila 1: Fecha + Responsable */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Fecha</Label>
+              <Input
+                type="date"
+                value={row.fecha}
+                onChange={(e) => updateRow(idx, { fecha: e.target.value })}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Responsable</Label>
+              <Input
+                value={row.responsable}
+                onChange={(e) => updateRow(idx, { responsable: e.target.value })}
+                placeholder="Nombre del responsable"
+                className="h-8 text-xs"
+              />
+            </div>
+          </div>
+          {/* Fila 2: Hallazgo (textarea) */}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Hallazgo</Label>
+            <Textarea
+              value={row.hallazgo}
+              onChange={(e) => updateRow(idx, { hallazgo: e.target.value })}
+              placeholder="Describa el hallazgo…"
+              rows={2}
+              className="text-xs resize-y"
+            />
+          </div>
+          {/* Fila 3: Acción correctiva/preventiva (textarea) */}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Acción Correctiva/Preventiva</Label>
+            <Textarea
+              value={row.accionCorrectiva}
+              onChange={(e) => updateRow(idx, { accionCorrectiva: e.target.value })}
+              placeholder="Describa la acción correctiva o preventiva…"
+              rows={2}
+              className="text-xs resize-y"
+            />
+          </div>
+          {/* Fila 4: Fecha nueva revisión */}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Fecha Nueva Revisión</Label>
+            <Input
+              type="date"
+              value={row.fechaNuevaRevision}
+              onChange={(e) => updateRow(idx, { fechaNuevaRevision: e.target.value })}
+              className="h-8 text-xs"
+            />
+          </div>
+        </div>
+      ))}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+        onClick={addRow}
+      >
+        <Plus className="size-3.5" />
+        Añadir hallazgo
       </Button>
     </div>
   );

@@ -40,6 +40,7 @@ export type FieldType =
   | "participants" // tabla de múltiples participantes (N filas)
   | "activities-table" // tabla de actividades con columnas: actividad (select), responsable (text), mes ejecución (month-year), estado (select Abierta/Cerrada)
   | "topics-table" // tabla jerárquica de temas a tratar: cada tema tiene subtemas (aspectos), cada subtema tiene Revisado (Sí/No) y Observaciones
+  | "findings-table" // tabla de hallazgos con columnas: fecha (date), hallazgo (textarea), accionCorrectiva (textarea), responsable (text), fechaNuevaRevision (date)
   | "quiz"; // cuestionario: preguntas (numeradas) con opciones (letras) y respuesta correcta
 
 /** Pregunta de un cuestionario (campo tipo 'quiz') */

@@ -3059,13 +3059,16 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         ]),
       },
       // Módulo 3: HALLAZGO Y SEGUIMIENTO.
+      // Tabla de hallazgos con 5 columnas: fecha (date), hallazgo (textarea),
+      // acción correctiva/preventiva (textarea), responsable (text),
+      // fecha nueva revisión (date).
       {
         label: "Hallazgo y Seguimiento",
-        type: "activities-table",
+        type: "findings-table",
         defaultValue: JSON.stringify([
-          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
-          { actividad: "", responsable: "", mesEjecucion: "", estado: "" },
+          { fecha: "", hallazgo: "", accionCorrectiva: "", responsable: "", fechaNuevaRevision: "" },
+          { fecha: "", hallazgo: "", accionCorrectiva: "", responsable: "", fechaNuevaRevision: "" },
+          { fecha: "", hallazgo: "", accionCorrectiva: "", responsable: "", fechaNuevaRevision: "" },
         ]),
       },
     ];

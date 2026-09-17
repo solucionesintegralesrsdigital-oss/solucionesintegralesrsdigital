@@ -610,7 +610,7 @@ function detectIsPreoperacional(template: DocumentTemplate): boolean {
   if (/epp\s+y\s+epcc/i.test(name)) return true;
 
   // 2. Buscar campos característicos: topics-table "Tabla de Inspección"
-  //    + activities-table "Hallazgo".
+  //    + findings-table "Hallazgo".
   const norm = (s: string) =>
     s.toLowerCase()
       .normalize("NFD")
@@ -623,7 +623,8 @@ function detectIsPreoperacional(template: DocumentTemplate): boolean {
     norm(f.label).includes("tabla de inspeccion")
   );
   const hasHallazgo = template.fields.some((f) =>
-    f.type === "activities-table" && norm(f.label).includes("hallazgo")
+    (f.type === "findings-table" || f.type === "activities-table") &&
+    norm(f.label).includes("hallazgo")
   );
   return hasTablaInspeccion && hasHallazgo;
 }
@@ -783,46 +784,45 @@ function buildPreopModule3Hallazgos(
   ) => TemplateField | undefined,
   getValue: (field: TemplateField | undefined) => string
 ): string {
-  const field = findFieldByTypeAndLabel("activities-table", (l) => l.includes("hallazgo"));
+  // Buscar el campo findings-table con label "Hallazgo".
+  const field = findFieldByTypeAndLabel("findings-table", (l) => l.includes("hallazgo"));
   const value = getValue(field);
-  const rows = parseActivitiesTableRows(value);
+  const rows = parseFindingsTableRows(value);
 
-  // Cabecera: N° + Fecha/Hallazgo + Acción correctiva/preventiva + Responsable + Fecha cierre.
+  // Cabecera: N° + Fecha + Hallazgo + Acción Correctiva/Preventiva + Responsable + Fecha Nueva Revisión.
   const headerCells = `
-    <th style="width: 5%;">N°</th>
-    <th style="width: 25%;">Fecha / Hallazgo</th>
-    <th style="width: 35%;">Acción Correctiva/Preventiva</th>
-    <th style="width: 20%;">Responsable</th>
-    <th style="width: 15%;">Fecha Cierre</th>
+    <th style="width: 4%;">N°</th>
+    <th style="width: 12%;">Fecha</th>
+    <th style="width: 26%;">Hallazgo</th>
+    <th style="width: 26%;">Acción Correctiva/Preventiva</th>
+    <th style="width: 16%;">Responsable</th>
+    <th style="width: 16%;">Fecha Nueva Revisión</th>
   `;
 
   let rowsHtml = "";
   if (rows.length === 0) {
     // Mostrar 5 filas vacías.
     for (let i = 0; i < 5; i++) {
-      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
     }
   } else {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const hallazgo = row.actividad || "";
-      const accion = row.responsable || "";
-      const responsable = row.estado || "";
-      const fechaCierre = row.mesEjecucion || "";
       rowsHtml += `
         <tr>
           <td>${i + 1}</td>
-          <td>${escapeHtml(hallazgo) || "&nbsp;"}</td>
-          <td>${escapeHtml(accion) || "&nbsp;"}</td>
-          <td>${escapeHtml(responsable) || "&nbsp;"}</td>
-          <td>${escapeHtml(fechaCierre) || "&nbsp;"}</td>
+          <td>${escapeHtml(formatDateForDocx(row.fecha)) || "&nbsp;"}</td>
+          <td>${renderMultilineText(row.hallazgo)}</td>
+          <td>${renderMultilineText(row.accionCorrectiva)}</td>
+          <td>${escapeHtml(row.responsable) || "&nbsp;"}</td>
+          <td>${escapeHtml(formatDateForDocx(row.fechaNuevaRevision)) || "&nbsp;"}</td>
         </tr>
       `;
     }
-    // Asegurar al menos 5 filas.
+    // Asegurar al menos 5 filas en blanco al final (formulario imprimible).
     const remaining = Math.max(0, 5 - rows.length);
     for (let i = 0; i < remaining; i++) {
-      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
     }
   }
 
@@ -2202,6 +2202,14 @@ type TopicData = {
   aspectos: TopicAspectData[];
 };
 
+type FindingRowData = {
+  fecha: string;
+  hallazgo: string;
+  accionCorrectiva: string;
+  responsable: string;
+  fechaNuevaRevision: string;
+};
+
 /**
  * Para cada <table>: si todas las filas están dentro de <thead>,
  * mueve todas excepto la primera a un <tbody> nuevo.
@@ -2585,6 +2593,28 @@ function parseTopicsTableRows(value: string): TopicData[] {
               }))
           : [],
       })) as TopicData[];
+  } catch {
+    return [];
+  }
+}
+
+function parseFindingsTableRows(value: string): FindingRowData[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item: any) =>
+          item && typeof item === "object" && !Array.isArray(item)
+      )
+      .map((item: any) => ({
+        fecha: String(item.fecha ?? ""),
+        hallazgo: String(item.hallazgo ?? ""),
+        accionCorrectiva: String(item.accionCorrectiva ?? ""),
+        responsable: String(item.responsable ?? ""),
+        fechaNuevaRevision: String(item.fechaNuevaRevision ?? ""),
+      })) as FindingRowData[];
   } catch {
     return [];
   }
