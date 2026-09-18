@@ -1549,6 +1549,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       /tipo\s+de\s+vehiculo/i.test(text.slice(0, 5000)) &&
       /sistema\s+del\s+vehiculo/i.test(text.slice(0, 5000)) &&
       /hallazgo\s+y\s+seguimiento/i.test(text.slice(0, 5000)));
+  // Detectar "FORMATO INSPECCION - ESCALERA": documento con cabeceras
+  // "Área o Zona", "Inspeccionado por", "Tipo de Escalera",
+  // "CRITERIOS DE REVISION", "Resultados de la Evaluación".
+  const isEscalera = /escalera/i.test(firmasName) ||
+    /inspeccion.*escalera/i.test(firmasName) ||
+    (/criterios\s+de\s+revision/i.test(text.slice(0, 5000)) &&
+      /resultados\s+de\s+la\s+evaluacion/i.test(text.slice(0, 5000)) &&
+      /tipo\s+de\s+escalera/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1568,7 +1576,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1637,7 +1645,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1657,7 +1665,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1773,7 +1781,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1783,7 +1791,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1791,7 +1799,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1862,7 +1870,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1935,10 +1943,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1946,10 +1954,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1958,10 +1966,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1984,7 +1992,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1994,7 +2002,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2012,7 +2020,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2135,7 +2143,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2268,7 +2276,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -3456,6 +3464,190 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = vehiculosReordered;
+  }
+
+  // ============================================================
+  // BLOQUE FORMATO INSPECCIÓN - ESCALERA
+  // ============================================================
+  // Si el documento es "FORMATO INSPECCION - ESCALERA", construimos la
+  // estructura modular con:
+  //   Módulo 1: Datos generales (Área/Zona, Fecha, Inspeccionado por,
+  //     Cargo, Tipo de Escalera, Observaciones, Firma Responsable).
+  //   Módulo 2: Tabla CRITERIOS DE REVISION (topics-table con 10 ítems,
+  //     opciones SI/NO/N/A).
+  //   Módulo 3: Tabla Resultados de la Evaluación (topics-table con 3
+  //     ítems, opciones SI/NO).
+  if (isEscalera) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar campos espurios del parser general: las cabeceras del DOCX
+    // (Área o Zona, Fecha, Inspeccionado por, Cargo, etc.) se detectan
+    // como campos individuales que NO queremos.
+    const escaleraSpurious = [
+      /^area\s+o\s+zona$/i,
+      /^fecha$/i,
+      /^inspeccionado\s+por$/i,
+      /^cargo$/i,
+      /^marque\s+con\s+x/i,
+      /^tipo\s+de\s+escalera$/i,
+      /^escalera\s+tipo\s+tijera/i,
+      /^criterios\s+de\s+revision$/i,
+      /^si$/i,
+      /^no$/i,
+      /^n\/?a$/i,
+      /^resultados\s+de\s+la\s+evaluacion$/i,
+      /^observaciones$/i,
+      /^firma\s+responsable\s+inspeccion$/i,
+      // Items de criterios de revisión
+      /^la\s+escalera\s+es\s+certificada/i,
+      /^la\s+escalera\s+tiene\s+zapatas/i,
+      /^los\s+largueros\s+estan/i,
+      /^los\s+peldanos\s+estan/i,
+      /^las\s+extensiones\s+de\s+las\s+escaleras/i,
+      /^los\s+ganchos\s+de\s+seguridad/i,
+      /^las\s+bisagras\s+estan/i,
+      /^las\s+partes\s+de\s+metal/i,
+      /^la\s+escalera\s+en\s+general/i,
+      /^la\s+escalera\s+se\s+encuentra\s+almacenada/i,
+      // Items de resultados
+      /^escalera\s+en\s+buen\s+estado/i,
+      /^necesidad\s+de\s+reparacion/i,
+      /^necesidad\s+de\s+mantenimiento/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      if (f.type === "topics-table") return true;
+      return !escaleraSpurious.some((rx) => rx.test(lbl));
+    });
+    // Filtrar image-gallery.
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Definir los campos del módulo escalera en orden.
+    const escaleraFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; topicRevisadoOptions?: string[]; topicHasDia?: boolean }> = [
+      // Módulo 1: Datos generales.
+      { label: "Área o Zona", type: "text", placeholder: "Área o zona inspeccionada" },
+      { label: "Fecha", type: "date" },
+      { label: "Inspeccionado por", type: "text", placeholder: "Nombre del inspector" },
+      { label: "Cargo", type: "text", placeholder: "Cargo del inspector" },
+      { label: "Tipo de Escalera", type: "text", placeholder: "Tijera o Extensión" },
+      // Módulo 2: Tabla CRITERIOS DE REVISION.
+      // topics-table con 10 ítems, opciones SI/NO/N/A.
+      {
+        label: "Criterios de Revisión",
+        type: "topics-table",
+        topicRevisadoOptions: ["SI", "NO", "N/A"],
+        topicHasDia: false,
+        defaultValue: JSON.stringify([
+          {
+            tema: "CRITERIOS DE REVISIÓN",
+            aspectos: [
+              { aspecto: "La escalera es certificada?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "La escalera tiene zapatas antideslizantes?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Los largueros están en buen estado?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Los peldaños están limpios de cualquier elemento que los haga más deslizantes?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Las extensiones de las escaleras ruedan correctamente dentro de las guías de la escalera principal?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Los ganchos de seguridad de la extensión aseguran correctamente en los peldaños de la escalera?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Las bisagras están en buen estado?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Las partes de metal no tienen señal de corrosión?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "La escalera en general presenta desgaste excesivo?", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "La escalera se encuentra almacenada correctamente?", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+        ]),
+      },
+      // Módulo 3: Tabla Resultados de la Evaluación.
+      // topics-table con 3 ítems, opciones SI/NO.
+      {
+        label: "Resultados de la Evaluación",
+        type: "topics-table",
+        topicRevisadoOptions: ["SI", "NO"],
+        topicHasDia: false,
+        defaultValue: JSON.stringify([
+          {
+            tema: "RESULTADOS DE LA EVALUACIÓN",
+            aspectos: [
+              { aspecto: "Escalera en buen estado, apto para su uso", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Necesidad de reparación para desarrollar la próxima actividad", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Necesidad de mantenimiento para desarrollar la próxima actividad", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+        ]),
+      },
+      // Observaciones + Firma.
+      { label: "Observaciones", type: "textarea", placeholder: "Observaciones de la inspección" },
+      { label: "Firma Responsable Inspección", type: "signature" },
+    ];
+
+    // Añadir los campos modulares si no existen ya.
+    for (const spec of escaleraFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+          topicHasDia: spec.topicHasDia,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.topicRevisadoOptions) {
+          enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+        }
+        if (spec.topicHasDia !== undefined) {
+          enriched[existingIdx].topicHasDia = spec.topicHasDia;
+        }
+      }
+    }
+
+    // Reordenar los campos en el orden modular esperado.
+    const escaleraOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "area o zona",
+      (f) => normLbl(f.label) === "fecha",
+      (f) => normLbl(f.label) === "inspeccionado por",
+      (f) => normLbl(f.label) === "cargo",
+      (f) => normLbl(f.label) === "tipo de escalera",
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("criterios de revision"),
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("resultados de la evaluacion"),
+      (f) => normLbl(f.label) === "observaciones",
+      (f) => normLbl(f.label).includes("firma responsable"),
+    ];
+    const escaleraReordered: TemplateField[] = [];
+    const escaleraUsed = new Set<string>();
+    for (const matcher of escaleraOrderMatchers) {
+      for (const f of enriched) {
+        if (escaleraUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          escaleraReordered.push(f);
+          escaleraUsed.add(f.id);
+        }
+      }
+    }
+    for (const f of enriched) {
+      if (!escaleraUsed.has(f.id)) {
+        escaleraReordered.push(f);
+        escaleraUsed.add(f.id);
+      }
+    }
+    enriched = escaleraReordered;
   }
 
   return {

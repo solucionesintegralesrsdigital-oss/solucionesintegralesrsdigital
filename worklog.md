@@ -2240,3 +2240,68 @@ Stage Summary:
   · Módulo "3. HALLAZGO Y SEGUIMIENTO" con tabla de 6 columnas (N°, Fecha, Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Nueva Revisión), mínimo 5 filas.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isVehiculos` solo es true cuando el nombre contiene "vehiculos" o el texto tiene las 6 cabeceras específicas. El cambio en `isPreoperacional` (excluir "vehiculos") asegura que la plantilla de EPP/EPCC siga funcionando. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCION PREOPERACIONAL DE VEHICULOS.xlsx" como plantilla, diligenciar el formulario y generar el PDF.
+
+---
+Task ID: inspeccion-escalera-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "FORMATO INSPECCION - ESCALERA.docx" sin modificar las otras estructuras o formularios. Usar arquitectura modular con: módulo datos generales, Tabla de CRITERIOS DE REVISION con opciones SI/NO/N/A, tabla Resultados de la Evaluación con opciones SI/NO.
+
+Work Log:
+- Inspección del DOCX (scripts/inspect-escalera.ts): el documento tiene:
+  · Datos generales: Área o Zona, Fecha, Inspeccionado por, Cargo, Tipo de Escalera (Tijera o Extensión).
+  · Tabla CRITERIOS DE REVISION con 10 ítems (escalera certificada, zapatas antideslizantes, largueros, peldaños, extensiones, ganchos, bisagras, corrosión, desgaste, almacenamiento) y opciones SI/NO/N/A.
+  · Tabla Resultados de la Evaluación con 3 ítems (escalera en buen estado, necesidad de reparación, necesidad de mantenimiento) y opciones SI/NO.
+  · Observaciones + Firma Responsable Inspección.
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isEscalera`: regex sobre el nombre del archivo ("escalera" o "inspeccion.*escalera") o combinación de 3 cabeceras en el texto ("criterios de revision" + "resultados de la evaluacion" + "tipo de escalera").
+  - Excluido `isEscalera` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isEscalera` a las 18 condiciones existentes).
+  - Nuevo bloque `if (isEscalera) {...}` que:
+    · Filtra campos espurios del parser general (Área o Zona, Fecha, Inspeccionado por, Cargo, Tipo de Escalera, CRITERIOS DE REVISION, SI, NO, N/A, Resultados de la Evaluación, Observaciones, Firma Responsable, + los 10 items de criterios + 3 items de resultados).
+    · Crea 9 campos en orden modular:
+      1-5. Datos generales: Área o Zona (text), Fecha (date), Inspeccionado por (text), Cargo (text), Tipo de Escalera (text).
+      6. Criterios de Revisión (topics-table, 10 aspectos predefinidos, topicRevisadoOptions: ["SI", "NO", "N/A"], topicHasDia: false).
+      7. Resultados de la Evaluación (topics-table, 3 aspectos predefinidos, topicRevisadoOptions: ["SI", "NO"], topicHasDia: false).
+      8. Observaciones (textarea).
+      9. Firma Responsable Inspección (signature).
+    · Reordena los 9 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsEscalera(template)`: detecta por nombre ("escalera") o por presencia simultánea de campo topics-table "Criterios de Revisión" + topics-table "Resultados de la Evaluación".
+  - Cableado en `generateFilledPdfFromDocx`: `isEscalera` se evalúa PRIMERO (antes que isVehiculos, isPreoperacional, etc.). Si es true, llama a `buildEscaleraModularHtml`.
+  - Nuevas funciones modulares:
+    · `buildEscaleraModularHtml`: HTML con título "FORMATO INSPECCIÓN - ESCALERA" + 5 secciones.
+    · `buildEscaleraModule1DatosGenerales`: tabla con Área/Fecha, Inspeccionado por/Cargo, Tipo de Escalera.
+    · `buildEscaleraModule2Criterios`: tabla con N°/Aspecto/SI/NO/N/A/Observaciones. Cada criterio muestra una "X" en la columna correspondiente al valor seleccionado (SI, NO o N/A).
+    · `buildEscaleraModule3Resultados`: tabla con N°/Aspecto/SI/NO. Cada resultado muestra una "X" en la columna correspondiente.
+    · `buildEscaleraObservaciones`: notepad multilínea.
+    · `buildEscaleraFirma`: recuadro con la firma (img si data:image/).
+
+- Tests:
+  - `scripts/test-escalera-parser.ts`: parseo del DOCX real → 9 campos en orden modular correcto:
+    · 5 datos generales (Área o Zona, Fecha, Inspeccionado por, Cargo, Tipo de Escalera).
+    · [topics-table] Criterios de Revisión (10 aspectos predefinidos, opts: ["SI","NO","N/A"]).
+    · [topics-table] Resultados de la Evaluación (3 aspectos predefinidos, opts: ["SI","NO"]).
+    · Observaciones (textarea).
+    · Firma Responsable Inspección (signature).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "FORMATO INSPECCION - ESCALERA.docx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las 3 cabeceras en el texto).
+  · Genera 9 campos en el orden modular correcto: 5 datos generales + 2 topics-table + Observaciones + Firma.
+  · La "Tabla Criterios de Revisión" viene pre-rellenada con los 10 ítems del DOCX original, con opciones SI/NO/N/A.
+  · La "Tabla Resultados de la Evaluación" viene pre-rellenada con los 3 ítems del DOCX original, con opciones SI/NO.
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "FORMATO INSPECCIÓN - ESCALERA".
+  · Módulo "1. Datos generales" con tabla (Área/Fecha, Inspeccionado por/Cargo, Tipo de Escalera).
+  · Módulo "2. CRITERIOS DE REVISIÓN" con tabla de 6 columnas (N°, Aspecto, SI, NO, N/A, Observaciones). Cada criterio muestra una "X" en la columna correspondiente al valor seleccionado.
+  · Módulo "3. RESULTADOS DE LA EVALUACIÓN" con tabla de 4 columnas (N°, Aspecto, SI, NO). Cada resultado muestra una "X" en la columna correspondiente.
+  · Observaciones (notepad multilínea).
+  · Firma Responsable Inspección (recuadro con imagen de firma).
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isEscalera` solo es true cuando el nombre contiene "escalera" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "FORMATO INSPECCION - ESCALERA.docx" como plantilla, diligenciar el formulario y generar el PDF.

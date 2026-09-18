@@ -81,7 +81,9 @@ export async function generateFilledPdfFromDocx(
     const isInfografia_pre = detectIsInfografia(template);
     const isPreoperacional_pre = detectIsPreoperacional(template);
     const isVehiculos_pre = detectIsVehiculos(template);
+    const isEscalera_pre = detectIsEscalera(template);
     const isModular =
+      isEscalera_pre ||
       isVehiculos_pre ||
       isPreoperacional_pre ||
       isInfografia_pre ||
@@ -89,7 +91,7 @@ export async function generateFilledPdfFromDocx(
       isInforme_pre ||
       isActaCCL_pre;
 
-    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isVehiculos=${isVehiculos_pre}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
+    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isEscalera=${isEscalera_pre}, isVehiculos=${isVehiculos_pre}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
 
     // Variables para el enfoque legacy (se llenan solo si NO es modular).
     let root: HTMLElement | null = null;
@@ -171,11 +173,24 @@ export async function generateFilledPdfFromDocx(
     const isInfografia = isInfografia_pre;
     const isPreoperacional = isPreoperacional_pre;
     const isVehiculos = isVehiculos_pre;
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}`);
+    const isEscalera = isEscalera_pre;
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}, isEscalera: ${isEscalera}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isVehiculos) {
+    if (isEscalera) {
+      // ENFOQUE MODULAR para FORMATO INSPECCION - ESCALERA:
+      // Módulo 1: Datos generales + Módulo 2: Criterios + Módulo 3: Resultados.
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR ESCALERA): construyendo HTML modular...");
+      finalHtml = buildEscaleraModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Escalera construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isVehiculos) {
       // ENFOQUE MODULAR para INSPECCION PREOPERACIONAL DE VEHICULOS:
       // Módulo 1: Datos generales + Módulo 2: Tabla de inspección + Módulo 3: Hallazgos.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR VEHICULOS): construyendo HTML modular...");
@@ -633,6 +648,281 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (FORMATO INSPECCION - ESCALERA)
+// ============================================================
+
+/**
+ * Detecta si el documento es "FORMATO INSPECCION - ESCALERA".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "escalera").
+ *   - La presencia de campo topics-table "Criterios de Revisión" + campo
+ *     topics-table "Resultados de la Evaluación".
+ */
+function detectIsEscalera(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/escalera/i.test(name)) return true;
+  if (/inspeccion.*escalera/i.test(name)) return true;
+
+  // 2. Buscar campos topics-table característicos
+  const norm = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const hasCriterios = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("criterios de revision")
+  );
+  const hasResultados = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("resultados de la evaluacion")
+  );
+  return hasCriterios && hasResultados;
+}
+
+/**
+ * Construye el HTML completo de "FORMATO INSPECCION - ESCALERA",
+ * módulo por módulo, conservando la estructura del DOCX original:
+ *   Módulo 1: 1. Datos generales (Área/Zona, Fecha, Inspeccionado por,
+ *              Cargo, Tipo de Escalera)
+ *   Módulo 2: 2. CRITERIOS DE REVISIÓN (topics-table con 10 ítems, SI/NO/N/A)
+ *   Módulo 3: 3. RESULTADOS DE LA EVALUACIÓN (topics-table con 3 ítems, SI/NO)
+ *   Observaciones + Firma Responsable Inspección
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildEscaleraModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildEscaleraModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildEscaleraModule2Criterios(findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildEscaleraModule3Resultados(findFieldByTypeAndLabel, getValue);
+  const observaciones = buildEscaleraObservaciones(findField, getValue);
+  const firma = buildEscaleraFirma(findField, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">FORMATO INSPECCIÓN - ESCALERA</h1>
+      ${modulo1}
+      ${modulo2}
+      ${modulo3}
+      ${observaciones}
+      ${firma}
+    </div>
+  `;
+}
+
+// Módulo 1: Datos generales
+function buildEscaleraModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const area = getValue(findField((l) => l === "area o zona"));
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha" || l.startsWith("fecha"))));
+  const inspeccionadoPor = getValue(findField((l) => l.includes("inspeccionado por")));
+  const cargo = getValue(findField((l) => l === "cargo"));
+  const tipoEscalera = getValue(findField((l) => l.includes("tipo de escalera")));
+
+  return `
+    <h2 class="rs-section-title">1. Datos generales</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Área o Zona:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(area) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Fecha:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Inspeccionado por:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(inspeccionadoPor) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Cargo:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(cargo) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Tipo de Escalera:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(tipoEscalera) || "&nbsp;"}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 2: CRITERIOS DE REVISIÓN (topics-table con SI/NO/N/A)
+function buildEscaleraModule2Criterios(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes("criterios de revision"));
+  const value = getValue(field);
+  const topics = parseTopicsTableRows(value);
+
+  // Cabecera: N° + Aspecto a Revisar + SI + NO + N/A + Observaciones.
+  const headerCells = `
+    <th style="width: 4%;">N°</th>
+    <th style="width: 50%;">Aspecto a Revisar</th>
+    <th style="width: 6%;">SI</th>
+    <th style="width: 6%;">NO</th>
+    <th style="width: 6%;">N/A</th>
+    <th style="width: 28%;">Observaciones</th>
+  `;
+
+  let rowsHtml = "";
+  let n = 0;
+  if (topics.length === 0) {
+    rowsHtml = `<tr><td colspan="6" style="text-align: center;">Sin criterios</td></tr>`;
+  } else {
+    for (const topic of topics) {
+      for (const aspect of topic.aspectos) {
+        n++;
+        const revisado = (aspect.revisado || "").toUpperCase();
+        const siMark = revisado === "SI" ? "X" : "";
+        const noMark = revisado === "NO" ? "X" : "";
+        const naMark = revisado === "N/A" ? "X" : "";
+        rowsHtml += `
+          <tr>
+            <td>${n}</td>
+            <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+            <td style="text-align: center; font-weight: bold;">${siMark}</td>
+            <td style="text-align: center; font-weight: bold;">${noMark}</td>
+            <td style="text-align: center; font-weight: bold;">${naMark}</td>
+            <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+          </tr>
+        `;
+      }
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">2. CRITERIOS DE REVISIÓN</h2>
+    <p style="font-size: 10pt; margin: 0 0 8pt 0; font-style: italic;">Marque con X según corresponda (SI, NO, N/A)</p>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 3: RESULTADOS DE LA EVALUACIÓN (topics-table con SI/NO)
+function buildEscaleraModule3Resultados(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes("resultados de la evaluacion"));
+  const value = getValue(field);
+  const topics = parseTopicsTableRows(value);
+
+  // Cabecera: N° + Aspecto + SI + NO.
+  const headerCells = `
+    <th style="width: 4%;">N°</th>
+    <th style="width: 80%;">Aspecto</th>
+    <th style="width: 8%;">SI</th>
+    <th style="width: 8%;">NO</th>
+  `;
+
+  let rowsHtml = "";
+  let n = 0;
+  if (topics.length === 0) {
+    rowsHtml = `<tr><td colspan="4" style="text-align: center;">Sin resultados</td></tr>`;
+  } else {
+    for (const topic of topics) {
+      for (const aspect of topic.aspectos) {
+        n++;
+        const revisado = (aspect.revisado || "").toUpperCase();
+        const siMark = revisado === "SI" ? "X" : "";
+        const noMark = revisado === "NO" ? "X" : "";
+        rowsHtml += `
+          <tr>
+            <td>${n}</td>
+            <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+            <td style="text-align: center; font-weight: bold;">${siMark}</td>
+            <td style="text-align: center; font-weight: bold;">${noMark}</td>
+          </tr>
+        `;
+      }
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">3. RESULTADOS DE LA EVALUACIÓN</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+// Observaciones
+function buildEscaleraObservaciones(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const obsField = findField((l) => l === "observaciones");
+  const value = getValue(obsField);
+  return `
+    <h2 class="rs-section-title">Observaciones</h2>
+    <div class="rs-notepad-content">
+      ${renderMultilineText(value)}
+    </div>
+  `;
+}
+
+// Firma Responsable Inspección
+function buildEscaleraFirma(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const firmaField = findField((l) => l.includes("firma responsable"));
+  const firma = getValue(firmaField);
+  let firmaCell = "";
+  if (firma && firma.startsWith("data:image/")) {
+    firmaCell = `<img src="${escapeHtml(firma)}" alt="Firma Responsable" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+  } else {
+    firmaCell = '<span class="rs-empty">&nbsp;</span>';
+  }
+  return `
+    <h2 class="rs-section-title">Firma Responsable Inspección</h2>
+    <div style="border: 1px solid #C9D6E5; padding: 12px; min-height: 80px; text-align: center;">
+      ${firmaCell}
+    </div>
+  `;
 }
 
 // ============================================================
