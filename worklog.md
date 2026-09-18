@@ -2180,3 +2180,63 @@ Stage Summary:
 - El PDF resultante tiene arquitectura modular con título "FORMATO PREOPERACIONAL EPP Y EPCC" y 3 secciones.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: los DOCX modulares (Actas, Informe, Firmas, Socialización, Infografía) también se benefician del skip de mammoth (más rápido). Los DOCX legacy siguen funcionando como antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), diligenciar el formulario preoperacional y generar el PDF.
+
+---
+Task ID: inspeccion-vehiculos-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "INSPECCION PREOPERACIONAL DE VEHICULOS.xlsx" sin modificar las otras estructuras o formularios. Usar arquitectura modular con: módulo datos generales, tabla de temas a tratar (topics-table) y tabla de hallazgos (findings-table).
+
+Work Log:
+- Inspección del XLSX (scripts/inspect-vehiculos.ts): el archivo tiene 2 hojas:
+  · INSTRUCTIVO: con código GS-FR-19, versión 02, fecha vigencia 01-Mar-2024.
+    Datos generales: PLACA, MODELO, MARCA, TIPO DE VEHICULO, FIRMA CONDUCTOR, PERIODO EVALUADO, CAPACIDAD, LICENCIA DE TRANSITO, REVISION TECNICO-MECANICA, SOAT.
+    Tabla principal: SISTEMA DEL VEHICULO | ITEM DE REVISION | N/A | LUNES-SABADO (c/u con E/S) | OBSERVACIONES.
+    7 categorías con 44 ítems: ELÉCTRICO/TABLERO (5), LUCES/SEÑALES (6), HIDRÁULICO (4), GENERAL (11), MECÁNICO (5), EQUIPO DE CARRETERA (8), ORDEN Y ASEO (5).
+    Sección HALLAZGO Y SEGUIMIENTO con Fecha, Hallazgo, Acción correctiva/preventiva, Responsable, Fecha.
+  · CONTROL: control de cambios.
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isVehiculos`: regex sobre el nombre del archivo ("vehiculos" o "inspeccion preoperacional de vehiculos") o combinación de 6 cabeceras en el texto (placa + modelo + marca + tipo de vehiculo + sistema del vehiculo + hallazgo y seguimiento).
+  - Actualizada la detección `isPreoperacional` para que NO se active cuando el archivo es de vehículos (la primera regex ahora es `/preoperacional/i.test(name) && !/vehiculos/i.test(name)`). Esto era necesario porque el nombre "INSPECCION PREOPERACIONAL DE VEHICULOS" contiene la palabra "preoperacional".
+  - Excluido `isVehiculos` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isVehiculos` a las 18 condiciones existentes).
+  - Nuevo bloque `if (isVehiculos) {...}` que:
+    · Filtra campos participants existentes.
+    · Filtra campos espurios del parser general (PLACA, MODELO, MARCA, etc. + 7 categorías + 44 ítems + hallazgo + campos espurios del extractor XLSX como "fila N", "hoja", "VERSIÓN", "INSPECCION PREOPERACIONAL").
+    · Crea 12 campos en orden modular:
+      1-10. Datos generales: Placa, Modelo, Marca, Tipo de Vehículo, Firma del Conductor, Periodo Evaluado, Capacidad, Licencia de Tránsito, Revisión Técnico-Mecánica, SOAT.
+      11. Tabla de Inspección Preoperacional (topics-table con 7 temas y 44 aspectos predefinidos, topicRevisadoOptions: ["N/A", "E", "S"], topicHasDia: true).
+      12. Hallazgo y Seguimiento (findings-table con 3 filas vacías).
+    · Reordena los 12 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsVehiculos(template)`: detecta por nombre ("vehiculos") o por presencia simultánea de campo "Placa" + topics-table "Tabla de Inspección" + findings-table "Hallazgo".
+  - Cableado en `generateFilledPdfFromDocx`: `isVehiculos` se evalúa PRIMERO (antes que isPreoperacional, isInfografia, isFirmas, isInforme, isActaCCL). Si es true, llama a `buildVehiculosModularHtml`.
+  - Nuevas funciones modulares:
+    · `buildVehiculosModularHtml`: HTML con título "INSPECCIÓN PREOPERACIONAL DE VEHÍCULOS" + 3 secciones.
+    · `buildVehiculosModule1DatosGenerales`: tabla con Placa/Modelo, Marca/Tipo, Periodo/Capacidad, Licencia/Revisión, SOAT/Firma del Conductor (img si data:image/).
+    · `buildVehiculosModule2Inspeccion`: tabla topics-table con N°/Aspecto/Revisado/Día/Observaciones, cada tema (categoría) como fila cabecera (colspan=5, fondo azul claro, mayúsculas), aspectos numerados secuencialmente.
+    · `buildVehiculosModule3Hallazgos`: tabla findings-table con N°/Fecha/Hallazgo/Acción/Responsable/Fecha Nueva Revisión, mínimo 5 filas.
+
+- Tests:
+  - `scripts/test-vehiculos-parser.ts`: parseo del XLSX real → 12 campos en orden modular correcto:
+    · 10 datos generales (Placa, Modelo, Marca, Tipo, Firma, Periodo, Capacidad, Licencia, Revisión, SOAT).
+    · [topics-table] Tabla de Inspección Preoperacional (7 temas con 44 aspectos, default correcto con "ELÉCTRICO / TABLERO DE CONTROL" como primer tema).
+    · [findings-table] Hallazgo y Seguimiento (3 filas vacías).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "INSPECCION PREOPERACIONAL DE VEHICULOS.xlsx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las 6 cabeceras en el texto).
+  · Genera 12 campos en el orden modular correcto: 10 datos generales + topics-table con 7 temas (44 aspectos) + findings-table.
+  · La "Tabla de Inspección Preoperacional" viene pre-rellenada con los 44 ítems del XLSX original, agrupados en 7 categorías (ELÉCTRICO, LUCES, HIDRÁULICO, GENERAL, MECÁNICO, EQUIPO DE CARRETERA, ORDEN Y ASEO).
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "INSPECCIÓN PREOPERACIONAL DE VEHÍCULOS".
+  · Módulo "1. Datos generales" con tabla de 5 filas (Placa/Modelo, Marca/Tipo, Periodo/Capacidad, Licencia/Revisión, SOAT/Firma del Conductor).
+  · Módulo "2. TABLA DE INSPECCIÓN PREOPERACIONAL" con 44 filas (N°, Aspecto a Revisar, Revisado, Día, Observaciones), categorías resaltadas visualmente.
+  · Módulo "3. HALLAZGO Y SEGUIMIENTO" con tabla de 6 columnas (N°, Fecha, Hallazgo, Acción Correctiva/Preventiva, Responsable, Fecha Nueva Revisión), mínimo 5 filas.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isVehiculos` solo es true cuando el nombre contiene "vehiculos" o el texto tiene las 6 cabeceras específicas. El cambio en `isPreoperacional` (excluir "vehiculos") asegura que la plantilla de EPP/EPCC siga funcionando. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCION PREOPERACIONAL DE VEHICULOS.xlsx" como plantilla, diligenciar el formulario y generar el PDF.

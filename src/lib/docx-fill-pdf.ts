@@ -80,14 +80,16 @@ export async function generateFilledPdfFromDocx(
     const isFirmas_pre = detectIsFirmas(template);
     const isInfografia_pre = detectIsInfografia(template);
     const isPreoperacional_pre = detectIsPreoperacional(template);
+    const isVehiculos_pre = detectIsVehiculos(template);
     const isModular =
+      isVehiculos_pre ||
       isPreoperacional_pre ||
       isInfografia_pre ||
       isFirmas_pre ||
       isInforme_pre ||
       isActaCCL_pre;
 
-    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
+    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isVehiculos=${isVehiculos_pre}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
 
     // Variables para el enfoque legacy (se llenan solo si NO es modular).
     let root: HTMLElement | null = null;
@@ -168,11 +170,24 @@ export async function generateFilledPdfFromDocx(
     const isFirmas = isFirmas_pre;
     const isInfografia = isInfografia_pre;
     const isPreoperacional = isPreoperacional_pre;
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}`);
+    const isVehiculos = isVehiculos_pre;
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isPreoperacional) {
+    if (isVehiculos) {
+      // ENFOQUE MODULAR para INSPECCION PREOPERACIONAL DE VEHICULOS:
+      // Módulo 1: Datos generales + Módulo 2: Tabla de inspección + Módulo 3: Hallazgos.
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR VEHICULOS): construyendo HTML modular...");
+      finalHtml = buildVehiculosModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Vehículos construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isPreoperacional) {
       // ENFOQUE MODULAR para Formato preoperacional EPP y EPCC:
       // Módulo 1: Datos generales + Módulo 2: Tabla de inspección + Módulo 3: Hallazgos.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR PREOPERACIONAL): construyendo HTML modular...");
@@ -618,6 +633,269 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCION PREOPERACIONAL DE VEHICULOS)
+// ============================================================
+
+/**
+ * Detecta si el documento es "INSPECCION PREOPERACIONAL DE VEHICULOS".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "vehiculos").
+ *   - La presencia de campo "Placa" + campo topics-table "Tabla de Inspección"
+ *     + campo findings-table "Hallazgo".
+ */
+function detectIsVehiculos(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/vehiculos/i.test(name)) return true;
+  if (/inspeccion\s+preoperacional\s+de\s+vehiculos/i.test(name)) return true;
+
+  // 2. Buscar campos característicos: "Placa" + topics-table "Tabla de
+  //    Inspección" + findings-table "Hallazgo".
+  const norm = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const hasPlaca = template.fields.some((f) => norm(f.label) === "placa");
+  const hasTablaInspeccion = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("tabla de inspeccion")
+  );
+  const hasHallazgo = template.fields.some((f) =>
+    f.type === "findings-table" && norm(f.label).includes("hallazgo")
+  );
+  return hasPlaca && hasTablaInspeccion && hasHallazgo;
+}
+
+/**
+ * Construye el HTML completo de "INSPECCION PREOPERACIONAL DE VEHICULOS",
+ * módulo por módulo, conservando la estructura del XLSX original:
+ *   Módulo 1: 1. Datos generales (Placa, Modelo, Marca, Tipo, Firma conductor,
+ *              Periodo, Capacidad, Licencia, Revisión, SOAT)
+ *   Módulo 2: 2. TABLA DE INSPECCIÓN PREOPERACIONAL (7 categorías, 44 ítems)
+ *   Módulo 3: 3. HALLAZGO Y SEGUIMIENTO (findings-table)
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildVehiculosModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildVehiculosModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildVehiculosModule2Inspeccion(findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildVehiculosModule3Hallazgos(findFieldByTypeAndLabel, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN PREOPERACIONAL DE VEHÍCULOS</h1>
+      ${modulo1}
+      ${modulo2}
+      ${modulo3}
+    </div>
+  `;
+}
+
+// Módulo 1: Datos generales del vehículo
+function buildVehiculosModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const placa = getValue(findField((l) => l === "placa"));
+  const modelo = getValue(findField((l) => l === "modelo"));
+  const marca = getValue(findField((l) => l === "marca"));
+  const tipoVehiculo = getValue(findField((l) => l.includes("tipo de vehiculo")));
+  const firmaConductor = getValue(findField((l) => l === "firma del conductor"));
+  const periodo = getValue(findField((l) => l.includes("periodo evaluado")));
+  const capacidad = getValue(findField((l) => l === "capacidad"));
+  const licencia = getValue(findField((l) => l.includes("licencia de transito")));
+  const revision = getValue(findField((l) => l.includes("revision tecnico")));
+  const soat = getValue(findField((l) => l === "soat"));
+
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+
+  return `
+    <h2 class="rs-section-title">1. Datos generales</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Placa:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(placa) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Modelo:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(modelo) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Marca:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(marca) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Tipo de Vehículo:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(tipoVehiculo) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Periodo Evaluado:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(periodo) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Capacidad:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(capacidad) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Licencia de Tránsito:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(licencia) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Revisión Técnico-Mecánica:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(revision) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>SOAT:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(soat) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Firma del Conductor:</strong></td>
+          <td class="rs-value-cell">${renderFirma(firmaConductor)}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 2: TABLA DE INSPECCIÓN PREOPERACIONAL (topics-table)
+function buildVehiculosModule2Inspeccion(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes("tabla de inspeccion"));
+  const value = getValue(field);
+  const topics = parseTopicsTableRows(value);
+
+  // Cabecera: N° + Aspecto a Revisar + Revisado + Día + Observaciones.
+  const headerCells = `
+    <th style="width: 5%;">N°</th>
+    <th style="width: 40%;">Aspecto a Revisar</th>
+    <th style="width: 10%;">Revisado</th>
+    <th style="width: 15%;">Día</th>
+    <th style="width: 30%;">Observaciones</th>
+  `;
+
+  let rowsHtml = "";
+  let n = 0;
+  if (topics.length === 0) {
+    rowsHtml = `<tr><td colspan="5" style="text-align: center;">Sin ítems de inspección</td></tr>`;
+  } else {
+    for (const topic of topics) {
+      rowsHtml += `
+        <tr style="background-color: #d6e4f0; font-weight: bold;">
+          <td colspan="5" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td>
+        </tr>
+      `;
+      for (const aspect of topic.aspectos) {
+        n++;
+        rowsHtml += `
+          <tr>
+            <td>${n}</td>
+            <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+            <td style="text-align: center;">${escapeHtml(aspect.revisado) || "&nbsp;"}</td>
+            <td>${escapeHtml(aspect.dia) || "&nbsp;"}</td>
+            <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+          </tr>
+        `;
+      }
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">2. TABLA DE INSPECCIÓN PREOPERACIONAL</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 3: HALLAZGO Y SEGUIMIENTO (findings-table)
+function buildVehiculosModule3Hallazgos(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("findings-table", (l) => l.includes("hallazgo"));
+  const value = getValue(field);
+  const rows = parseFindingsTableRows(value);
+
+  const headerCells = `
+    <th style="width: 4%;">N°</th>
+    <th style="width: 12%;">Fecha</th>
+    <th style="width: 26%;">Hallazgo</th>
+    <th style="width: 26%;">Acción Correctiva/Preventiva</th>
+    <th style="width: 16%;">Responsable</th>
+    <th style="width: 16%;">Fecha Nueva Revisión</th>
+  `;
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    for (let i = 0; i < 5; i++) {
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      rowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(formatDateForDocx(row.fecha)) || "&nbsp;"}</td>
+          <td>${renderMultilineText(row.hallazgo)}</td>
+          <td>${renderMultilineText(row.accionCorrectiva)}</td>
+          <td>${escapeHtml(row.responsable) || "&nbsp;"}</td>
+          <td>${escapeHtml(formatDateForDocx(row.fechaNuevaRevision)) || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    const remaining = Math.max(0, 5 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">3. HALLAZGO Y SEGUIMIENTO</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
 }
 
 // ============================================================
