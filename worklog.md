@@ -2305,3 +2305,66 @@ Stage Summary:
   · Firma Responsable Inspección (recuadro con imagen de firma).
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isEscalera` solo es true cuando el nombre contiene "escalera" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "FORMATO INSPECCION - ESCALERA.docx" como plantilla, diligenciar el formulario y generar el PDF.
+
+---
+Task ID: inspecciones-campo-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "INSPECCIONES EN CAMPO.xlsx" sin modificar las otras estructuras o formularios. Usar arquitectura modular con: módulo datos generales, Tabla de tipo temas a tratar con título SITUACIÓN O CONDICIÓN A INSPECCIONAR (opciones SI/NO/PARCIAL/N/A), tabla de participantes con título INSPECTORES (NOMBRE/CARGO/FIRMA).
+
+Work Log:
+- Inspección del XLSX (scripts/inspect-campo.ts): el archivo tiene 2 hojas:
+  · INSPECCIÓN EN CAMPO: con código GTH-F-50, versión 02, fecha 02-Feb-2026.
+    Datos generales: Fecha de realización, Lugar de la inspección, Área de trabajo a inspeccionar.
+    Tabla principal: SITUACIÓN O CONDICIÓN A INSPECCIONAR | CUMPLIMIENTO (SI/NO/PARCIAL/N/A) | OBSERVACIONES.
+    7 categorías con ~24 ítems: CONDICIONES LOCATIVAS (4), MECÁNICAS (4), MEDIO AMBIENTALES (1), SEGURIDAD QUÍMICA (3), ESCALERAS (10), ROPA DE SEGURIDAD (1), OTRAS CONDICIONES (1).
+    Observaciones + tabla INSPECTORES con NOMBRE/CARGO/FIRMA (3 inspectores).
+  · INSPECCIÓN EPP: segunda hoja con inspección de EPP (Casco, Guantes, Calzado, Gafas, Ropa).
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isCampo`: regex sobre el nombre del archivo ("inspeccion.*campo" o "campo") o combinación de 3 cabeceras en el texto ("situacion o condicion a inspeccionar" + "lugar de la inspeccion" + "cumplimiento").
+  - Excluido `isCampo` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isCampo` a las 18 condiciones existentes).
+  - Nuevo bloque `if (isCampo) {...}` que:
+    · Filtra campos participants existentes (conserva solo si tiene EXACTAMENTE las columnas Nombre/Cargo/Firma sin mayúsculas) + filtra cualquier campo participants con label "Participantes".
+    · Filtra campos espurios del parser general (Fecha, Lugar, Área, SITUACIÓN, CUMPLIMIENTO, SI, NO, PARCIAL, N/A, OBSERVACIONES, NOMBRE, CARGO, FIRMA, + 7 categorías + ~24 ítems + campos espurios del extractor XLSX).
+    · Crea 6 campos en orden modular:
+      1-3. Datos generales: Fecha de realización (date), Lugar de la inspección (text), Área de trabajo a inspeccionar (text).
+      4. Situación o Condición a Inspeccionar (topics-table, 7 temas con ~24 aspectos predefinidos, topicRevisadoOptions: ["SI", "NO", "PARCIAL", "N/A"], topicHasDia: false).
+      5. Observaciones (textarea).
+      6. Inspectores (participants, columns: ["Nombre", "Cargo", "Firma"]).
+    · Reordena los 6 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsCampo(template)`: detecta por nombre ("campo") o por presencia simultánea de campo topics-table "Situación o Condición" + participants "Inspectores".
+  - Cableado en `generateFilledPdfFromDocx`: `isCampo` se evalúa PRIMERO (antes que isEscalera, isVehiculos, etc.). Si es true, llama a `buildCampoModularHtml`.
+  - Nuevas funciones modulares:
+    · `buildCampoModularHtml`: HTML con título "INSPECCIÓN EN CAMPO" + 4 secciones.
+    · `buildCampoModule1DatosGenerales`: tabla con Fecha/Lugar, Área de trabajo.
+    · `buildCampoModule2Situacion`: tabla con 7 columnas (N°, Situación, SI, NO, PARCIAL, N/A, Observaciones). Cada situación muestra una "X" en la columna correspondiente al valor seleccionado. Cada categoría se muestra como fila cabecera (colspan=7, fondo azul claro, mayúsculas).
+    · `buildCampoModule3Observaciones`: notepad multilínea.
+    · `buildCampoModule4Inspectores`: tabla con N°/Nombre/Cargo/Firma, mínimo 3 filas, firmas renderizadas como imagen.
+
+- Tests:
+  - `scripts/test-campo-parser.ts`: parseo del XLSX real → 6 campos en orden modular correcto:
+    · 3 datos generales (Fecha, Lugar, Área).
+    · [topics-table] Situación o Condición a Inspeccionar (7 temas con ~24 aspectos, opts: ["SI","NO","PARCIAL","N/A"]).
+    · Observaciones (textarea).
+    · [participants] Inspectores (cols: ["Nombre","Cargo","Firma"]).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "INSPECCIONES EN CAMPO.xlsx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las 3 cabeceras en el texto).
+  · Genera 6 campos en el orden modular correcto: 3 datos generales + topics-table con 7 temas (~24 aspectos) + Observaciones + participants Inspectores.
+  · La "Tabla Situación o Condición a Inspeccionar" viene pre-rellenada con los ~24 ítems del XLSX original, agrupados en 7 categorías (LOCATIVAS, MECÁNICAS, MEDIO AMBIENTALES, SEGURIDAD QUÍMICA, ESCALERAS, ROPA DE SEGURIDAD, OTRAS).
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "INSPECCIÓN EN CAMPO".
+  · Módulo "1. Datos generales" con tabla (Fecha/Lugar, Área de trabajo).
+  · Módulo "2. SITUACIÓN O CONDICIÓN A INSPECCIONAR" con tabla de 7 columnas (N°, Situación, SI, NO, PARCIAL, N/A, Observaciones). Cada situación muestra una "X" en la columna correspondiente. Cada categoría se resalta como fila cabecera.
+  · Módulo "3. Observaciones" (notepad multilínea).
+  · Módulo "4. INSPECTORES" con tabla de 4 columnas (N°, Nombre, Cargo, Firma), mínimo 3 filas.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isCampo` solo es true cuando el nombre contiene "campo" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos, Escalera y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCIONES EN CAMPO.xlsx" como plantilla, diligenciar el formulario y generar el PDF.

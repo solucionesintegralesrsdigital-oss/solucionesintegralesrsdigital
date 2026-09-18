@@ -1557,6 +1557,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/criterios\s+de\s+revision/i.test(text.slice(0, 5000)) &&
       /resultados\s+de\s+la\s+evaluacion/i.test(text.slice(0, 5000)) &&
       /tipo\s+de\s+escalera/i.test(text.slice(0, 5000)));
+  // Detectar "INSPECCIONES EN CAMPO": documento con cabeceras
+  // "Lugar de la inspección", "SITUACIÓN O CONDICIÓN A INSPECCIONAR",
+  // "CUMPLIMIENTO (marcar con una X)", tabla INSPECTORES con NOMBRE/CARGO/FIRMA.
+  const isCampo = /inspeccion.*campo/i.test(firmasName) ||
+    /campo/i.test(firmasName) ||
+    (/situacion\s+o\s+condicion\s+a\s+inspeccionar/i.test(text.slice(0, 5000)) &&
+      /lugar\s+de\s+la\s+inspeccion/i.test(text.slice(0, 5000)) &&
+      /cumplimiento/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1576,7 +1584,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1645,7 +1653,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1665,7 +1673,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1781,7 +1789,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1791,7 +1799,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1799,7 +1807,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1870,7 +1878,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1943,10 +1951,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1954,10 +1962,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1966,10 +1974,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -1992,7 +2000,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -2002,7 +2010,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2020,7 +2028,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2143,7 +2151,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2276,7 +2284,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -3648,6 +3656,266 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = escaleraReordered;
+  }
+
+  // ============================================================
+  // BLOQUE INSPECCIONES EN CAMPO
+  // ============================================================
+  // Si el documento es "INSPECCIONES EN CAMPO", construimos la estructura
+  // modular con:
+  //   Módulo 1: Datos generales (Fecha, Lugar, Área de trabajo).
+  //   Módulo 2: Tabla SITUACIÓN O CONDICIÓN A INSPECCIONAR (topics-table
+  //     con 7 categorías y ~24 ítems, opciones SI/NO/PARCIAL/N/A).
+  //   Módulo 3: Observaciones (textarea).
+  //   Módulo 4: Tabla INSPECTORES (participants con NOMBRE/CARGO/FIRMA).
+  if (isCampo) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar campos participants existentes que el parser general haya
+    // detectado por error. Lo vamos a crear específicamente con columnas
+    // correctas (Nombre, Cargo, Firma).
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      const cols = (f.columns ?? []).map(normLbl);
+      // Conservar solo si tiene EXACTAMENTE las columnas Nombre/Cargo/Firma
+      // (sin mayúsculas) — las variantes en mayúsculas del parser general
+      // se filtran.
+      return cols.length === 3 &&
+        cols.includes("nombre") &&
+        cols.includes("cargo") &&
+        cols.includes("firma");
+    });
+    // Filtrar también cualquier campo participants con label "Participantes"
+    // (el parser general lo detecta del XLSX).
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      return normLbl(f.label) !== "participantes";
+    });
+
+    // Filtrar campos espurios del parser general: las cabeceras del XLSX
+    // (Lugar, Área, SITUACIÓN, CUMPLIMIENTO, SI, NO, PARCIAL, N/A,
+    // OBSERVACIONES, NOMBRE, CARGO, FIRMA, etc.) se detectan como campos
+    // individuales que NO queremos.
+    const campoSpurious = [
+      /^inspeccion.*campo$/i,
+      /^codigo\s*:/i,
+      /^version\s*:?/i,
+      /^fecha\s*:?\s*$/i,
+      /^fecha\s+de\s+realizacion/i,
+      /^lugar\s+de\s+la\s+inspeccion/i,
+      /^area\s+de\s+trabajo/i,
+      /^situacion\s+o\s+condicion/i,
+      /^cumplimiento/i,
+      /^si$/i,
+      /^no$/i,
+      /^parcial$/i,
+      /^n\/?a$/i,
+      /^observaciones$/i,
+      /^nombre\s*:/i,
+      /^cargo\s*:/i,
+      /^firma\s*:/i,
+      // Categorías de inspección
+      /^condiciones\s+locativas$/i,
+      /^condiciones\s+mecanicas$/i,
+      /^condiciones\s+medio\s+ambientales$/i,
+      /^condiciones\s+de\s+seguridad\s+quimica$/i,
+      /^escaleras$/i,
+      /^ropa\s+de\s+seguridad$/i,
+      // Items de inspección
+      /^las\s+areas\s+estan/i,
+      /^el\s+personal\s+cuenta/i,
+      /^los\s+pisos\s+son/i,
+      /^existe\s+visibilidad/i,
+      /^las\s+herramientas\s+estan/i,
+      /^el\s+uso\s+de\s+cinturones/i,
+      /^el\s+uso\s+de\s+herramientas/i,
+      /^los\s+trabajadores\s+se\s+encuentran/i,
+      /^los\s+sitios\s+de\s+disposicion/i,
+      /^las\s+sustancias\s+se\s+reenvasan/i,
+      /^estan\s+disponibles\s+las\s+hojas/i,
+      /^se\s+detecta\s+presencia\s+de\s+animales/i,
+      /^largueros/i,
+      /^peldanos/i,
+      /^union\s+de\s+peldanos/i,
+      /^zapatas\s+antideslizantes/i,
+      /^piezas\s+de\s+ajuste/i,
+      /^aseo\s+de\s+escalera/i,
+      /^identificacion\s+legible/i,
+      /^cuenta\s+con\s+senalizacion/i,
+      /^ganchos\s+trabapeldanos/i,
+      /^guias\s+externas/i,
+      /^ropa\s+de\s+seguridad\s+cenida/i,
+      /^si\s+considera\s+otras/i,
+      /^casco\s+dielectrico$/i,
+      /^guantes\s+dielectricos$/i,
+      /^calzado\s+dielectrico$/i,
+      /^gafas\s+de\s+seguridad$/i,
+      /^elementos\s+de\s+proteccion\s+personal$/i,
+      /^inspeccion\s+de\s+elementos/i,
+      // Campos espurios del extractor XLSX
+      /^fila\s+\d+$/i,
+      /^hoja$/i,
+      /^hoja:.*$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      if (f.type === "topics-table") return true;
+      return !campoSpurious.some((rx) => rx.test(lbl));
+    });
+    // Filtrar image-gallery.
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Definir los campos del módulo inspección en campo en orden.
+    const campoFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; topicRevisadoOptions?: string[]; topicHasDia?: boolean }> = [
+      // Módulo 1: Datos generales.
+      { label: "Fecha de realización de la inspección", type: "date" },
+      { label: "Lugar de la inspección", type: "text", placeholder: "Lugar donde se realiza la inspección" },
+      { label: "Área de trabajo a inspeccionar", type: "text", placeholder: "Área específica a inspeccionar" },
+      // Módulo 2: Tabla SITUACIÓN O CONDICIÓN A INSPECCIONAR.
+      // topics-table con 7 categorías y ~24 ítems, opciones SI/NO/PARCIAL/N/A.
+      {
+        label: "Situación o Condición a Inspeccionar",
+        type: "topics-table",
+        topicRevisadoOptions: ["SI", "NO", "PARCIAL", "N/A"],
+        topicHasDia: false,
+        defaultValue: JSON.stringify([
+          {
+            tema: "CONDICIONES LOCATIVAS",
+            aspectos: [
+              { aspecto: "Las áreas están delimitadas y señalizadas", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "El personal cuenta con elementos de protección adecuados", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Los pisos son regulares y uniformes, libres de puntillas salientes, huecos, astillas, bordes sueltos u otras obstrucciones que causen riesgos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Existe visibilidad adecuada en zonas de paso de vehículos", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CONDICIONES MECÁNICAS",
+            aspectos: [
+              { aspecto: "Las herramientas están en buen estado y adecuadas para la tarea", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "El uso de cinturones porta herramientas (cuando los hay) es el adecuado", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "El uso de herramientas de trabajo según la tarea desarrollada es el adecuado y ergonómico", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Los trabajadores se encuentran capacitados en la utilización de herramientas", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CONDICIONES MEDIO AMBIENTALES",
+            aspectos: [
+              { aspecto: "Los sitios de disposición de residuos se encuentran bien manejados (clasificación adecuada)", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CONDICIONES DE SEGURIDAD QUÍMICA",
+            aspectos: [
+              { aspecto: "Las sustancias se reenvasan en recipientes originales o en recipientes debidamente etiquetados", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Están disponibles las hojas de seguridad de las sustancias químicas almacenadas", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Se detecta presencia de animales que puedan causar picaduras o mordeduras", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ESCALERAS",
+            aspectos: [
+              { aspecto: "Largueros (en buen estado)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Peldaños (antideslizantes, no torcidos y en buen estado)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Unión de peldaños y largueros", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Zapatas antideslizantes", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Piezas de ajuste (tornillos, pernos, otros)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Aseo de escalera (libre de sustancias deslizantes)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Identificación legible en la escalera", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Cuenta con señalización de seguridad en peldaño", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Ganchos trabapeldaños (aplica en tijeras extensibles)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Guías externas para unión de largueros (aplica a tijeras extensibles)", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ROPA DE SEGURIDAD",
+            aspectos: [
+              { aspecto: "Ropa de seguridad ceñida y reflectiva", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "OTRAS CONDICIONES",
+            aspectos: [
+              { aspecto: "Si considera otras condiciones a inspeccionar regístrelas a continuación", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+        ]),
+      },
+      // Módulo 3: Observaciones.
+      { label: "Observaciones", type: "textarea", placeholder: "Observaciones de la inspección" },
+      // Módulo 4: Tabla INSPECTORES (participants con NOMBRE/CARGO/FIRMA).
+      { label: "Inspectores", type: "participants", columns: ["Nombre", "Cargo", "Firma"] },
+    ];
+
+    // Añadir los campos modulares si no existen ya.
+    for (const spec of campoFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+          topicHasDia: spec.topicHasDia,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.columns) {
+          enriched[existingIdx].columns = spec.columns;
+        }
+        if (spec.topicRevisadoOptions) {
+          enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+        }
+        if (spec.topicHasDia !== undefined) {
+          enriched[existingIdx].topicHasDia = spec.topicHasDia;
+        }
+      }
+    }
+
+    // Reordenar los campos en el orden modular esperado.
+    const campoOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label).includes("fecha de realizacion"),
+      (f) => normLbl(f.label).includes("lugar de la inspeccion"),
+      (f) => normLbl(f.label).includes("area de trabajo"),
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("situacion o condicion"),
+      (f) => normLbl(f.label) === "observaciones",
+      (f) => f.type === "participants" && normLbl(f.label) === "inspectores",
+    ];
+    const campoReordered: TemplateField[] = [];
+    const campoUsed = new Set<string>();
+    for (const matcher of campoOrderMatchers) {
+      for (const f of enriched) {
+        if (campoUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          campoReordered.push(f);
+          campoUsed.add(f.id);
+        }
+      }
+    }
+    for (const f of enriched) {
+      if (!campoUsed.has(f.id)) {
+        campoReordered.push(f);
+        campoUsed.add(f.id);
+      }
+    }
+    enriched = campoReordered;
   }
 
   return {
