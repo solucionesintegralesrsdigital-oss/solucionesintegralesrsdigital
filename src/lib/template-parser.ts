@@ -1565,6 +1565,18 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/situacion\s+o\s+condicion\s+a\s+inspeccionar/i.test(text.slice(0, 5000)) &&
       /lugar\s+de\s+la\s+inspeccion/i.test(text.slice(0, 5000)) &&
       /cumplimiento/i.test(text.slice(0, 5000)));
+  // Detectar "INSPECCIÓN EQUIPOS DE ALTURA": documento con cabeceras
+  // "Fecha de realización de la inspección", "Lugar de la inspección",
+  // "Área de trabajo a inspeccionar", "SITUACIÓN O CONDICIÓN A INSPECCIONAR",
+  // "ARNÉS", "ADAPTADOR DE ANCLAJE", "ESLINGA CON ABSORCIÓN", "LÍNEA DE VIDA",
+  // "Coordinador Certificado", "Responsable de la Inspección".
+  const isAltura = /altura/i.test(firmasName) ||
+    /equipos.*altura/i.test(firmasName) ||
+    (/inspeccion\s+equipo.*altura/i.test(text.slice(0, 5000)) ||
+      (/situacion\s+o\s+condicion\s+a\s+inspeccionar/i.test(text.slice(0, 5000)) &&
+        /arnes/i.test(text.slice(0, 5000)) &&
+        /eslinga\s+con\s+absorcion/i.test(text.slice(0, 5000)) &&
+        /linea\s+de\s+vida/i.test(text.slice(0, 5000))));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1584,7 +1596,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1653,7 +1665,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1673,7 +1685,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1789,7 +1801,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1799,7 +1811,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1807,7 +1819,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1878,7 +1890,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1951,10 +1963,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1962,10 +1974,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1974,10 +1986,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -2000,7 +2012,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -2010,7 +2022,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2028,7 +2040,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2151,7 +2163,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2284,7 +2296,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -3916,6 +3928,337 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = campoReordered;
+  }
+
+  // ============================================================
+  // BLOQUE INSPECCIÓN EQUIPOS DE ALTURA
+  // ============================================================
+  // Si el documento es "INSPECCIÓN EQUIPOS DE ALTURA", construimos la
+  // estructura modular con:
+  //   Módulo 1: Datos generales (Fecha, Lugar, Área de trabajo).
+  //   Módulo 2: Tabla SITUACIÓN O CONDICIÓN A INSPECCIONAR (topics-table
+  //     con 8 categorías y ~60 ítems, opciones SI/NO/PARCIAL/N/A +
+  //     observaciones por ítem).
+  //   Módulo 3: Observaciones (textarea).
+  //   Módulo 4: Tabla INSPECTORES (participants con NOMBRE/CÉDULA/CARGO/FIRMA).
+  if (isAltura) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar campos participants existentes.
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      const cols = (f.columns ?? []).map(normLbl);
+      return cols.includes("nombre") && cols.includes("cedula") &&
+        cols.includes("cargo") && cols.includes("firma");
+    });
+    // Filtrar cualquier campo participants con label "Participantes".
+    enriched = enriched.filter((f) => {
+      if (f.type !== "participants") return true;
+      return normLbl(f.label) !== "participantes";
+    });
+
+    // Filtrar campos espurios del parser general: cabeceras del XLSX
+    // (Fecha, Lugar, Área, SITUACIÓN, CUMPLIMIENTO, SI, NO, PARCIAL, N/A,
+    // OBSERVACIONES, NOMBRE, CÉDULA, CARGO, FIRMA, categorías, ítems).
+    const alturaSpurious = [
+      /^inspeccion\s+equipo/i,
+      /^codigo\s*:/i,
+      /^version\s*:?/i,
+      /^fecha\s*:?\s*$/i,
+      /^fecha\s+de\s+realizacion/i,
+      /^lugar\s+de\s+la\s+inspeccion/i,
+      /^area\s+de\s+trabajo/i,
+      /^condicion\s+elementos/i,
+      /^situacion\s+o\s+condicion/i,
+      /^cumplimiento/i,
+      /^si$/i,
+      /^no$/i,
+      /^parcial$/i,
+      /^n\/?a$/i,
+      /^observaciones$/i,
+      /^nombre\s*:/i,
+      /^cedula\s*:/i,
+      /^cargo\s*:/i,
+      /^firma\s*:/i,
+      /^coordinador\s+certificado/i,
+      /^responsable\s+de\s+la\s+inspeccion/i,
+      // Categorías de inspección
+      /^arnes$/i,
+      /^adaptador\s+de\s+anclaje$/i,
+      /^eslinga\s+con\s+absorcion/i,
+      /^cinturon\s+de\s+posicionamiento/i,
+      /^mosquetones\s+y\s+manustop/i,
+      /^casco\s*,?\s*gafas\s*,?\s*guantes/i,
+      /^linea\s+de\s+vida$/i,
+      // Ítems de inspección (texto del XLSX que se detecta como campos)
+      /^tejido\s+o\s+correa/i,
+      /^\d+\.\d+\s+/i,
+      /^\d+\s+/i,
+      /^fibras\s+externas/i,
+      /^cortes\s+o\s+rotura/i,
+      /^grietas$/i,
+      /^estiramiento\s+excesivo/i,
+      /^deterioro\s+general/i,
+      /^corrosion\s+o\s+desgaste/i,
+      /^quemaduras\s+o\s+fibras/i,
+      /^puntos\s+o\s+areas\s+duras/i,
+      /^decoloracion\s+del\s+material/i,
+      /^presencia\s+de\s+moho/i,
+      /^otros$/i,
+      /^costuras$/i,
+      /^cortaduras$/i,
+      /^deshilachamiento$/i,
+      /^hilos\s+faltantes/i,
+      /^exposicion\s+a\s+productos/i,
+      /^argollas\s+en\s+/i,
+      /^con\s+deformaciones/i,
+      /^picaduras/i,
+      /^defecto\s+de\s+funcionamiento/i,
+      /^corrosion$/i,
+      /^ajuste\s+de\s+los\s+mosquetones/i,
+      /^desgaste\s+excesivo/i,
+      /^piezas\s+faltantes/i,
+      /^resortes/i,
+      /^freno\s+automatico/i,
+      /^puntos\s+de\s+apoyo/i,
+      /^rayones\s+en\s+visor/i,
+      /^rotos\s+en\s+guantes/i,
+      /^deformaciones/i,
+      /^presenta\s+desgaste/i,
+      /^corrosion\s+u\s+oxidacion/i,
+      /^corrosion\s+en\s+partes/i,
+      /^cuenta\s+con\s+la\s+etiqueta/i,
+      /^se\s+protege\s+de\s+las\s+aristas/i,
+      /^presencia\s+de\s+sustancias/i,
+      // Campos espurios del extractor XLSX
+      /^fila\s+\d+$/i,
+      /^hoja$/i,
+      /^hoja:.*$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      if (f.type === "topics-table") return true;
+      return !alturaSpurious.some((rx) => rx.test(lbl));
+    });
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Definir los campos del módulo altura en orden.
+    const alturaFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; topicRevisadoOptions?: string[]; topicHasDia?: boolean }> = [
+      // Módulo 1: Datos generales.
+      { label: "Fecha de realización de la inspección", type: "date" },
+      { label: "Lugar de la inspección", type: "text", placeholder: "Lugar donde se realiza la inspección" },
+      { label: "Área de trabajo a inspeccionar", type: "text", placeholder: "Área específica a inspeccionar" },
+      // Módulo 2: Tabla SITUACIÓN O CONDICIÓN A INSPECCIONAR.
+      // topics-table con 8 categorías y ~60 ítems, opciones SI/NO/PARCIAL/N/A.
+      {
+        label: "Situación o Condición a Inspeccionar",
+        type: "topics-table",
+        topicRevisadoOptions: ["SI", "NO", "PARCIAL", "N/A"],
+        topicHasDia: false,
+        defaultValue: JSON.stringify([
+          {
+            tema: "ARNÉS",
+            aspectos: [
+              { aspecto: "1.1 FIBRAS EXTERNAS CORTADAS, DESGASTADAS, DESGARRADAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.2 CORTES O ROTURA DEL TEJIDO O COSTURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.3 GRIETAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.4 ESTIRAMIENTO EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.5 DETERIORO GENERAL", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.6 CORROSIÓN O DESGASTE POR EXPOSICIÓN A ÁCIDOS O PRODUCTOS QUÍMICOS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.7 QUEMADURAS O FIBRAS DERRETIDAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.8 DECOLORACIÓN DEL MATERIAL", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.9 PRESENCIA DE MOHO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "1.10 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "COSTURAS",
+            aspectos: [
+              { aspecto: "2.1 CORTADURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "2.2 DESHILACHAMIENTO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "2.3 HILOS FALTANTES", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "2.4 QUEMADURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "2.5 EXPOSICIÓN A PRODUCTOS QUÍMICOS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "2.6 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ARGOLLAS EN \"D\", ANILLOS, HEBILLAS Y REMACHES",
+            aspectos: [
+              { aspecto: "3.1 CON DEFORMACIONES O DESGASTE EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "3.2 PICADURAS, GRIETAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "3.3 DETERIORO GENERAL", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "3.4 DEFECTO DE FUNCIONAMIENTO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "3.5 CORROSIÓN", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "3.6 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ADAPTADOR DE ANCLAJE",
+            aspectos: [
+              { aspecto: "4.1 FIBRAS EXTERNAS CORTADAS, DESGASTADAS, DESGARRADAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.2 CORTES O ROTURA DEL TEJIDO O COSTURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.3 AJUSTE DE LOS MOSQUETONES EN CIERRES DE SEGURIDAD", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.4 ESTIRAMIENTO EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.5 DESGASTE EXCESIVO O DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.6 PIEZAS FALTANTES", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.7 QUEMADURAS O FIBRAS DERRETIDAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.8 PRESENCIA DE MOHO Y/O CORROSIÓN EN PARTES METÁLICAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "4.9 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "ESLINGA CON ABSORCIÓN DE IMPACTO",
+            aspectos: [
+              { aspecto: "5.1 FIBRAS EXTERNAS CORTADAS, DESGASTADAS, DESGARRADAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.2 CORTES O ROTURA DEL TEJIDO O COSTURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.3 AJUSTE DE LOS MOSQUETONES EN CIERRES DE SEGURIDAD", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.4 ESTIRAMIENTO EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.5 DESGASTE EXCESIVO O DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.6 PIEZAS FALTANTES", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.7 QUEMADURAS O FIBRAS DERRETIDAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.8 PRESENCIA DE MOHO Y/O CORROSIÓN EN PARTES METÁLICAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "5.9 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CINTURÓN DE POSICIONAMIENTO",
+            aspectos: [
+              { aspecto: "6.1 FIBRAS EXTERNAS CORTADAS, DESGASTADAS, DESGARRADAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.2 CORTES O ROTURA DEL TEJIDO O COSTURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.3 AJUSTE DE LOS MOSQUETONES EN CIERRES DE SEGURIDAD", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.4 ESTIRAMIENTO EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.5 DESGASTE EXCESIVO O DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.6 PIEZAS FALTANTES", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.7 QUEMADURAS O FIBRAS DERRETIDAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.8 PRESENCIA DE MOHO Y/O CORROSIÓN EN PARTES METÁLICAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "6.9 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "MOSQUETONES Y MANUSTOP",
+            aspectos: [
+              { aspecto: "7.1 DESGASTE EXCESIVO O DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.2 AJUSTE DE LOS MOSQUETONES EN CIERRES DE SEGURIDAD", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.3 GRIETAS O PICADURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.4 RESORTES (DETECTAR FALLAS)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.5 FRENO AUTOMÁTICO DE MANUSTOP (HACER PRUEBA)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.6 DETERIORO GENERAL", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.7 CORROSIÓN", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.8 PRESENCIA DE MOHO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "7.9 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CASCO, GAFAS, GUANTES",
+            aspectos: [
+              { aspecto: "8.1 PUNTOS DE APOYO DEL CASCO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "8.2 GRIETAS, PICADURAS EN CASCO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "8.3 QUEMADURAS EN CASCO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "8.4 RAYONES EN VISOR DE GAFAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "8.5 ROTOS EN GUANTES", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "8.6 OTROS", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "LÍNEA DE VIDA",
+            aspectos: [
+              { aspecto: "9.1 DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.2 PICADURAS, GRIETAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.3 PRESENTA DESGASTE", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.4 CORROSIÓN U OXIDACIÓN", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.5 FIBRAS EXTERNAS CORTADAS, DESGASTADAS, DESGARRADAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.6 CORTES O ROTURA DEL TEJIDO O COSTURAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.7 AJUSTE DE LOS MOSQUETONES EN CIERRES DE SEGURIDAD", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.8 ESTIRAMIENTO EXCESIVO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.9 DEFORMACIONES (DOBLADURAS, ETC)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.10 QUEMADURAS O FIBRAS DERRETIDAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.11 PUNTOS O ÁREAS DURAS O BRILLANTES INDICAN DAÑO POR EXPOSICIÓN AL CALOR O A RADIACIÓN UV", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.12 CORROSIÓN EN PARTES METÁLICAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.13 PRESENCIA DE MOHO", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.14 PRESENCIA DE SUSTANCIAS QUÍMICAS EN PARTES METÁLICAS Y EN LAS REATAS", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.15 CUENTA CON LA ETIQUETA DE CERTIFICACIÓN", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "9.16 SE PROTEGE DE LAS ARISTAS VIVAS DE MUROS (CONTACTO CON BORDES CONTUNDENTES)", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+        ]),
+      },
+      // Módulo 3: Observaciones.
+      { label: "Observaciones", type: "textarea", placeholder: "Observaciones de la inspección" },
+      // Módulo 4: Tabla INSPECTORES (participants con NOMBRE/CÉDULA/CARGO/FIRMA).
+      { label: "Inspectores", type: "participants", columns: ["Nombre", "Cédula", "Cargo", "Firma"] },
+    ];
+
+    // Añadir los campos modulares si no existen ya.
+    for (const spec of alturaFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+          topicHasDia: spec.topicHasDia,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.columns) {
+          enriched[existingIdx].columns = spec.columns;
+        }
+        if (spec.topicRevisadoOptions) {
+          enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+        }
+        if (spec.topicHasDia !== undefined) {
+          enriched[existingIdx].topicHasDia = spec.topicHasDia;
+        }
+      }
+    }
+
+    // Reordenar los campos en el orden modular esperado.
+    const alturaOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label).includes("fecha de realizacion"),
+      (f) => normLbl(f.label).includes("lugar de la inspeccion"),
+      (f) => normLbl(f.label).includes("area de trabajo"),
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("situacion o condicion"),
+      (f) => normLbl(f.label) === "observaciones",
+      (f) => f.type === "participants" && normLbl(f.label) === "inspectores",
+    ];
+    const alturaReordered: TemplateField[] = [];
+    const alturaUsed = new Set<string>();
+    for (const matcher of alturaOrderMatchers) {
+      for (const f of enriched) {
+        if (alturaUsed.has(f.id)) continue;
+        if (matcher(f)) {
+          alturaReordered.push(f);
+          alturaUsed.add(f.id);
+        }
+      }
+    }
+    for (const f of enriched) {
+      if (!alturaUsed.has(f.id)) {
+        alturaReordered.push(f);
+        alturaUsed.add(f.id);
+      }
+    }
+    enriched = alturaReordered;
   }
 
   return {

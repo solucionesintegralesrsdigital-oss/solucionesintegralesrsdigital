@@ -83,7 +83,9 @@ export async function generateFilledPdfFromDocx(
     const isVehiculos_pre = detectIsVehiculos(template);
     const isEscalera_pre = detectIsEscalera(template);
     const isCampo_pre = detectIsCampo(template);
+    const isAltura_pre = detectIsAltura(template);
     const isModular =
+      isAltura_pre ||
       isCampo_pre ||
       isEscalera_pre ||
       isVehiculos_pre ||
@@ -93,7 +95,7 @@ export async function generateFilledPdfFromDocx(
       isInforme_pre ||
       isActaCCL_pre;
 
-    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isCampo=${isCampo_pre}, isEscalera=${isEscalera_pre}, isVehiculos=${isVehiculos_pre}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
+    console.log(LOG_PREFIX, `  detección pre-mammoth: isModular=${isModular}, isAltura=${isAltura_pre}, isCampo=${isCampo_pre}, isEscalera=${isEscalera_pre}, isVehiculos=${isVehiculos_pre}, isPreoperacional=${isPreoperacional_pre}, isInfografia=${isInfografia_pre}, isFirmas=${isFirmas_pre}, isInforme=${isInforme_pre}, isActaCCL=${isActaCCL_pre}`);
 
     // Variables para el enfoque legacy (se llenan solo si NO es modular).
     let root: HTMLElement | null = null;
@@ -177,11 +179,24 @@ export async function generateFilledPdfFromDocx(
     const isVehiculos = isVehiculos_pre;
     const isEscalera = isEscalera_pre;
     const isCampo = isCampo_pre;
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}, isEscalera: ${isEscalera}, isCampo: ${isCampo}`);
+    const isAltura = isAltura_pre;
+    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}, isEscalera: ${isEscalera}, isCampo: ${isCampo}, isAltura: ${isAltura}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isCampo) {
+    if (isAltura) {
+      // ENFOQUE MODULAR para INSPECCIÓN EQUIPOS DE ALTURA:
+      // Módulo 1: Datos generales + Módulo 2: Situación o Condición + Módulo 3: Observaciones + Inspectores.
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR ALTURA): construyendo HTML modular...");
+      finalHtml = buildAlturaModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Altura construido, longitud:",
+        finalHtml.length,
+        "primeros 300 chars:",
+        finalHtml.slice(0, 300)
+      );
+    } else if (isCampo) {
       // ENFOQUE MODULAR para INSPECCIONES EN CAMPO:
       // Módulo 1: Datos generales + Módulo 2: Situación o Condición + Módulo 3: Observaciones + Inspectores.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR CAMPO): construyendo HTML modular...");
@@ -663,6 +678,271 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCIÓN EQUIPOS DE ALTURA)
+// ============================================================
+
+/**
+ * Detecta si el documento es "INSPECCIÓN EQUIPOS DE ALTURA".
+ *
+ * Se basa en:
+ *   - El nombre del template (busca "altura" o "equipos.*altura").
+ *   - La presencia de campo topics-table "Situación o Condición" + campo
+ *     participants "Inspectores" con columna "Cédula".
+ */
+function detectIsAltura(template: DocumentTemplate): boolean {
+  // 1. Buscar en el nombre del template
+  const name = (template.name || "").toLowerCase();
+  if (/altura/i.test(name)) return true;
+  if (/equipos.*altura/i.test(name)) return true;
+
+  // 2. Buscar campos característicos: topics-table "Situación o Condición"
+  //    + participants "Inspectores" con columna "Cédula".
+  const norm = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const hasSituacion = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("situacion o condicion")
+  );
+  const hasInspectoresWithCedula = template.fields.some((f) => {
+    if (f.type !== "participants") return false;
+    if (norm(f.label) !== "inspectores") return false;
+    const cols = (f.columns ?? []).map(norm);
+    return cols.includes("cedula");
+  });
+  return hasSituacion && hasInspectoresWithCedula;
+}
+
+/**
+ * Construye el HTML completo de "INSPECCIÓN EQUIPOS DE ALTURA",
+ * módulo por módulo, conservando la estructura del XLSX original:
+ *   Módulo 1: 1. Datos generales (Fecha, Lugar, Área de trabajo)
+ *   Módulo 2: 2. SITUACIÓN O CONDICIÓN A INSPECCIONAR (topics-table
+ *              con 9 categorías y ~60 ítems, SI/NO/PARCIAL/N/A)
+ *   Módulo 3: 3. Observaciones (textarea)
+ *   Módulo 4: 4. INSPECTORES (participants con NOMBRE/CÉDULA/CARGO/FIRMA)
+ *
+ * Devuelve un string con el HTML listo para renderizar a PDF.
+ */
+function buildAlturaModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const modulo1 = buildAlturaModule1DatosGenerales(findField, getValue);
+  const modulo2 = buildAlturaModule2Situacion(findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildAlturaModule3Observaciones(findField, getValue);
+  const modulo4 = buildAlturaModule4Inspectores(findFieldByTypeAndLabel, getValue);
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN EQUIPOS DE ALTURA</h1>
+      ${modulo1}
+      ${modulo2}
+      ${modulo3}
+      ${modulo4}
+    </div>
+  `;
+}
+
+// Módulo 1: Datos generales
+function buildAlturaModule1DatosGenerales(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const fecha = formatDateForDocx(getValue(findField((l) => l.includes("fecha de realizacion"))));
+  const lugar = getValue(findField((l) => l.includes("lugar de la inspeccion")));
+  const area = getValue(findField((l) => l.includes("area de trabajo")));
+
+  return `
+    <h2 class="rs-section-title">1. Datos generales</h2>
+    <table class="rs-data-table">
+      <tbody>
+        <tr>
+          <td class="rs-label-cell"><strong>Fecha de realización:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+          <td class="rs-label-cell"><strong>Lugar de la inspección:</strong></td>
+          <td class="rs-value-cell">${escapeHtml(lugar) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-label-cell"><strong>Área de trabajo:</strong></td>
+          <td class="rs-value-cell" colspan="3">${escapeHtml(area) || "&nbsp;"}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 2: SITUACIÓN O CONDICIÓN A INSPECCIONAR (topics-table con SI/NO/PARCIAL/N/A)
+function buildAlturaModule2Situacion(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes("situacion o condicion"));
+  const value = getValue(field);
+  const topics = parseTopicsTableRows(value);
+
+  // Cabecera: N° + Situación + SI + NO + PARCIAL + N/A + Observaciones.
+  const headerCells = `
+    <th style="width: 4%;">N°</th>
+    <th style="width: 40%;">Situación o Condición a Inspeccionar</th>
+    <th style="width: 6%;">SI</th>
+    <th style="width: 6%;">NO</th>
+    <th style="width: 8%;">PARCIAL</th>
+    <th style="width: 6%;">N/A</th>
+    <th style="width: 30%;">Observaciones</th>
+  `;
+
+  let rowsHtml = "";
+  let n = 0;
+  if (topics.length === 0) {
+    rowsHtml = `<tr><td colspan="7" style="text-align: center;">Sin situaciones a inspeccionar</td></tr>`;
+  } else {
+    for (const topic of topics) {
+      // Fila cabecera del Tema (categoría).
+      rowsHtml += `
+        <tr style="background-color: #d6e4f0; font-weight: bold;">
+          <td colspan="7" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td>
+        </tr>
+      `;
+      for (const aspect of topic.aspectos) {
+        n++;
+        const revisado = (aspect.revisado || "").toUpperCase();
+        const siMark = revisado === "SI" ? "X" : "";
+        const noMark = revisado === "NO" ? "X" : "";
+        const parcialMark = revisado === "PARCIAL" ? "X" : "";
+        const naMark = revisado === "N/A" ? "X" : "";
+        rowsHtml += `
+          <tr>
+            <td>${n}</td>
+            <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+            <td style="text-align: center; font-weight: bold;">${siMark}</td>
+            <td style="text-align: center; font-weight: bold;">${noMark}</td>
+            <td style="text-align: center; font-weight: bold;">${parcialMark}</td>
+            <td style="text-align: center; font-weight: bold;">${naMark}</td>
+            <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+          </tr>
+        `;
+      }
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">2. SITUACIÓN O CONDICIÓN A INSPECCIONAR</h2>
+    <p style="font-size: 10pt; margin: 0 0 8pt 0; font-style: italic;">SI: Cumple totalmente | NO: No cumple | PARCIAL: Cumple en parte | N/A: No aplica</p>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 3: Observaciones
+function buildAlturaModule3Observaciones(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const obsField = findField((l) => l === "observaciones");
+  const value = getValue(obsField);
+  return `
+    <h2 class="rs-section-title">3. Observaciones</h2>
+    <div class="rs-notepad-content">
+      ${renderMultilineText(value)}
+    </div>
+  `;
+}
+
+// Módulo 4: INSPECTORES (participants con NOMBRE/CÉDULA/CARGO/FIRMA)
+function buildAlturaModule4Inspectores(
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const participantesField = findFieldByTypeAndLabel("participants", (l) => l === "inspectores");
+  const value = getValue(participantesField);
+  const rows = parseParticipants(value);
+
+  // Cabecera: N° + Nombre + Cédula + Cargo + Firma.
+  const headerCells = `
+    <th style="width: 5%;">N°</th>
+    <th style="width: 28%;">Nombre</th>
+    <th style="width: 17%;">Cédula</th>
+    <th style="width: 22%;">Cargo</th>
+    <th style="width: 28%;">Firma</th>
+  `;
+
+  let rowsHtml = "";
+  if (rows.length === 0) {
+    // Mostrar al menos 2 filas vacías (Coordinador + Responsable).
+    for (let i = 0; i < 2; i++) {
+      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const nombre = getRowValue(row, ["Nombre", "Nombres y Apellidos", "Nombre Completo"]);
+      const cedula = getRowValue(row, ["Cédula", "Cedula", "N° Cédula", "No. Cédula"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      rowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cedula) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    // Asegurar al menos 2 filas.
+    const remaining = Math.max(0, 2 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <h2 class="rs-section-title">4. INSPECTORES</h2>
+    <table class="rs-participants-table">
+      <thead>
+        <tr>${headerCells}</tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
 }
 
 // ============================================================

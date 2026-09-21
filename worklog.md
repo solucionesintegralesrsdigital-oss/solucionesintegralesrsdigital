@@ -2368,3 +2368,67 @@ Stage Summary:
   · Módulo "4. INSPECTORES" con tabla de 4 columnas (N°, Nombre, Cargo, Firma), mínimo 3 filas.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isCampo` solo es true cuando el nombre contiene "campo" o el texto tiene las 3 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos, Escalera y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCIONES EN CAMPO.xlsx" como plantilla, diligenciar el formulario y generar el PDF.
+
+---
+Task ID: inspeccion-altura-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "INSPECCIÓN EQUIPOS DE ALTURA.xlsx" sin modificar las otras estructuras o formularios. Usar arquitectura modular con: módulo datos generales (Fecha, Lugar, Área), Tabla de tipo temas a tratar con título SITUACIÓN O CONDICIÓN A INSPECCIONAR (opciones SI/NO/PARCIAL/N/A + OBSERVACIONES), tabla de participantes con título INSPECTORES (NOMBRE/CÉDULA/CARGO/FIRMA).
+
+Work Log:
+- Inspección del XLSX (scripts/inspect-altura.ts): el archivo tiene 2 hojas:
+  · INSPECCIÓN EQUIPO ALTURA: con código GS-FR-88, versión 01, fecha 01-Mar-2024.
+    Datos generales: Fecha de realización, Lugar de la inspección, Área de trabajo a inspeccionar.
+    Tabla principal: SITUACIÓN O CONDICIÓN A INSPECCIONAR | CUMPLIMIENTO (SI/NO/PARCIAL/N/A) | OBSERVACIONES.
+    9 categorías con ~60 ítems: ARNÉS (1.1-1.10, 10 ítems), COSTURAS (2.1-2.6, 6), ARGOLLAS/ANILLOS/HEBILLAS (3.1-3.6, 6), ADAPTADOR DE ANCLAJE (4.1-4.9, 9), ESLINGA CON ABSORCIÓN (5.1-5.9, 9), CINTURÓN DE POSICIONAMIENTO (6.1-6.9, 9), MOSQUETONES Y MANUSTOP (7.1-7.9, 9), CASCO/GAFAS/GUANTES (8.1-8.6, 6), LÍNEA DE VIDA (9.1-9.16, 16).
+    Tabla INSPECTORES: Coordinador Certificado + Responsable de la Inspección (Nombre, Cédula, Firma).
+    OBSERVACIONES al final.
+  · INSTRUCTIVO DILIGENCIAMIENTO: guía de uso del formato.
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isAltura`: regex sobre el nombre del archivo ("altura" o "equipos.*altura") o combinación de 4 cabeceras en el texto ("situacion o condicion" + "arnes" + "eslinga con absorcion" + "linea de vida") o "inspeccion equipo.*altura".
+  - Excluido `isAltura` de TODOS los bloques de Acta CCL/COPASST/VIGÍA (se añadió `&& !isAltura` a las 18 condiciones existentes).
+  - Nuevo bloque `if (isAltura) {...}` que:
+    · Filtra campos participants existentes (conserva solo si tiene columnas Nombre/Cédula/Cargo/Firma) + filtra cualquier campo participants con label "Participantes".
+    · Filtra campos espurios del parser general (Fecha, Lugar, Área, SITUACIÓN, CUMPLIMIENTO, SI, NO, PARCIAL, N/A, OBSERVACIONES, NOMBRE, CÉDULA, CARGO, FIRMA, Coordinador Certificado, Responsable, + 9 categorías + ~60 ítems + campos espurios del extractor XLSX).
+    · Crea 6 campos en orden modular:
+      1-3. Datos generales: Fecha de realización (date), Lugar de la inspección (text), Área de trabajo a inspeccionar (text).
+      4. Situación o Condición a Inspeccionar (topics-table, 9 temas con ~60 aspectos predefinidos, topicRevisadoOptions: ["SI", "NO", "PARCIAL", "N/A"], topicHasDia: false).
+      5. Observaciones (textarea).
+      6. Inspectores (participants, columns: ["Nombre", "Cédula", "Cargo", "Firma"]).
+    · Reordena los 6 campos en el orden modular.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - Nueva función `detectIsAltura(template)`: detecta por nombre ("altura") o por presencia simultánea de campo topics-table "Situación o Condición" + participants "Inspectores" con columna "Cédula".
+  - Cableado en `generateFilledPdfFromDocx`: `isAltura` se evalúa PRIMERO (antes que isCampo, isEscalera, etc.). Si es true, llama a `buildAlturaModularHtml`.
+  - Nuevas funciones modulares:
+    · `buildAlturaModularHtml`: HTML con título "INSPECCIÓN EQUIPOS DE ALTURA" + 4 secciones.
+    · `buildAlturaModule1DatosGenerales`: tabla con Fecha/Lugar, Área de trabajo.
+    · `buildAlturaModule2Situacion`: tabla con 7 columnas (N°, Situación, SI, NO, PARCIAL, N/A, Observaciones). Cada situación muestra una "X" en la columna correspondiente. Cada categoría se muestra como fila cabecera (colspan=7, fondo azul claro, mayúsculas). Numeración secuencial entre categorías.
+    · `buildAlturaModule3Observaciones`: notepad multilínea.
+    · `buildAlturaModule4Inspectores`: tabla con N°/Nombre/Cédula/Cargo/Firma, mínimo 2 filas (Coordinador + Responsable), firmas renderizadas como imagen.
+
+- Tests:
+  - `scripts/test-altura-parser.ts`: parseo del XLSX real → 6 campos en orden modular correcto:
+    · 3 datos generales (Fecha, Lugar, Área).
+    · [topics-table] Situación o Condición a Inspeccionar (9 temas con ~60 aspectos, opts: ["SI","NO","PARCIAL","N/A"]).
+    · Observaciones (textarea).
+    · [participants] Inspectores (cols: ["Nombre","Cédula","Cargo","Firma"]).
+
+- Verificación:
+  - `npx tsc --noEmit --skipLibCheck` → sin errores nuevos.
+  - `npx next build` → "Compiled successfully".
+  - Dev server reiniciado → HTTP 200 en `/`.
+
+Stage Summary:
+- Al subir "INSPECCIÓN EQUIPOS DE ALTURA.xlsx" como plantilla, el parser:
+  · Detecta automáticamente el tipo de documento (por nombre del archivo o por las 4 cabeceras en el texto).
+  · Genera 6 campos en el orden modular correcto: 3 datos generales + topics-table con 9 temas (~60 aspectos) + Observaciones + participants Inspectores con 4 columnas (Nombre/Cédula/Cargo/Firma).
+  · La "Tabla Situación o Condición a Inspeccionar" viene pre-rellenada con los ~60 ítems del XLSX original, agrupados en 9 categorías (ARNÉS, COSTURAS, ARGOLLAS, ADAPTADOR, ESLINGA, CINTURÓN, MOSQUETONES, CASCO/GAFAS/GUANTES, LÍNEA DE VIDA).
+- Al diligenciar el formulario y generar el PDF:
+  · El PDF usa arquitectura modular con título "INSPECCIÓN EQUIPOS DE ALTURA".
+  · Módulo "1. Datos generales" con tabla (Fecha/Lugar, Área de trabajo).
+  · Módulo "2. SITUACIÓN O CONDICIÓN A INSPECCIONAR" con tabla de 7 columnas (N°, Situación, SI, NO, PARCIAL, N/A, Observaciones). Cada situación muestra una "X" en la columna correspondiente. Cada categoría se resalta como fila cabecera.
+  · Módulo "3. Observaciones" (notepad multilínea).
+  · Módulo "4. INSPECTORES" con tabla de 5 columnas (N°, Nombre, Cédula, Cargo, Firma), mínimo 2 filas.
+- OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isAltura` solo es true cuando el nombre contiene "altura" o el texto tiene las 4 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos, Escalera, Campo y plantillas de Inducción siguen funcionando exactamente igual que antes.
+- Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCIÓN EQUIPOS DE ALTURA.xlsx" como plantilla, diligenciar el formulario y generar el PDF.
