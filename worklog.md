@@ -2432,3 +2432,50 @@ Stage Summary:
   · Módulo "4. INSPECTORES" con tabla de 5 columnas (N°, Nombre, Cédula, Cargo, Firma), mínimo 2 filas.
 - OTROS FORMULARIOS/PLANTILLAS NO SE AFECTAN: la detección `isAltura` solo es true cuando el nombre contiene "altura" o el texto tiene las 4 cabeceras específicas. Actas CCL/COPASST/VIGÍA, Informe, Firmas, Socialización, Infografía, Preoperacional EPP/EPCC, Vehículos, Escalera, Campo y plantillas de Inducción siguen funcionando exactamente igual que antes.
 - Próximo paso: el usuario debe recargar la app (Ctrl+Shift+R), subir "INSPECCIÓN EQUIPOS DE ALTURA.xlsx" como plantilla, diligenciar el formulario y generar el PDF.
+
+---
+Task ID: inspeccion-herramientas-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "Inspección herramientas manuales.xlsx" con: módulo datos generales (UBICACIÓN O AREA, RESPONSABLE, FECHA, HORA, GRUPO DE TRABAJO), tabla topics-table "HERRAMIENTA A REVISAR" con 41 herramientas + imágenes precargadas del XLSX + opciones BUENO/MALO/N/A + multi-día (Lun-Sáb) + observaciones, sección "EN CASO DE PRESENTARSE DAÑOS" (punto crítico, observación, 2 firmas), y NOTA IMPORTANTE (texto fijo).
+
+Work Log:
+- Inspección del XLSX: 1 hoja "HERR" con 41 herramientas, cada una con imagen embebida (32 imágenes únicas, algunas compartidas entre herramientas). Cabeceras: UBICACIÓN O AREA, RESPONSABLE DE LA INSPECCIÓN, FECHA, HORA, GRUPO DE TRABAJO, HERRAMIENTA A REVISAR (No, nombre, imagen, B/M/NA por día Lun-Sáb), EN CASO DE PRESENTARSE DAÑOS, NOTA IMPORTANTE.
+
+- `src/lib/types.ts`: agregados `topicMultiDia?: boolean` y `topicHasImages?: boolean` a TemplateField.
+
+- `src/components/views/forms-view.tsx`:
+  - `TopicAspect`: agregado `imagen?: string` (data URL).
+  - `TopicsTableEditor`: nuevas props `multiDia` y `hasImages`.
+    - Cuando `hasImages` es true: muestra imagen (16x16 px) por aspecto + botón "Cambiar imagen" (file input → FileReader → data URL).
+    - Cuando `multiDia` es true: muestra checkboxes para Lunes-Sábado (selección múltiple, almacenada como string separado por comas).
+    - Normalizador `useMemo`: incluye `imagen` en la normalización.
+  - `FieldRenderer`: pasa `multiDia={field.topicMultiDia}` y `hasImages={field.topicHasImages}`.
+
+- `src/lib/template-parser.ts`:
+  - Nueva función `extractXlsxImages(file)`: usa JSZip para extraer imágenes embebidas del XLSX y mapearlas por número de fila (0-indexed). Parsea `xl/drawings/drawing1.xml` para obtener rId→fila y `xl/drawings/_rels/drawing1.xml.rels` para mapeo rId→archivo.
+  - Detección `isHerramientas`: regex sobre el nombre ("herramientas") o cabeceras ("herramienta a revisar" + "ubicacion o area" + "bueno.*malo").
+  - Excluido de TODOS los bloques de Acta (18 condiciones).
+  - Bloque `if (isHerramientas)`:
+    · Llama `await extractXlsxImages(file)` para obtener imágenes.
+    · Mapea imágenes a las 41 herramientas por fila (row 12 = tool 1, etc.).
+    · Filtra campos espurios (cabeceras, tool names, ítems, XLSX artifacts).
+    · Crea 11 campos: 5 datos generales + topics-table (41 herramientas con imágenes, BUENO/MALO/N/A, multi-día) + 2 textareas (punto crítico, observación) + 2 signatures + notepad (nota importante).
+    · `topicRevisadoOptions: ["BUENO", "MALO", "N/A"]`, `topicMultiDia: true`, `topicHasImages: true`.
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `TopicAspectData`: agregado `imagen?: string`.
+  - `parseTopicsTableRows`: normaliza `imagen`.
+  - `detectIsHerramientas`: detecta por nombre o campos topics-table "herramienta a revisar" + "nota importante".
+  - `buildHerramientasModularHtml`: HTML con:
+    · Módulo 1: tabla con Ubicación/Responsable, Fecha/Hora, Grupo de Trabajo.
+    · Módulo 2: tabla de 8 columnas (N°, Herramienta, Imagen 56x56px, B, M, NA, Días, Observaciones). Cada herramienta muestra "X" en la columna correspondiente. Las imágenes se renderizan a 56x56px (≈2cm).
+    · Sección daños: tabla con punto crítico, observación, 2 firmas (img si data:image/).
+    · NOTA IMPORTANTE: notepad con texto fijo.
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al subir "Inspección herramientas manuales.xlsx", el parser extrae las 41 imágenes embebidas del XLSX y las precarga en el formulario.
+- Cada herramienta muestra su imagen (2cm x 2cm) con opción de cambiarla, select BUENO/MALO/N/A, checkboxes para múltiples días (Lun-Sáb), y campo de observaciones.
+- El PDF tiene arquitectura modular con título "INSPECCIÓN DE HERRAMIENTAS MANUALES" y 4 secciones.
+- Sin afectar otras plantillas.

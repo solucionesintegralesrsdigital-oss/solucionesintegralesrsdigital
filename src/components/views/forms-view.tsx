@@ -1056,6 +1056,8 @@ function FieldRenderer({
             defaultRows={field.defaultValue}
             revisadoOptions={field.topicRevisadoOptions}
             hasDia={field.topicHasDia}
+            multiDia={field.topicMultiDia}
+            hasImages={field.topicHasImages}
           />
         );
       case "findings-table":
@@ -1966,9 +1968,10 @@ function ActivitiesTableEditor({
 // y observaciones (texto libre).
 type TopicAspect = {
   aspecto: string;
-  revisado: string; // "Sí" | "No" | "N/A" | "E" | "S" | ""
-  dia: string; // "" | "Lunes" | "Martes" | ... | "Sábado"
+  revisado: string;
+  dia: string;
   observaciones: string;
+  imagen?: string; // data URL de imagen (para herramientas)
 };
 type Topic = {
   tema: string;
@@ -1981,6 +1984,8 @@ function TopicsTableEditor({
   defaultRows,
   revisadoOptions,
   hasDia,
+  multiDia,
+  hasImages,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -1989,6 +1994,10 @@ function TopicsTableEditor({
   revisadoOptions?: string[];
   /** Si true, muestra el select "Día" (Lunes-Sábado) por cada aspecto. */
   hasDia?: boolean;
+  /** Si true, muestra checkboxes para selección múltiple de días. */
+  multiDia?: boolean;
+  /** Si true, muestra imagen por aspecto con botón para cambiarla. */
+  hasImages?: boolean;
 }) {
   const topics: Topic[] = useMemo(() => {
     const src = value || defaultRows;
@@ -2016,6 +2025,7 @@ function TopicsTableEditor({
                   revisado: String(a.revisado ?? ""),
                   dia: String(a.dia ?? ""),
                   observaciones: String(a.observaciones ?? ""),
+                  imagen: typeof a.imagen === "string" ? a.imagen : undefined,
                 }))
               : [],
           })) as Topic[];
@@ -2155,8 +2165,42 @@ function TopicsTableEditor({
                     <X className="size-3" />
                   </Button>
                 </div>
+                {/* Imagen de la herramienta (si hasImages) */}
+                {hasImages && (
+                  <div className="flex items-center gap-2 pl-4 mb-1">
+                    {aspect.imagen ? (
+                      <img
+                        src={aspect.imagen}
+                        alt={aspect.aspecto}
+                        className="w-16 h-16 object-contain rounded border border-[#C9D6E5]"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 flex items-center justify-center rounded border border-dashed border-[#C9D6E5] text-[10px] text-muted-foreground text-center">
+                        Sin imagen
+                      </div>
+                    )}
+                    <label className="cursor-pointer text-[11px] text-[#105090] hover:underline">
+                      Cambiar imagen
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            updateAspect(tIdx, aIdx, { imagen: reader.result as string });
+                          };
+                          reader.readAsDataURL(file);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
                 {/* Revisado + Día + Observaciones */}
-                <div className={`grid gap-2 pl-4 ${hasDia ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-1 sm:grid-cols-2"}`}>
+                <div className={`grid gap-2 pl-4 ${(hasDia || multiDia) ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-2"}`}>
                   <div className="space-y-0.5">
                     <Label className="text-[11px] text-muted-foreground">Revisado</Label>
                     <Select
@@ -2173,7 +2217,52 @@ function TopicsTableEditor({
                       </SelectContent>
                     </Select>
                   </div>
-                  {hasDia && (
+                  <div className="space-y-0.5">
+                    <Label className="text-[11px] text-muted-foreground">Observaciones</Label>
+                    <Input
+                      value={aspect.observaciones}
+                      onChange={(e) => updateAspect(tIdx, aIdx, { observaciones: e.target.value })}
+                      placeholder="Observaciones…"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+                {/* Multi-día: checkboxes para Lunes-Sábado */}
+                {multiDia && (
+                  <div className="pl-4 mt-1">
+                    <Label className="text-[11px] text-muted-foreground">Días de inspección</Label>
+                    <div className="flex flex-wrap gap-2 mt-1">
+                      {diasSemana.map((d) => {
+                        const selectedDays = aspect.dia ? aspect.dia.split(", ").filter(s => s.trim()) : [];
+                        const isChecked = selectedDays.includes(d);
+                        return (
+                          <label key={d} className="flex items-center gap-1 text-[11px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                let days = aspect.dia ? aspect.dia.split(", ").filter(s => s.trim()) : [];
+                                if (e.target.checked) {
+                                  if (!days.includes(d)) days.push(d);
+                                } else {
+                                  days = days.filter(x => x !== d);
+                                }
+                                // Maintain order Lunes-Sábado
+                                days = diasSemana.filter(ds => days.includes(ds));
+                                updateAspect(tIdx, aIdx, { dia: days.join(", ") });
+                              }}
+                              className="size-3"
+                            />
+                            {d.slice(0, 3)}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {/* Single día: select normal */}
+                {hasDia && !multiDia && (
+                  <div className="pl-4 mt-1">
                     <div className="space-y-0.5">
                       <Label className="text-[11px] text-muted-foreground">Día</Label>
                       <Select
@@ -2190,17 +2279,8 @@ function TopicsTableEditor({
                         </SelectContent>
                       </Select>
                     </div>
-                  )}
-                  <div className="space-y-0.5">
-                    <Label className="text-[11px] text-muted-foreground">Observaciones</Label>
-                    <Input
-                      value={aspect.observaciones}
-                      onChange={(e) => updateAspect(tIdx, aIdx, { observaciones: e.target.value })}
-                      placeholder="Observaciones…"
-                      className="h-8 text-xs"
-                    />
                   </div>
-                </div>
+                )}
               </div>
             ))}
             <Button

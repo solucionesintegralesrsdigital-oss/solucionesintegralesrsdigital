@@ -111,10 +111,22 @@ export type TemplateField = {
   topicRevisadoOptions?: string[];
   /**
    * Solo para tipo 'topics-table': si true, muestra un select "Día"
-   * con opciones Lunes a Sábado para cada aspecto. Útil para plantillas
-   * como el Formato Preoperacional que registra el día de inspección.
+   * con opciones Lunes a Sábado para cada aspecto.
    */
   topicHasDia?: boolean;
+  /**
+   * Solo para tipo 'topics-table': si true, muestra checkboxes para
+   * selección múltiple de días (Lunes-Sábado) en lugar de un select
+   * individual. Útil para la inspección de herramientas manuales donde
+   * una herramienta puede inspeccionarse varios días.
+   */
+  topicMultiDia?: boolean;
+  /**
+   * Solo para tipo 'topics-table': si true, muestra imagen por cada
+   * aspecto (con botón para cambiarla). Útil para inspección de
+   * herramientas donde cada herramienta tiene una foto.
+   */
+  topicHasImages?: boolean;
   /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento

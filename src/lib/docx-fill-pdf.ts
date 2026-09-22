@@ -84,7 +84,9 @@ export async function generateFilledPdfFromDocx(
     const isEscalera_pre = detectIsEscalera(template);
     const isCampo_pre = detectIsCampo(template);
     const isAltura_pre = detectIsAltura(template);
+    const isHerramientas_pre = detectIsHerramientas(template);
     const isModular =
+      isHerramientas_pre ||
       isAltura_pre ||
       isCampo_pre ||
       isEscalera_pre ||
@@ -180,11 +182,16 @@ export async function generateFilledPdfFromDocx(
     const isEscalera = isEscalera_pre;
     const isCampo = isCampo_pre;
     const isAltura = isAltura_pre;
-    console.log(LOG_PREFIX, `  isActaCCL: ${isActaCCL}, isCopasst: ${isCopasst}, isVigia: ${isVigia}, isInforme: ${isInforme}, isFirmas: ${isFirmas}, isInfografia: ${isInfografia}, isPreoperacional: ${isPreoperacional}, isVehiculos: ${isVehiculos}, isEscalera: ${isEscalera}, isCampo: ${isCampo}, isAltura: ${isAltura}`);
+    const isHerramientas = isHerramientas_pre;
+    console.log(LOG_PREFIX, `  ...isAltura: ${isAltura}, isHerramientas: ${isHerramientas}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isAltura) {
+    if (isHerramientas) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR HERRAMIENTAS): construyendo HTML modular...");
+      finalHtml = buildHerramientasModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Herramientas construido, longitud:", finalHtml.length);
+    } else if (isAltura) {
       // ENFOQUE MODULAR para INSPECCIÓN EQUIPOS DE ALTURA:
       // Módulo 1: Datos generales + Módulo 2: Situación o Condición + Módulo 3: Observaciones + Inspectores.
       console.log(LOG_PREFIX, "Paso 6 (MODULAR ALTURA): construyendo HTML modular...");
@@ -678,6 +685,165 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCIÓN DE HERRAMIENTAS MANUALES)
+// ============================================================
+
+function detectIsHerramientas(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/herramientas/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const hasHerramienta = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("herramienta a revisar")
+  );
+  const hasNota = template.fields.some((f) =>
+    norm(f.label).includes("nota importante")
+  );
+  return hasHerramienta && hasNota;
+}
+
+function buildHerramientasModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  // Módulo 1: Datos generales
+  const ubicacion = getValue(findField((l) => l.includes("ubicacion o area")));
+  const responsable = getValue(findField((l) => l.includes("responsable de la inspeccion")));
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha")));
+  const hora = getValue(findField((l) => l === "hora"));
+  const grupo = getValue(findField((l) => l.includes("grupo de trabajo")));
+
+  // Módulo 2: HERRAMIENTA A REVISAR (topics-table)
+  const herrField = findFieldByTypeAndLabel("topics-table", (l) => l.includes("herramienta a revisar"));
+  const herrValue = getValue(herrField);
+  const herrTopics = parseTopicsTableRows(herrValue);
+
+  // Sección daños
+  const puntoCritico = getValue(findField((l) => l.includes("punto critico")));
+  const observacion = getValue(findField((l) => l === "observacion"));
+  const firma1 = getValue(findField((l) => l.includes("firma de quien realiza")));
+  const firma2 = getValue(findField((l) => l.includes("firma o nombre del trabajador")));
+
+  // Nota importante
+  const nota = getValue(findField((l) => l.includes("nota importante")));
+
+  // Construir tabla de herramientas
+  let herrRowsHtml = "";
+  let n = 0;
+  for (const topic of herrTopics) {
+    for (const aspect of topic.aspectos) {
+      n++;
+      const imgHtml = aspect.imagen
+        ? `<img src="${escapeHtml(aspect.imagen)}" alt="${escapeHtml(aspect.aspecto)}" style="width: 56px; height: 56px; object-fit: contain;" />`
+        : "";
+      const dias = aspect.dia || "";
+      herrRowsHtml += `
+        <tr>
+          <td style="text-align: center;">${n}</td>
+          <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+          <td style="text-align: center;">${imgHtml}</td>
+          <td style="text-align: center;">${(aspect.revisado || "").toUpperCase() === "BUENO" ? "X" : ""}</td>
+          <td style="text-align: center;">${(aspect.revisado || "").toUpperCase() === "MALO" ? "X" : ""}</td>
+          <td style="text-align: center;">${(aspect.revisado || "").toUpperCase() === "N/A" ? "X" : ""}</td>
+          <td>${escapeHtml(dias) || "&nbsp;"}</td>
+          <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+  }
+
+  // Render firmas
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN DE HERRAMIENTAS MANUALES</h1>
+      <h2 class="rs-section-title">1. Datos generales</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>Ubicación o Área:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(ubicacion) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Responsable:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(responsable) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Fecha:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Hora:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(hora) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Grupo de Trabajo:</strong></td>
+            <td class="rs-value-cell" colspan="3">${escapeHtml(grupo) || "&nbsp;"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">2. HERRAMIENTA A REVISAR</h2>
+      <p style="font-size: 10pt; margin: 0 0 8pt 0; font-style: italic;">Calificación: BUENO (B), MALO (M), NO APLICA (NA)</p>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>
+            <th style="width: 4%;">N°</th>
+            <th style="width: 22%;">Herramienta</th>
+            <th style="width: 10%;">Imagen</th>
+            <th style="width: 7%;">B</th>
+            <th style="width: 7%;">M</th>
+            <th style="width: 7%;">NA</th>
+            <th style="width: 15%;">Días</th>
+            <th style="width: 28%;">Observaciones</th>
+          </tr>
+        </thead>
+        <tbody>${herrRowsHtml}</tbody>
+      </table>
+      <h2 class="rs-section-title">EN CASO DE PRESENTARSE DAÑOS EN LA HERRAMIENTA</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>* Punto crítico que inhabilita la herramienta para operar:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(puntoCritico) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Observación:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(observacion) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Firma de quien realiza la inspección:</strong></td>
+            <td class="rs-value-cell">${renderFirma(firma1)}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Firma o nombre del trabajador:</strong></td>
+            <td class="rs-value-cell">${renderFirma(firma2)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">NOTA IMPORTANTE</h2>
+      <div class="rs-notepad-content">${renderMultilineText(nota)}</div>
+    </div>
+  `;
 }
 
 // ============================================================
@@ -3346,6 +3512,7 @@ type TopicAspectData = {
   revisado: string;
   dia: string;
   observaciones: string;
+  imagen?: string;
 };
 
 type TopicData = {
@@ -3764,6 +3931,7 @@ function parseTopicsTableRows(value: string): TopicData[] {
                 revisado: String(a.revisado ?? ""),
                 dia: String(a.dia ?? ""),
                 observaciones: String(a.observaciones ?? ""),
+                imagen: typeof a.imagen === "string" ? a.imagen : undefined,
               }))
           : [],
       })) as TopicData[];

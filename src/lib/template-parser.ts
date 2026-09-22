@@ -309,6 +309,80 @@ async function extractXlsxText(file: File): Promise<string> {
   return lines.join("\n");
 }
 
+/**
+ * Extrae imágenes embebidas en un XLSX y las mapea por número de fila
+ * (0-indexed). Devuelve un mapa { [row: number]: string } donde el
+ * valor es un data URL de la imagen.
+ *
+ * Usa JSZip para leer el XLSX como ZIP y extraer:
+ *   - xl/drawings/drawing1.xml: posiciones de imágenes (rId + fila)
+ *   - xl/drawings/_rels/drawing1.xml.rels: mapeo rId → archivo de imagen
+ *   - xl/media/imageN.ext: datos binarios de las imágenes
+ */
+async function extractXlsxImages(file: File): Promise<Map<number, string>> {
+  try {
+    const JSZip = (await import("jszip")).default;
+    const arrayBuffer = await file.arrayBuffer();
+    const zip = await JSZip.loadAsync(arrayBuffer);
+
+    // Find drawing XML files
+    const drawingFiles = Object.keys(zip.files).filter(
+      (f) => f.includes("drawing") && f.endsWith(".xml") && !f.includes("_rels")
+    );
+    if (drawingFiles.length === 0) return new Map();
+
+    const imageMap = new Map<number, string>();
+
+    for (const drawingPath of drawingFiles) {
+      const drawingXml = await zip.files[drawingPath].async("string");
+      // Find the corresponding .rels file
+      const relsPath = drawingPath.replace("xl/drawings/", "xl/drawings/_rels/") + ".rels";
+      if (!zip.files[relsPath]) continue;
+      const relsXml = await zip.files[relsPath].async("string");
+
+      // Parse rId → image file mapping
+      const relMap: { [rId: string]: string } = {};
+      const relRegex = /<Relationship\s+Id="([^"]+)"[^>]*Target="([^"]+)"/g;
+      let relMatch;
+      while ((relMatch = relRegex.exec(relsXml)) !== null) {
+        relMap[relMatch[1]] = relMatch[2].replace(/^\.\.\//, "xl/");
+      }
+
+      // Parse drawing XML: extract row + rId for each anchor
+      // Pattern: <xdr:from>...<xdr:row>N</xdr:row>...</xdr:from>...r:embed="rIdN"
+      const anchorRegex = /<xdr:from>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>[\s\S]*?<\/xdr:from>[\s\S]*?r:embed="([^"]+)"/g;
+      let match;
+      const rowToRIds = new Map<number, string[]>();
+      while ((match = anchorRegex.exec(drawingXml)) !== null) {
+        const row = parseInt(match[1], 10);
+        const rId = match[2];
+        if (!rowToRIds.has(row)) rowToRIds.set(row, []);
+        rowToRIds.get(row)!.push(rId);
+      }
+
+      // For each row, extract the first image
+      for (const [row, rIds] of rowToRIds) {
+        for (const rId of rIds) {
+          const imagePath = relMap[rId];
+          if (!imagePath || !zip.files[imagePath]) continue;
+          const imgData = await zip.files[imagePath].async("base64");
+          const ext = imagePath.split(".").pop()?.toLowerCase() ?? "png";
+          const dataUrl = `data:image/${ext === "jpeg" ? "jpg" : ext};base64,${imgData}`;
+          if (!imageMap.has(row)) {
+            imageMap.set(row, dataUrl);
+          }
+          break; // Only take the first image per row
+        }
+      }
+    }
+
+    return imageMap;
+  } catch (err) {
+    console.error("[extractXlsxImages] Error:", err);
+    return new Map();
+  }
+}
+
 // ============================================================
 // Utilidades de detección
 // ============================================================
@@ -1577,6 +1651,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         /arnes/i.test(text.slice(0, 5000)) &&
         /eslinga\s+con\s+absorcion/i.test(text.slice(0, 5000)) &&
         /linea\s+de\s+vida/i.test(text.slice(0, 5000))));
+  // Detectar "INSPECCIÓN DE HERRAMIENTAS MANUALES": documento con
+  // cabeceras "UBICACIÓN O AREA", "RESPONSABLE DE LA INSPECCIÓN",
+  // "HERRAMIENTA A REVISAR", "BUENO (B), MALO (M), NO APLICA (NA)",
+  // "EN CASO DE PRESENTARSE DAÑOS".
+  const isHerramientas = /herramientas/i.test(firmasName) ||
+    (/herramienta\s+a\s+revisar/i.test(text.slice(0, 5000)) &&
+      /ubicacion\s+o\s+area/i.test(text.slice(0, 5000)) &&
+      /bueno.*malo/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1596,7 +1678,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1665,7 +1747,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1685,7 +1767,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1801,7 +1883,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1811,7 +1893,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1819,7 +1901,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1890,7 +1972,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -1963,10 +2045,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -1974,10 +2056,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -1986,10 +2068,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -2012,7 +2094,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -2022,7 +2104,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2040,7 +2122,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2163,7 +2245,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2296,7 +2378,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -4259,6 +4341,164 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       }
     }
     enriched = alturaReordered;
+  }
+
+  // ============================================================
+  // BLOQUE INSPECCIÓN DE HERRAMIENTAS MANUALES
+  // ============================================================
+  if (isHerramientas) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Extraer imágenes del XLSX y mapearlas a herramientas por fila.
+    // Las herramientas están en filas 13-53 (1-indexed) = rows 12-52 (0-indexed).
+    const imageMap = await extractXlsxImages(file);
+
+    // Nombres de las 41 herramientas (del XLSX original).
+    const toolNames = [
+      "ZUNCHADORA", "ENSUNCHADORA", "PINZA VOLTIAMPERIMETRICA", "ROTOMARTILLO",
+      "TALADRO", "PULIDORA", "EQUIPO SOLDADURA", "SEGUETA", "PISTOLA PORTASILICONA",
+      "CORTAFRIO", "JUEGO LLAVES ALLEN", "PINZAS", "LLAVE DE EXPANSION", "RATCHET",
+      "MARTILLO", "CEPILLO DE ACERO LATONADO", "DESTORNILLADOR DE ESTRIAS",
+      "DESTORNILLADOR DE PALA", "LIMA TRIANGULAR", "PINZA PUNTA AGUDA", "TIJERAS",
+      "LINTERNA MINERA", "ALICATE", "PERILLERO", "DADO 9 MM", "DADO 16 MM",
+      "DADO # 15/16", "DADO # 13", "DADO # 3/4", "DADO # 24", "LLAVE MIXTA #13",
+      "LLAVE MIXTA #14", "LLAVE MIXTA #24", "LLAVE MIXTA # 15/16", "LLAVE MIXTA # 19",
+      "LLAVE MIXTA # 9/16", "LLAVE MIXTA # 3/4", "LLAVE MIXTA # 10", "LLAVE MIXTA # 12",
+      "LLAVE MIXTA # 17", "MANILA DE 10 M",
+    ];
+
+    // Construir los aspectos con imágenes precargadas.
+    const aspectos = toolNames.map((name, idx) => {
+      const row = 12 + idx; // row 12 = tool 1 (0-indexed)
+      const imagen = imageMap.get(row) || imageMap.get(row + 1) || undefined;
+      return {
+        aspecto: name,
+        revisado: "",
+        dia: "",
+        observaciones: "",
+        imagen,
+      };
+    });
+
+    // Filtrar campos espurios.
+    const herramientasSpurious = [
+      /^codigo\s*:/i, /^version\s*:?/i, /^vigente\s+desde/i, /^pagina/i,
+      /^inspeccion\s+de\s+herramientas/i, /^megalumbrados/i,
+      /^ubicacion\s+o\s+area/i, /^responsable\s+de\s+la\s+inspeccion/i,
+      /^fecha\s*:?\s*$/i, /^hora\s*:?\s*$/i, /^grupo\s+de\s+trabajo/i,
+      /^items\s+de\s+calificacion/i, /^bueno\s*\(.*\).*malo/i,
+      /^no\s+aplica/i, /^no$/i, /^na$/i, /^b$/i, /^m$/i,
+      /^herramienta\s+a\s+revisar/i, /^ca$/i,
+      /^lun$/i, /^mar$/i, /^mierc?\.?$/i, /^jue$/i, /^vier$/i, /^sab$/i,
+      /^\d+$/i,
+      /^en\s+caso\s+de\s+presentarse/i, /^punto\s+critico/i,
+      /^observacion\s*:?\s*$/i,
+      /^firma\s+de\s+quien\s+realiza/i, /^firma\s+o\s+nombre\s+del\s+trabajador/i,
+      /^nota\s+importante/i,
+      // Tool names (detected as fields by parser general)
+      ...toolNames.map((n) => new RegExp("^" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i")),
+      // XLSX extractor artifacts
+      /^fila\s+\d+$/i, /^hoja$/i, /^hoja:.*$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "topics-table") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      return !herramientasSpurious.some((rx) => rx.test(lbl));
+    });
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Texto fijo de la nota importante.
+    const notaText = "La inspección pre operacional debe realizarla el TRABAJADOR en compañía de un integrante de los siguientes grupos; COPASST, grupo de brigadas de emergencia o a quien la empresa determine para tal fin.";
+
+    const herramientasFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; topicRevisadoOptions?: string[]; topicMultiDia?: boolean; topicHasImages?: boolean }> = [
+      // Módulo 1: Datos generales.
+      { label: "Ubicación o Área", type: "text", placeholder: "Ubicación o área de inspección" },
+      { label: "Responsable de la Inspección", type: "text", placeholder: "Nombre del responsable" },
+      { label: "Fecha", type: "date" },
+      { label: "Hora", type: "time" },
+      { label: "Grupo de Trabajo", type: "text", placeholder: "Grupo de trabajo" },
+      // Módulo 2: HERRAMIENTA A REVISAR (topics-table con imágenes + BUENO/MALO/N/A + multi-día).
+      {
+        label: "Herramienta a Revisar",
+        type: "topics-table",
+        topicRevisadoOptions: ["BUENO", "MALO", "N/A"],
+        topicMultiDia: true,
+        topicHasImages: true,
+        defaultValue: JSON.stringify([{ tema: "HERRAMIENTAS", aspectos }]),
+      },
+      // Sección: EN CASO DE PRESENTARSE DAÑOS.
+      { label: "* Punto crítico que inhabilita la herramienta para operar", type: "textarea", placeholder: "Describa el punto crítico…" },
+      { label: "Observación", type: "textarea", placeholder: "Observaciones…" },
+      { label: "Firma de quien realiza la inspección", type: "signature" },
+      { label: "Firma o nombre del trabajador", type: "signature" },
+      // NOTA IMPORTANTE.
+      { label: "Nota Importante", type: "notepad", defaultValue: notaText },
+    ];
+
+    // Añadir campos modulares.
+    for (const spec of herramientasFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+          topicMultiDia: spec.topicMultiDia,
+          topicHasImages: spec.topicHasImages,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.topicRevisadoOptions) enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+        if (spec.topicMultiDia !== undefined) enriched[existingIdx].topicMultiDia = spec.topicMultiDia;
+        if (spec.topicHasImages !== undefined) enriched[existingIdx].topicHasImages = spec.topicHasImages;
+      }
+    }
+
+    // Reordenar.
+    const hOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "ubicacion o area",
+      (f) => normLbl(f.label).includes("responsable de la inspeccion"),
+      (f) => normLbl(f.label) === "fecha",
+      (f) => normLbl(f.label) === "hora",
+      (f) => normLbl(f.label).includes("grupo de trabajo"),
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("herramienta a revisar"),
+      (f) => normLbl(f.label).includes("punto critico"),
+      (f) => normLbl(f.label) === "observacion",
+      (f) => normLbl(f.label).includes("firma de quien realiza"),
+      (f) => normLbl(f.label).includes("firma o nombre del trabajador"),
+      (f) => normLbl(f.label).includes("nota importante"),
+    ];
+    const hReordered: TemplateField[] = [];
+    const hUsed = new Set<string>();
+    for (const matcher of hOrderMatchers) {
+      for (const f of enriched) {
+        if (hUsed.has(f.id)) continue;
+        if (matcher(f)) { hReordered.push(f); hUsed.add(f.id); }
+      }
+    }
+    for (const f of enriched) {
+      if (!hUsed.has(f.id)) { hReordered.push(f); hUsed.add(f.id); }
+    }
+    enriched = hReordered;
   }
 
   return {
