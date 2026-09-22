@@ -2479,3 +2479,35 @@ Stage Summary:
 - Cada herramienta muestra su imagen (2cm x 2cm) con opción de cambiarla, select BUENO/MALO/N/A, checkboxes para múltiples días (Lun-Sáb), y campo de observaciones.
 - El PDF tiene arquitectura modular con título "INSPECCIÓN DE HERRAMIENTAS MANUALES" y 4 secciones.
 - Sin afectar otras plantillas.
+
+---
+Task ID: inspeccion-seguridad-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "Inspecciones de seguridad.xlsx" con: módulo datos generales (Nombre de las personas, Fecha de Realización), tabla topics-table "INFRAESTRUCTURA DE LA ORGANIZACIÓN" con 10 categorías y ~48 ítems (opciones CONFORME/NO CONFORME/N/A + observaciones), OBSERVACIONES GENERALES, 2 firmas (Representante del Vigía SST y/o Empresa + Responsable de la inspección).
+
+Work Log:
+- Inspección del XLSX: 1 hoja "Formato Insp. General" con código GS-FR-39. 10 categorías con ~48 ítems: ESTRUCTURA EXTERNA (6), ESTRUCTURA INTERNA ÁREA ADMINISTRATIVA (8), ESTRUCTURA INTERNA ÁREA DE OPERACIONES (8), INFRAESTRUCTURA DE SEGURIDAD (4), ORDEN Y ASEO GENERAL (11), UNIDADES SANITARIAS (3), TELECOMUNICACIONES Y SISTEMA INFORMÁTICO (6), MÁQUINAS Y/O EQUIPOS (7), GESTIÓN ANTE EMERGENCIAS (6), GESTIÓN AMBIENTAL (3). Cabeceras: ITEM, INFRAESTRUCTURA DE LA ORGANIZACIÓN, ESTADO (CONFORME/NO CONFORME/N/A), OBSERVACIONES. Firmas: Representante del Vigía SST y/o Empresa + Responsable de la inspección.
+
+- `src/lib/template-parser.ts`:
+  - Detección `isSeguridad`: regex sobre el nombre ("seguridad" o "inspeccion.*seguridad") o 3 cabeceras en el texto ("infraestructura de la organizacion" + "conforme.*no conforme" + "representante del vigia").
+  - Excluido de TODOS los bloques de Acta (18 condiciones).
+  - Bloque `if (isSeguridad)`:
+    · Filtra campos espurios (cabeceras, 10 categorías, ~48 ítems, XLSX artifacts).
+    · Crea 6 campos: 2 datos generales + topics-table (10 temas con ~48 aspectos, topicRevisadoOptions: ["CONFORME", "NO CONFORME", "N/A"]) + Observaciones Generales (textarea) + 2 signatures (Representante del Vigía SST, Responsable de la inspección).
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsSeguridad`: detecta por nombre o campos topics-table "infraestructura" + "representante del vigia".
+  - `buildSeguridadModularHtml`: HTML con:
+    · Título "INSPECCIÓN DE LAS INSTALACIONES FÍSICAS, SEGURIDAD INDUSTRIAL Y MEDIOAMBIENTALES".
+    · Módulo 1: tabla con Nombre/Fecha.
+    · Módulo 2: tabla de 4 columnas (N°, Item, Estado [CONFORME/NO CONFORME/N/A con "X"], Observaciones). Cada categoría se muestra como fila cabecera resaltada.
+    · Observaciones Generales (notepad multilínea).
+    · 2 firmas lado a lado (Representante del Vigía SST + Responsable de la inspección).
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al subir "Inspecciones de seguridad.xlsx", el parser genera 6 campos en orden modular.
+- La tabla topics-table tiene 10 temas con ~48 ítems predefinidos con opciones CONFORME/NO CONFORME/N/A + observaciones por ítem.
+- El PDF tiene arquitectura modular con título "INSPECCIÓN DE LAS INSTALACIONES FÍSICAS, SEGURIDAD INDUSTRIAL Y MEDIOAMBIENTALES" y 4 secciones.
+- Sin afectar otras plantillas.

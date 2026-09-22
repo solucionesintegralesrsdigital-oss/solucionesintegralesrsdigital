@@ -85,7 +85,9 @@ export async function generateFilledPdfFromDocx(
     const isCampo_pre = detectIsCampo(template);
     const isAltura_pre = detectIsAltura(template);
     const isHerramientas_pre = detectIsHerramientas(template);
+    const isSeguridad_pre = detectIsSeguridad(template);
     const isModular =
+      isSeguridad_pre ||
       isHerramientas_pre ||
       isAltura_pre ||
       isCampo_pre ||
@@ -183,11 +185,16 @@ export async function generateFilledPdfFromDocx(
     const isCampo = isCampo_pre;
     const isAltura = isAltura_pre;
     const isHerramientas = isHerramientas_pre;
-    console.log(LOG_PREFIX, `  ...isAltura: ${isAltura}, isHerramientas: ${isHerramientas}`);
+    const isSeguridad = isSeguridad_pre;
+    console.log(LOG_PREFIX, `  ...isHerramientas: ${isHerramientas}, isSeguridad: ${isSeguridad}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isHerramientas) {
+    if (isSeguridad) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR SEGURIDAD): construyendo HTML modular...");
+      finalHtml = buildSeguridadModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Seguridad construido, longitud:", finalHtml.length);
+    } else if (isHerramientas) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR HERRAMIENTAS): construyendo HTML modular...");
       finalHtml = buildHerramientasModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Herramientas construido, longitud:", finalHtml.length);
@@ -685,6 +692,138 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCIONES DE SEGURIDAD)
+// ============================================================
+
+function detectIsSeguridad(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/seguridad/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const hasInfraestructura = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("infraestructura")
+  );
+  const hasVigia = template.fields.some((f) =>
+    norm(f.label).includes("representante del vigia")
+  );
+  return hasInfraestructura && hasVigia;
+}
+
+function buildSeguridadModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const nombre = getValue(findField((l) => l.includes("nombre de las personas")));
+  const fecha = formatDateForDocx(getValue(findField((l) => l.includes("fecha de realizacion"))));
+
+  const infraField = findFieldByTypeAndLabel("topics-table", (l) => l.includes("infraestructura"));
+  const infraValue = getValue(infraField);
+  const infraTopics = parseTopicsTableRows(infraValue);
+
+  const observaciones = getValue(findField((l) => l.includes("observaciones generales")));
+  const firmaVigia = getValue(findField((l) => l.includes("representante del vigia")));
+  const firmaResponsable = getValue(findField((l) => l === "responsable de la inspeccion"));
+
+  let infraRowsHtml = "";
+  let n = 0;
+  for (const topic of infraTopics) {
+    infraRowsHtml += `
+      <tr style="background-color: #d6e4f0; font-weight: bold;">
+        <td colspan="4" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td>
+      </tr>
+    `;
+    for (const aspect of topic.aspectos) {
+      n++;
+      const r = (aspect.revisado || "").toUpperCase();
+      const conformeMark = r === "CONFORME" ? "X" : "";
+      const noConformeMark = r === "NO CONFORME" ? "X" : "";
+      const naMark = r === "N/A" ? "X" : "";
+      infraRowsHtml += `
+        <tr>
+          <td style="text-align: center;">${n}</td>
+          <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+          <td style="text-align: center;">
+            <table style="width: 100%; border: none;">
+              <tr style="border: none;">
+                <td style="border: none; text-align: center;">${conformeMark}</td>
+                <td style="border: none; text-align: center;">${noConformeMark}</td>
+                <td style="border: none; text-align: center;">${naMark}</td>
+              </tr>
+            </table>
+          </td>
+          <td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+  }
+
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN DE LAS INSTALACIONES FÍSICAS, SEGURIDAD INDUSTRIAL Y MEDIOAMBIENTALES</h1>
+      <h2 class="rs-section-title">1. Datos generales</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>Nombre de las personas que realizan la inspección:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(nombre) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Fecha:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">2. INFRAESTRUCTURA DE LA ORGANIZACIÓN</h2>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>
+            <th style="width: 4%;">N°</th>
+            <th style="width: 50%;">Item</th>
+            <th style="width: 20%;">Estado (CONFORME / NO CONFORME / N/A)</th>
+            <th style="width: 26%;">Observaciones</th>
+          </tr>
+        </thead>
+        <tbody>${infraRowsHtml}</tbody>
+      </table>
+      <h2 class="rs-section-title">Observaciones Generales</h2>
+      <div class="rs-notepad-content">${renderMultilineText(observaciones)}</div>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Representante del Vigía SST y/o Empresa</strong></td>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Responsable de la inspección</strong></td>
+          </tr>
+          <tr>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaVigia)}</td>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaResponsable)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 // ============================================================
