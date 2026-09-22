@@ -1668,6 +1668,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/infraestructura\s+de\s+la\s+organizacion/i.test(text.slice(0, 5000)) &&
       /conforme.*no\s+conforme/i.test(text.slice(0, 5000)) &&
       /representante\s+del\s+vigia/i.test(text.slice(0, 5000)));
+  // Detectar "ENCUESTA DE PELIGRO": documento con cabeceras
+  // "ENCUESTA PARA LA IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS",
+  // "Nombre colaborador", "Peligros / Riesgo", "Firma del responsable de la encuesta".
+  const isPeligro = /peligro/i.test(firmasName) ||
+    /encuesta.*peligro/i.test(firmasName) ||
+    (/identificacion\s+de\s+peligros/i.test(text.slice(0, 5000)) &&
+      /nombre\s+colaborador/i.test(text.slice(0, 5000)) &&
+      /firma\s+del\s+responsable\s+de\s+la\s+encuesta/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1687,7 +1695,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1756,7 +1764,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1776,7 +1784,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1892,7 +1900,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1902,7 +1910,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1910,7 +1918,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -1981,7 +1989,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -2054,10 +2062,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -2065,10 +2073,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -2077,10 +2085,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -2103,7 +2111,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -2113,7 +2121,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2131,7 +2139,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2254,7 +2262,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2387,7 +2395,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -4763,6 +4771,219 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       if (!sUsed.has(f.id)) { sReordered.push(f); sUsed.add(f.id); }
     }
     enriched = sReordered;
+  }
+
+  // ============================================================
+  // BLOQUE ENCUESTA DE PELIGRO
+  // ============================================================
+  if (isPeligro) {
+    const normLbl = (s: string) =>
+      s.toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Filtrar campos espurios.
+    const peligroSpurious = [
+      /^encuesta\s+para\s+la\s+identificacion/i,
+      /^codigo\s*:/i, /^version\s*:?/i, /^fecha\s+de\s+vigencia/i,
+      /^fecha\s*:?\s*$/i, /^area\s*:?\s*$/i, /^proceso\s*:?\s*$/i,
+      /^nombre\s+colaborador/i, /^cargo\s*:?\s*$/i,
+      /^marque\s+en\s+la\s+casilla/i,
+      /^peligros\s*\/\s*riesgo/i, /^si$/i,
+      /^biologico$/i, /^psicosocial$/i, /^quimico$/i,
+      /^fisicos$/i, /^biomecanico$/i, /^naturales$/i,
+      /^condiciones\s+de\s+seguridad/i,
+      // Items de peligros
+      /^virus\s*,?\s*hongos/i,
+      /^picaduras\s*-/i, /^salpicadura\s+de\s+fluidos/i,
+      /^gestion\s+organizacional/i,
+      /^caracteristicas\s+de\s+la\s+organizacion/i,
+      /^caracteristicas\s+del\s+grupo/i,
+      /^condiciones\s+de\s+la\s+tarea/i,
+      /^jornada\s+de\s+trabajo/i,
+      /^polvos\s+organicos/i, /^fibras$/i,
+      /^liquidos\s*\(/i, /^gases\s+y\s+vapores/i,
+      /^humos\s+metalicos/i, /^material\s+particulado/i,
+      /^ruido\s*\(/i, /^iluminacion\s*\(/i,
+      /^vibracion\s*\(/i, /^temperaturas\s+extremas/i,
+      /^presion\s+atmosferica/i,
+      /^radiaciones\s+ionizantes/i, /^radiaciones\s+no\s+ionizantes/i,
+      /^postura\s*\(/i, /^esfuerzo$/i,
+      /^movimiento\s+repetitivo/i, /^manipulacion\s+manual/i,
+      /^sismo\s+y\s+terremoto/i, /^inundacion\s*,?\s*derrumbe/i,
+      /^vendaval\s*,?\s+tormenta/i,
+      /^mecanico\s*\(/i, /^electrico\s*\(/i,
+      /^locativo\s*\(/i, /^tecnologico\s*\(/i,
+      /^accidentes\s+de\s+transito/i,
+      /^publicos\s*\(/i, /^trabajo\s+en\s+alturas/i,
+      /^trabajo\s+en\s+espacios\s+confinados/i,
+      /^ventilacion\s+inadecuada/i,
+      /^orden\s+y\s+aseo$/i, /^caida\s+de\s+objetos/i,
+      /^manejo\s+de\s+armas/i,
+      /^otros\s+peligros/i,
+      /^firma\s+del\s+responsable\s+de\s+la\s+encuesta/i,
+      /^firma\s+del\s+participante\s+de\s+la\s+inspeccion/i,
+      // XLSX extractor artifacts
+      /^fila\s+\d+$/i, /^hoja$/i, /^hoja:.*$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "topics-table") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      return !peligroSpurious.some((rx) => rx.test(lbl));
+    });
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    const peligroFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; topicRevisadoOptions?: string[] }> = [
+      // Módulo 1: Datos generales.
+      { label: "Fecha", type: "date" },
+      { label: "Área", type: "text", placeholder: "Área de trabajo" },
+      { label: "Proceso", type: "text", placeholder: "Proceso" },
+      { label: "Nombre colaborador", type: "text", placeholder: "Nombre del colaborador" },
+      { label: "Cargo", type: "text", placeholder: "Cargo del colaborador" },
+      // Módulo 2: IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS.
+      {
+        label: "Identificación de Peligros y/o Riesgos",
+        type: "topics-table",
+        topicRevisadoOptions: ["SI", "NO"],
+        defaultValue: JSON.stringify([
+          {
+            tema: "BIOLÓGICO",
+            aspectos: [
+              { aspecto: "Virus, hongos, bacterias, parásitos, otros similares", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Picaduras - Mordeduras, rasguños de animales", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Salpicadura de fluidos corporales", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "PSICOSOCIAL",
+            aspectos: [
+              { aspecto: "Gestión organizacional (estilo de mando, pago, contratación, participación, inducción y capacitación, bienestar social, evaluación del desempeño, manejo de cambios)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Características de la organización del trabajo (comunicación, tecnología, organización del trabajo, demandas cualitativas y cuantitativas de la labor)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Características del grupo social del trabajo (relaciones, cohesión, calidad de interacciones, trabajo en equipo)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Condiciones de la tarea (Carga mental, contenido de la tarea, demandas emocionales, sistema de control, definición de roles, monotonía, otros)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Jornada de trabajo (pausas, trabajo nocturno, rotación, horas extras, descansos)", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "QUÍMICO",
+            aspectos: [
+              { aspecto: "Polvos orgánicos e inorgánicos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Fibras", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Líquidos (nieblas y rocíos)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Gases y vapores", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Humos metálicos, no metálicos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Material particulado", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "FÍSICOS",
+            aspectos: [
+              { aspecto: "Ruido (impacto, intermitente, o continuo)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Iluminación (luz visible por exceso o deficiencia)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Vibración (cuerpo entero, o segmentaria)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Temperaturas extremas (calor, o frío)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Presión atmosférica (normal y ajustada)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Radiaciones ionizantes (rayos x, gama, beta, alfa)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Radiaciones no ionizantes (láser, ultravioleta, infrarroja, Radiofrecuencia, microondas)", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "BIOMECÁNICO",
+            aspectos: [
+              { aspecto: "Postura (prolongada, mantenida, forzada, antigravitacionales)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Esfuerzo", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Movimiento repetitivo", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Manipulación manual de cargas", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "NATURALES",
+            aspectos: [
+              { aspecto: "Sismo y terremoto", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Inundación, derrumbe, deslizamiento", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Vendaval, tormenta, granizada", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+          {
+            tema: "CONDICIONES DE SEGURIDAD",
+            aspectos: [
+              { aspecto: "Mecánico (elementos o partes de máquinas, herramientas, equipos, piezas a trabajar, materiales proyectados sólidos o fluido)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Eléctrico (alta o baja tensión, estática)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Locativo (Sistemas y medios de Almacenamiento, superficies de trabajo irregularidades, deslizantes, con diferencia del nivel)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Tecnológico (explosión, fuga, derrame, incendio)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Accidentes de tránsito (por cualquier tipo de Movilidad)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Públicos (Robos, atracos, asaltos, atentados, desorden público, otro)", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Trabajo en Alturas", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Trabajo en espacios confinados", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Ventilación inadecuada", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Orden y aseo", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Caída de objetos", revisado: "", dia: "", observaciones: "" },
+              { aspecto: "Manejo de armas", revisado: "", dia: "", observaciones: "" },
+            ],
+          },
+        ]),
+      },
+      // OTROS PELIGROS / OBSERVACIONES.
+      { label: "Otros Peligros / Observaciones", type: "textarea", placeholder: "Describa brevemente otros peligros relacionados con la tarea que usted realiza y que no se encuentren en el listado" },
+      // Firmas.
+      { label: "Responsable de la encuesta", type: "signature" },
+      { label: "Participante de la inspección", type: "signature" },
+    ];
+
+    // Añadir campos modulares.
+    for (const spec of peligroFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          topicRevisadoOptions: spec.topicRevisadoOptions,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.topicRevisadoOptions) enriched[existingIdx].topicRevisadoOptions = spec.topicRevisadoOptions;
+      }
+    }
+
+    // Reordenar.
+    const pOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label) === "fecha",
+      (f) => normLbl(f.label) === "area",
+      (f) => normLbl(f.label) === "proceso",
+      (f) => normLbl(f.label) === "nombre colaborador",
+      (f) => normLbl(f.label) === "cargo",
+      (f) => f.type === "topics-table" && normLbl(f.label).includes("identificacion de peligros"),
+      (f) => normLbl(f.label).includes("otros peligros"),
+      (f) => normLbl(f.label) === "responsable de la encuesta",
+      (f) => normLbl(f.label) === "participante de la inspeccion",
+    ];
+    const pReordered: TemplateField[] = [];
+    const pUsed = new Set<string>();
+    for (const matcher of pOrderMatchers) {
+      for (const f of enriched) {
+        if (pUsed.has(f.id)) continue;
+        if (matcher(f)) { pReordered.push(f); pUsed.add(f.id); }
+      }
+    }
+    for (const f of enriched) {
+      if (!pUsed.has(f.id)) { pReordered.push(f); pUsed.add(f.id); }
+    }
+    enriched = pReordered;
   }
 
   return {

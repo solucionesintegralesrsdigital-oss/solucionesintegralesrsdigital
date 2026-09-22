@@ -2511,3 +2511,35 @@ Stage Summary:
 - La tabla topics-table tiene 10 temas con ~48 ítems predefinidos con opciones CONFORME/NO CONFORME/N/A + observaciones por ítem.
 - El PDF tiene arquitectura modular con título "INSPECCIÓN DE LAS INSTALACIONES FÍSICAS, SEGURIDAD INDUSTRIAL Y MEDIOAMBIENTALES" y 4 secciones.
 - Sin afectar otras plantillas.
+
+---
+Task ID: encuesta-peligro-modular
+Agent: main
+Task: Generar estructura modular para el PDF del archivo "Encuesta de peligro.xlsx" con: módulo datos generales (Fecha, Área, Proceso, Nombre colaborador, Cargo), tabla topics-table "IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS" con 7 categorías y ~40 ítems (opciones SI/NO), campo "Otros Peligros/Observaciones", 2 firmas (Responsable de la encuesta + Participante de la inspección).
+
+Work Log:
+- Inspección del XLSX: 1 hoja "ENCUESTA" con código SG-FR-23, versión 02/03. 7 categorías con ~40 ítems: BIOLÓGICO (3), PSICOSOCIAL (5), QUÍMICO (6), FÍSICOS (7), BIOMECÁNICO (4), NATURALES (3), CONDICIONES DE SEGURIDAD (12). Cabeceras: Fecha, Área, Proceso, Nombre colaborador, Cargo, Peligros/Riesgo + SI, Otros peligros/OBSERVACIONES, Firma del responsable de la encuesta + Firma del participante de la inspección.
+
+- `src/lib/template-parser.ts`:
+  - Detección `isPeligro`: regex sobre el nombre ("peligro" o "encuesta.*peligro") o 3 cabeceras en el texto ("identificacion de peligros" + "nombre colaborador" + "firma del responsable de la encuesta").
+  - Excluido de TODOS los bloques de Acta (18 condiciones).
+  - Bloque `if (isPeligro)`:
+    · Filtra campos espurios (cabeceras, 7 categorías, ~40 ítems, XLSX artifacts).
+    · Crea 9 campos: 5 datos generales + topics-table (7 temas con ~40 aspectos, topicRevisadoOptions: ["SI", "NO"]) + Otros Peligros/Observaciones (textarea) + 2 signatures (Responsable de la encuesta, Participante de la inspección).
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsPeligro`: detecta por nombre ("peligro") o campos topics-table "identificacion de peligros" + "responsable de la encuesta".
+  - `buildPeligroModularHtml`: HTML con:
+    · Título "ENCUESTA PARA LA IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS".
+    · Módulo 1: tabla con Fecha/Área, Proceso/Cargo, Nombre colaborador.
+    · Módulo 2: tabla de 3 columnas (N°, Tipo de Peligro y/o Riesgo, Estado [SI/NO con "X"]). Cada categoría se muestra como fila cabecera resaltada.
+    · Otros Peligros / Observaciones (notepad multilínea).
+    · 2 firmas lado a lado (Responsable de la encuesta + Participante de la inspección).
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al subir "Encuesta de peligro.xlsx", el parser genera 9 campos en orden modular.
+- La tabla topics-table tiene 7 temas con ~40 ítems predefinidos con opciones SI/NO.
+- El PDF tiene arquitectura modular con título "ENCUESTA PARA LA IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS" y 4 secciones.
+- Sin afectar otras plantillas.

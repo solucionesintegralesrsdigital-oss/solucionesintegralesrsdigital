@@ -86,7 +86,9 @@ export async function generateFilledPdfFromDocx(
     const isAltura_pre = detectIsAltura(template);
     const isHerramientas_pre = detectIsHerramientas(template);
     const isSeguridad_pre = detectIsSeguridad(template);
+    const isPeligro_pre = detectIsPeligro(template);
     const isModular =
+      isPeligro_pre ||
       isSeguridad_pre ||
       isHerramientas_pre ||
       isAltura_pre ||
@@ -186,11 +188,16 @@ export async function generateFilledPdfFromDocx(
     const isAltura = isAltura_pre;
     const isHerramientas = isHerramientas_pre;
     const isSeguridad = isSeguridad_pre;
-    console.log(LOG_PREFIX, `  ...isHerramientas: ${isHerramientas}, isSeguridad: ${isSeguridad}`);
+    const isPeligro = isPeligro_pre;
+    console.log(LOG_PREFIX, `  ...isSeguridad: ${isSeguridad}, isPeligro: ${isPeligro}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isSeguridad) {
+    if (isPeligro) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR PELIGRO): construyendo HTML modular...");
+      finalHtml = buildPeligroModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Peligro construido, longitud:", finalHtml.length);
+    } else if (isSeguridad) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR SEGURIDAD): construyendo HTML modular...");
       finalHtml = buildSeguridadModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Seguridad construido, longitud:", finalHtml.length);
@@ -692,6 +699,148 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (ENCUESTA DE PELIGRO)
+// ============================================================
+
+function detectIsPeligro(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/peligro/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const hasIdentificacion = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("identificacion de peligros")
+  );
+  const hasResponsable = template.fields.some((f) =>
+    norm(f.label) === "responsable de la encuesta"
+  );
+  return hasIdentificacion && hasResponsable;
+}
+
+function buildPeligroModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha")));
+  const area = getValue(findField((l) => l === "area"));
+  const proceso = getValue(findField((l) => l === "proceso"));
+  const nombreColaborador = getValue(findField((l) => l === "nombre colaborador"));
+  const cargo = getValue(findField((l) => l === "cargo"));
+
+  const peliField = findFieldByTypeAndLabel("topics-table", (l) => l.includes("identificacion de peligros"));
+  const peliValue = getValue(peliField);
+  const peliTopics = parseTopicsTableRows(peliValue);
+
+  const otrosPeligros = getValue(findField((l) => l.includes("otros peligros")));
+  const firmaResponsable = getValue(findField((l) => l === "responsable de la encuesta"));
+  const firmaParticipante = getValue(findField((l) => l === "participante de la inspeccion"));
+
+  let peliRowsHtml = "";
+  let n = 0;
+  for (const topic of peliTopics) {
+    peliRowsHtml += `
+      <tr style="background-color: #d6e4f0; font-weight: bold;">
+        <td colspan="3" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td>
+      </tr>
+    `;
+    for (const aspect of topic.aspectos) {
+      n++;
+      const r = (aspect.revisado || "").toUpperCase();
+      const siMark = r === "SI" ? "X" : "";
+      const noMark = r === "NO" ? "X" : "";
+      peliRowsHtml += `
+        <tr>
+          <td style="text-align: center;">${n}</td>
+          <td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>
+          <td style="text-align: center;">
+            <table style="width: 100%; border: none;">
+              <tr style="border: none;">
+                <td style="border: none; text-align: center;">${siMark}</td>
+                <td style="border: none; text-align: center;">${noMark}</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      `;
+    }
+  }
+
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">ENCUESTA PARA LA IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS</h1>
+      <h2 class="rs-section-title">1. Datos generales</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>Fecha:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Área:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(area) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Proceso:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(proceso) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Cargo:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(cargo) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Nombre colaborador:</strong></td>
+            <td class="rs-value-cell" colspan="3">${escapeHtml(nombreColaborador) || "&nbsp;"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">2. IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS</h2>
+      <p style="font-size: 10pt; margin: 0 0 8pt 0; font-style: italic;">Marque en la casilla que dice SI con una X si el peligro está presente en sus funciones, caso contrario marque NO.</p>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>
+            <th style="width: 4%;">N°</th>
+            <th style="width: 76%;">Tipo de Peligro y/o Riesgo</th>
+            <th style="width: 20%;">Estado (SI / NO)</th>
+          </tr>
+        </thead>
+        <tbody>${peliRowsHtml}</tbody>
+      </table>
+      <h2 class="rs-section-title">Otros Peligros / Observaciones</h2>
+      <div class="rs-notepad-content">${renderMultilineText(otrosPeligros)}</div>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Responsable de la encuesta</strong></td>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Participante de la inspección</strong></td>
+          </tr>
+          <tr>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaResponsable)}</td>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaParticipante)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 // ============================================================
