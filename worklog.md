@@ -2565,3 +2565,22 @@ Stage Summary:
 - El campo "Socialización" trae precargado el texto del Decreto 1072 y es editable.
 - La tabla "Inspectores" tiene columnas Nombre/Cargo/Firma.
 - NOTA: Las categorías EPP se basan en la descripción del usuario. Cuando el archivo XLSX esté disponible, se pueden ajustar las categorías exactas.
+
+---
+Task ID: epp-pdf-landscape
+Agent: main
+Task: Cambiar la rotación del PDF de Inspección de EPP a horizontal (landscape) para que la tabla ELEMENTOS A INSPECCIONAR quede bien organizada.
+
+Work Log:
+- `src/lib/docx-fill-pdf.ts`:
+  - `renderHtmlToPdf`: agregado parámetro `landscape?: boolean`.
+    · Cuando `landscape` es true: contenedor de 1123px (A4 horizontal @ 96dpi), padding reducido (6px 24px), `windowWidth: 1123`, y jsPDF con `orientation: "landscape"`.
+    · Cuando es false (default): comportamiento original (794px, portrait).
+  - En `generateFilledPdfFromDocx` paso 7: `const useLandscape = isEpp;` y se pasa como tercer argumento a `renderHtmlToPdf`.
+  - Solo afecta a Inspección de EPP. Todos los demás documentos siguen usando orientación vertical (portrait).
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al generar el PDF de Inspección de EPP, el documento se renderiza en orientación horizontal (landscape) con un contenedor de 1123px de ancho, lo que permite que la tabla ELEMENTOS A INSPECCIONAR (con 16+ columnas de categorías EPP) se vea bien organizada sin comprimir excesivamente las columnas.
+- Los demás documentos (Actas, Informes, Inspecciones de Seguridad, etc.) siguen usando orientación vertical (portrait) sin cambios.

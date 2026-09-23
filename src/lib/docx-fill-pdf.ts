@@ -373,8 +373,11 @@ export async function generateFilledPdfFromDocx(
 
     // 7. Renderizar el HTML final a PDF (multi-página A4) con
     //    html2canvas + jsPDF, con encabezado opcional.
+    //    Para Inspección de EPP usamos orientación horizontal (landscape)
+    //    porque la tabla ELEMENTOS A INSPECCIONAR tiene muchas columnas.
     console.log(LOG_PREFIX, "Paso 7: renderizando HTML → PDF...");
-    const pdfResult = await renderHtmlToPdf(finalHtml, headerConfig);
+    const useLandscape = isEpp;
+    const pdfResult = await renderHtmlToPdf(finalHtml, headerConfig, useLandscape);
     if (!pdfResult) {
       console.warn(LOG_PREFIX, "  renderHtmlToPdf devolvió null");
       return null;
@@ -3678,18 +3681,24 @@ function formatDateForDocx(value: string): string {
  */
 async function renderHtmlToPdf(
   htmlContent: string,
-  headerConfig?: HeaderConfig
+  headerConfig?: HeaderConfig,
+  landscape?: boolean
 ): Promise<{ content: string; dataUrl: string } | null> {
   const LOG_PREFIX = "[docx-fill-pdf:render]";
-  console.log(LOG_PREFIX, "creando contenedor temporal...");
+  console.log(LOG_PREFIX, "creando contenedor temporal... landscape:", !!landscape);
+
+  // A4 vertical: 794px x 1123px @ 96dpi
+  // A4 horizontal: 1123px x 794px @ 96dpi
+  const containerWidth = landscape ? 1123 : 794;
+  const containerPadding = landscape ? "6px 24px 28px 24px" : "6px 36px 28px 36px";
 
   const container = document.createElement("div");
   container.id = "rs-pdf-container";
   container.style.position = "fixed";
   container.style.left = "-99999px";
   container.style.top = "0";
-  container.style.width = "794px"; // A4 @ 96dpi
-  container.style.padding = "6px 36px 28px 36px";
+  container.style.width = containerWidth + "px"; // A4 @ 96dpi
+  container.style.padding = containerPadding;
   container.style.background = "#ffffff";
   container.style.color = "#000000";
   container.style.fontFamily = "'Calibri', 'Arial', 'Helvetica', sans-serif";
@@ -3725,7 +3734,7 @@ async function renderHtmlToPdf(
       useCORS: true,
       backgroundColor: "#ffffff",
       logging: false,
-      windowWidth: 794,
+      windowWidth: containerWidth,
     });
     console.log(
       LOG_PREFIX,
@@ -3742,6 +3751,7 @@ async function renderHtmlToPdf(
     const pdf = new jsPDF({
       unit: "pt",
       format: "a4",
+      orientation: landscape ? "landscape" : "portrait",
       compress: true,
     });
     const pageWidth = pdf.internal.pageSize.getWidth();
