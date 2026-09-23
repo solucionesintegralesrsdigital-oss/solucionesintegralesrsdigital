@@ -2543,3 +2543,25 @@ Stage Summary:
 - La tabla topics-table tiene 7 temas con ~40 ítems predefinidos con opciones SI/NO.
 - El PDF tiene arquitectura modular con título "ENCUESTA PARA LA IDENTIFICACIÓN DE PELIGROS Y/O RIESGOS" y 4 secciones.
 - Sin afectar otras plantillas.
+
+---
+Task ID: inspeccion-epp-modular
+Agent: main
+Task: Generar estructura modular para el PDF de "Inspección de EPP.xlsx" con: módulo datos generales (Fecha, Sede, Responsable, Área Evaluada), tabla "ELEMENTOS A INSPECCIONAR" con N°/Nombre/Cédula/Cargo + elementos EPP por categoría + observaciones por trabajador, campo "Hallazgos Encontrados/Recomendaciones" (textarea), campo "Socialización" (notepad editable con texto del Decreto 1072), tabla "Inspectores" (Nombre/Cargo/Firma). El archivo XLSX no estaba disponible en el servidor, se implementó basándose en la descripción del usuario.
+
+Work Log:
+- Nuevo tipo de campo `"epp-inspection-table"` en types.ts.
+- `TemplateField`: nuevo campo `eppCategories?: string[]` para las categorías EPP.
+- `FIELD_TYPE_LABELS` y `FIELD_TYPE_ICONS` en templates-view.tsx: agregada entrada `epp-inspection-table`.
+- `EppInspectionTableEditor` en forms-view.tsx: cada fila es un trabajador con Nombre/Cédula/Cargo + elementos EPP por categoría (input por cada categoría) + observaciones.
+- `FieldRenderer`: case `epp-inspection-table` que renderiza `EppInspectionTableEditor` con `eppCategories={field.eppCategories}`.
+- template-parser.ts: detección `isEpp`, bloque con 8 campos modulares (4 datos generales + epp-inspection-table + textarea + notepad + participants), 16 categorías EPP predefinidas.
+- docx-fill-pdf.ts: `detectIsEpp` + `buildEppModularHtml` con tabla de trabajadores (columnas dinámicas según categorías EPP) + hallazgos + socialización + inspectores.
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al subir "Inspección de EPP.xlsx" (cuando esté disponible), el parser detecta el tipo y genera 8 campos modulares.
+- La tabla "ELEMENTOS A INSPECCIONAR" permite agregar trabajadores con sus datos + 16 categorías EPP (PROTECCIÓN CABEZA Y ROSTRO: Careta ¿Tipo?, etc.) + observaciones.
+- El campo "Socialización" trae precargado el texto del Decreto 1072 y es editable.
+- La tabla "Inspectores" tiene columnas Nombre/Cargo/Firma.
+- NOTA: Las categorías EPP se basan en la descripción del usuario. Cuando el archivo XLSX esté disponible, se pueden ajustar las categorías exactas.

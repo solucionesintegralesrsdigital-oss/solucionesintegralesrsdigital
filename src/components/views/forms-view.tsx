@@ -1068,6 +1068,15 @@ function FieldRenderer({
             defaultRows={field.defaultValue}
           />
         );
+      case "epp-inspection-table":
+        return (
+          <EppInspectionTableEditor
+            value={value}
+            onChange={onChange}
+            defaultRows={field.defaultValue}
+            eppCategories={field.eppCategories}
+          />
+        );
       default:
         return (
           <Input
@@ -2485,6 +2494,137 @@ function FindingsTableEditor({
       >
         <Plus className="size-3.5" />
         Añadir hallazgo
+      </Button>
+    </div>
+  );
+}
+
+// ============================================================
+// Tabla de inspección EPP (campo tipo "epp-inspection-table")
+// ============================================================
+type EppWorkerRow = {
+  nombre: string;
+  cedula: string;
+  cargo: string;
+  elementos: { [categoria: string]: string };
+  observaciones: string;
+};
+
+function EppInspectionTableEditor({
+  value,
+  onChange,
+  defaultRows,
+  eppCategories,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  defaultRows?: string;
+  eppCategories?: string[];
+}) {
+  const rows: EppWorkerRow[] = useMemo(() => {
+    const parseSafe = (src: string): EppWorkerRow[] => {
+      if (!src) return [];
+      try {
+        const parsed = JSON.parse(src);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(
+          (item) => item && typeof item === "object" && !Array.isArray(item)
+        ).map((item: any) => ({
+          nombre: String(item.nombre ?? ""),
+          cedula: String(item.cedula ?? ""),
+          cargo: String(item.cargo ?? ""),
+          elementos: typeof item.elementos === "object" && !Array.isArray(item.elementos) ? item.elementos : {},
+          observaciones: String(item.observaciones ?? ""),
+        })) as EppWorkerRow[];
+      } catch { return []; }
+    };
+    const fromValue = parseSafe(value);
+    if (fromValue.length > 0) return fromValue;
+    return parseSafe(defaultRows ?? "");
+  }, [value, defaultRows]);
+
+  const categories = eppCategories ?? [];
+
+  useEffect(() => {
+    if (!value && defaultRows && rows.length > 0) {
+      onChange(JSON.stringify(rows));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function commit(newRows: EppWorkerRow[]) {
+    onChange(newRows.length > 0 ? JSON.stringify(newRows) : "");
+  }
+  function updateRow(idx: number, patch: Partial<EppWorkerRow>) {
+    commit(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  }
+  function updateElemento(idx: number, cat: string, val: string) {
+    commit(rows.map((r, i) => i === idx ? { ...r, elementos: { ...r.elementos, [cat]: val } } : r));
+  }
+  function addRow() {
+    commit([...rows, { nombre: "", cedula: "", cargo: "", elementos: {}, observaciones: "" }]);
+  }
+  function removeRow(idx: number) {
+    commit(rows.filter((_, i) => i !== idx));
+  }
+
+  return (
+    <div className="space-y-2">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Aún no hay trabajadores. Toca <b>&quot;Añadir trabajador&quot;</b> para agregar el primero.
+        </p>
+      )}
+      {rows.map((row, idx) => (
+        <div key={idx} className="rounded-md border border-[#C9D6E5] bg-white p-2 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+              <ClipboardList className="size-3" />
+              Trabajador {idx + 1}
+            </span>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-destructive" onClick={() => removeRow(idx)} aria-label={`Eliminar trabajador ${idx + 1}`}>
+              <Trash2 className="size-3.5" />
+            </Button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Nombre del trabajador</Label>
+              <Input value={row.nombre} onChange={(e) => updateRow(idx, { nombre: e.target.value })} placeholder="Nombre completo" className="h-8 text-xs" />
+            </div>
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Cédula</Label>
+              <Input value={row.cedula} onChange={(e) => updateRow(idx, { cedula: e.target.value })} placeholder="N° de cédula" className="h-8 text-xs" />
+            </div>
+            <div className="space-y-0.5">
+              <Label className="text-[11px] text-muted-foreground">Cargo</Label>
+              <Input value={row.cargo} onChange={(e) => updateRow(idx, { cargo: e.target.value })} placeholder="Cargo" className="h-8 text-xs" />
+            </div>
+          </div>
+          {categories.length > 0 && (
+            <div className="space-y-1.5">
+              {categories.map((cat) => {
+                const colonIdx = cat.indexOf(":");
+                const categoria = colonIdx >= 0 ? cat.slice(0, colonIdx).trim() : cat;
+                const item = colonIdx >= 0 ? cat.slice(colonIdx + 1).trim() : "";
+                return (
+                  <div key={cat} className="grid grid-cols-3 gap-2 items-center">
+                    <span className="text-[10px] font-semibold text-[#105090] uppercase">{categoria}</span>
+                    <span className="text-[10px] text-muted-foreground">{item}</span>
+                    <Input value={row.elementos?.[cat] ?? ""} onChange={(e) => updateElemento(idx, cat, e.target.value)} placeholder="¿Tipo? / Descripción" className="h-7 text-xs" />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="space-y-0.5">
+            <Label className="text-[11px] text-muted-foreground">Observaciones</Label>
+            <Input value={row.observaciones} onChange={(e) => updateRow(idx, { observaciones: e.target.value })} placeholder="Observaciones del trabajador" className="h-8 text-xs" />
+          </div>
+        </div>
+      ))}
+      <Button type="button" size="sm" variant="secondary" className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]" onClick={addRow}>
+        <Plus className="size-3.5" />
+        Añadir trabajador
       </Button>
     </div>
   );

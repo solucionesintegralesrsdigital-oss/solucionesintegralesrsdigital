@@ -41,6 +41,7 @@ export type FieldType =
   | "activities-table" // tabla de actividades con columnas: actividad (select), responsable (text), mes ejecución (month-year), estado (select Abierta/Cerrada)
   | "topics-table" // tabla jerárquica de temas a tratar: cada tema tiene subtemas (aspectos), cada subtema tiene Revisado (Sí/No) y Observaciones
   | "findings-table" // tabla de hallazgos con columnas: fecha (date), hallazgo (textarea), accionCorrectiva (textarea), responsable (text), fechaNuevaRevision (date)
+  | "epp-inspection-table" // tabla de inspección EPP: cada fila es un trabajador con sus datos + elementos EPP por categoría + observaciones
   | "quiz"; // cuestionario: preguntas (numeradas) con opciones (letras) y respuesta correcta
 
 /** Pregunta de un cuestionario (campo tipo 'quiz') */
@@ -127,6 +128,12 @@ export type TemplateField = {
    * herramientas donde cada herramienta tiene una foto.
    */
   topicHasImages?: boolean;
+  /**
+   * Solo para tipo 'epp-inspection-table': lista de categorías EPP
+   * a inspeccionar por cada trabajador. Formato "CATEGORÍA: item".
+   * Ej: "PROTECCIÓN CABEZA Y ROSTRO: Careta ¿Tipo?".
+   */
+  eppCategories?: string[];
   /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento

@@ -87,7 +87,9 @@ export async function generateFilledPdfFromDocx(
     const isHerramientas_pre = detectIsHerramientas(template);
     const isSeguridad_pre = detectIsSeguridad(template);
     const isPeligro_pre = detectIsPeligro(template);
+    const isEpp_pre = detectIsEpp(template);
     const isModular =
+      isEpp_pre ||
       isPeligro_pre ||
       isSeguridad_pre ||
       isHerramientas_pre ||
@@ -189,11 +191,16 @@ export async function generateFilledPdfFromDocx(
     const isHerramientas = isHerramientas_pre;
     const isSeguridad = isSeguridad_pre;
     const isPeligro = isPeligro_pre;
-    console.log(LOG_PREFIX, `  ...isSeguridad: ${isSeguridad}, isPeligro: ${isPeligro}`);
+    const isEpp = isEpp_pre;
+    console.log(LOG_PREFIX, `  ...isPeligro: ${isPeligro}, isEpp: ${isEpp}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isPeligro) {
+    if (isEpp) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR EPP): construyendo HTML modular...");
+      finalHtml = buildEppModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular EPP construido, longitud:", finalHtml.length);
+    } else if (isPeligro) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR PELIGRO): construyendo HTML modular...");
       finalHtml = buildPeligroModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Peligro construido, longitud:", finalHtml.length);
@@ -699,6 +706,178 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCIÓN DE EPP)
+// ============================================================
+
+function detectIsEpp(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/inspeccion.*epp/i.test(name)) return true;
+  if (/epp/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const hasEppTable = template.fields.some((f) =>
+    f.type === "epp-inspection-table"
+  );
+  const hasInspectores = template.fields.some((f) =>
+    f.type === "participants" && norm(f.label) === "inspectores"
+  );
+  return hasEppTable && hasInspectores;
+}
+
+function buildEppModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha")));
+  const sede = getValue(findField((l) => l === "sede"));
+  const responsable = getValue(findField((l) => l.includes("responsable de la inspeccion")));
+  const area = getValue(findField((l) => l.includes("area evaluada")));
+
+  // ELEMENTOS A INSPECCIONAR (epp-inspection-table)
+  const eppField = findFieldByTypeAndLabel("epp-inspection-table", (l) => l.includes("elementos a inspeccionar"));
+  const eppValue = getValue(eppField);
+  const eppCategories = eppField?.eppCategories ?? [];
+  let eppWorkers: any[] = [];
+  try {
+    eppWorkers = JSON.parse(eppValue || "[]");
+    if (!Array.isArray(eppWorkers)) eppWorkers = [];
+  } catch { eppWorkers = []; }
+
+  const hallazgos = getValue(findField((l) => l.includes("hallazgos encontrados")));
+  const socializacion = getValue(findField((l) => l === "socializacion"));
+
+  // Inspectores
+  const inspField = findFieldByTypeAndLabel("participants", (l) => l === "inspectores");
+  const inspValue = getValue(inspField);
+  const inspRows = parseParticipants(inspValue);
+
+  // Construir tabla de trabajadores
+  let eppRowsHtml = "";
+  if (eppWorkers.length === 0) {
+    eppRowsHtml = `<tr><td colspan="${4 + eppCategories.length}" style="text-align: center;">Sin trabajadores</td></tr>`;
+  } else {
+    for (let i = 0; i < eppWorkers.length; i++) {
+      const w = eppWorkers[i];
+      const elementos = w.elementos || {};
+      let elemCells = eppCategories.map((cat: string) => `<td>${escapeHtml(elementos[cat] ?? "") || "&nbsp;"}</td>`).join("");
+      eppRowsHtml += `
+        <tr>
+          <td style="text-align: center;">${i + 1}</td>
+          <td>${escapeHtml(w.nombre ?? "") || "&nbsp;"}</td>
+          <td>${escapeHtml(w.cedula ?? "") || "&nbsp;"}</td>
+          <td>${escapeHtml(w.cargo ?? "") || "&nbsp;"}</td>
+          ${elemCells}
+          <td>${escapeHtml(w.observaciones ?? "") || "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+  }
+
+  // Cabecera de la tabla EPP
+  const eppHeaderCells = `
+    <th style="width: 4%;">N°</th>
+    <th style="width: 12%;">Nombre del Trabajador</th>
+    <th style="width: 8%;">Cédula</th>
+    <th style="width: 10%;">Cargo</th>
+    ${eppCategories.map((cat: string) => {
+      const ci = cat.indexOf(":");
+      const categoria = ci >= 0 ? cat.slice(0, ci).trim() : cat;
+      const item = ci >= 0 ? cat.slice(ci + 1).trim() : "";
+      return `<th style="width: auto;"><div>${escapeHtml(categoria)}</div><div style="font-weight: normal; font-size: 8pt;">${escapeHtml(item)}</div></th>`;
+    }).join("")}
+    <th style="width: 12%;">Observaciones</th>
+  `;
+
+  // Inspectores rows
+  let inspRowsHtml = "";
+  if (inspRows.length === 0) {
+    for (let i = 0; i < 3; i++) {
+      inspRowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < inspRows.length; i++) {
+      const row = inspRows[i];
+      const nombre = getRowValue(row, ["Nombre", "Nombres y Apellidos"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      inspRowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    const remaining = Math.max(0, 3 - inspRows.length);
+    for (let i = 0; i < remaining; i++) {
+      inspRowsHtml += `<tr><td>${inspRows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN DE ELEMENTOS DE PROTECCIÓN PERSONAL</h1>
+      <h2 class="rs-section-title">1. Datos generales</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>Fecha:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Sede:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(sede) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Responsable:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(responsable) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Área Evaluada:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(area) || "&nbsp;"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">2. ELEMENTOS A INSPECCIONAR</h2>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>${eppHeaderCells}</tr>
+        </thead>
+        <tbody>${eppRowsHtml}</tbody>
+      </table>
+      <h2 class="rs-section-title">Hallazgos Encontrados / Recomendaciones</h2>
+      <div class="rs-notepad-content">${renderMultilineText(hallazgos)}</div>
+      <h2 class="rs-section-title">Socialización</h2>
+      <div class="rs-notepad-content">${renderMultilineText(socializacion)}</div>
+      <h2 class="rs-section-title">Inspectores</h2>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>
+            <th style="width: 5%;">N°</th>
+            <th style="width: 30%;">Nombre</th>
+            <th style="width: 25%;">Cargo</th>
+            <th style="width: 40%;">Firma</th>
+          </tr>
+        </thead>
+        <tbody>${inspRowsHtml}</tbody>
+      </table>
+    </div>
+  `;
 }
 
 // ============================================================

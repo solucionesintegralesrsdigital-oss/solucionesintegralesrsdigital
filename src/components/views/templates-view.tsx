@@ -96,6 +96,7 @@ const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   "activities-table": "Tabla de actividades (Acta CCL)",
   "topics-table": "Tabla de temas a tratar (CCL)",
   "findings-table": "Tabla de hallazgos (Preoperacional)",
+  "epp-inspection-table": "Tabla de inspección EPP",
   quiz: "Cuestionario (quiz)",
 };
 
@@ -119,6 +120,7 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
   "activities-table": ClipboardList,
   "topics-table": ClipboardList,
   "findings-table": ClipboardList,
+  "epp-inspection-table": ClipboardList,
   quiz: HelpCircle,
 };
 
