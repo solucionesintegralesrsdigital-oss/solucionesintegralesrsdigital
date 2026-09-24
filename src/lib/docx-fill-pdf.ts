@@ -371,13 +371,14 @@ export async function generateFilledPdfFromDocx(
       finalHtml = root.innerHTML;
     }
 
-    // 7. Renderizar el HTML final a PDF (multi-página A4) con
+    // 7. Renderizar el HTML final a PDF (multi-página) con
     //    html2canvas + jsPDF, con encabezado opcional.
-    //    Para Inspección de EPP usamos orientación horizontal (landscape)
+    //    Para Inspección de EPP usamos formato Tabloid horizontal (landscape)
     //    porque la tabla ELEMENTOS A INSPECCIONAR tiene muchas columnas.
     console.log(LOG_PREFIX, "Paso 7: renderizando HTML → PDF...");
     const useLandscape = isEpp;
-    const pdfResult = await renderHtmlToPdf(finalHtml, headerConfig, useLandscape);
+    const useFormat: "a4" | "tabloid" = isEpp ? "tabloid" : "a4";
+    const pdfResult = await renderHtmlToPdf(finalHtml, headerConfig, useLandscape, useFormat);
     if (!pdfResult) {
       console.warn(LOG_PREFIX, "  renderHtmlToPdf devolvió null");
       return null;
@@ -3682,22 +3683,41 @@ function formatDateForDocx(value: string): string {
 async function renderHtmlToPdf(
   htmlContent: string,
   headerConfig?: HeaderConfig,
-  landscape?: boolean
+  landscape?: boolean,
+  pageFormat?: "a4" | "tabloid"
 ): Promise<{ content: string; dataUrl: string } | null> {
   const LOG_PREFIX = "[docx-fill-pdf:render]";
-  console.log(LOG_PREFIX, "creando contenedor temporal... landscape:", !!landscape);
+  console.log(LOG_PREFIX, "creando contenedor temporal... landscape:", !!landscape, "format:", pageFormat ?? "a4");
 
-  // A4 vertical: 794px x 1123px @ 96dpi
-  // A4 horizontal: 1123px x 794px @ 96dpi
-  const containerWidth = landscape ? 1123 : 794;
-  const containerPadding = landscape ? "6px 24px 28px 24px" : "6px 36px 28px 36px";
+  // Dimensiones según formato y orientación @ 96dpi
+  // A4: 794px x 1123px (portrait), 1123px x 794px (landscape)
+  // Tabloid: 1224px x 1584px (portrait), 1584px x 1224px (landscape)
+  let containerWidth: number;
+  let containerPadding: string;
+  let pdfFormat: string;
+  let pdfOrientation: "portrait" | "landscape";
+
+  if (pageFormat === "tabloid") {
+    // Tabloid (Ledger): 11" x 17" = 1056pt x 1632pt
+    // @ 96dpi: 1056px x 1632px
+    containerWidth = landscape ? 1584 : 1224;
+    containerPadding = landscape ? "6px 28px 28px 28px" : "6px 40px 28px 40px";
+    pdfFormat = "tabloid";
+    pdfOrientation = landscape ? "landscape" : "portrait";
+  } else {
+    // A4 (default)
+    containerWidth = landscape ? 1123 : 794;
+    containerPadding = landscape ? "6px 24px 28px 24px" : "6px 36px 28px 36px";
+    pdfFormat = "a4";
+    pdfOrientation = landscape ? "landscape" : "portrait";
+  }
 
   const container = document.createElement("div");
   container.id = "rs-pdf-container";
   container.style.position = "fixed";
   container.style.left = "-99999px";
   container.style.top = "0";
-  container.style.width = containerWidth + "px"; // A4 @ 96dpi
+  container.style.width = containerWidth + "px";
   container.style.padding = containerPadding;
   container.style.background = "#ffffff";
   container.style.color = "#000000";
@@ -3750,8 +3770,8 @@ async function renderHtmlToPdf(
     console.log(LOG_PREFIX, "  jsPDF OK, creando PDF...");
     const pdf = new jsPDF({
       unit: "pt",
-      format: "a4",
-      orientation: landscape ? "landscape" : "portrait",
+      format: pdfFormat,
+      orientation: pdfOrientation,
       compress: true,
     });
     const pageWidth = pdf.internal.pageSize.getWidth();
