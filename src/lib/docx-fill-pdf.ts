@@ -88,7 +88,9 @@ export async function generateFilledPdfFromDocx(
     const isSeguridad_pre = detectIsSeguridad(template);
     const isPeligro_pre = detectIsPeligro(template);
     const isEpp_pre = detectIsEpp(template);
+    const isEmergencia_pre = detectIsEmergencia(template);
     const isModular =
+      isEmergencia_pre ||
       isEpp_pre ||
       isPeligro_pre ||
       isSeguridad_pre ||
@@ -192,11 +194,16 @@ export async function generateFilledPdfFromDocx(
     const isSeguridad = isSeguridad_pre;
     const isPeligro = isPeligro_pre;
     const isEpp = isEpp_pre;
-    console.log(LOG_PREFIX, `  ...isPeligro: ${isPeligro}, isEpp: ${isEpp}`);
+    const isEmergencia = isEmergencia_pre;
+    console.log(LOG_PREFIX, `  ...isEpp: ${isEpp}, isEmergencia: ${isEmergencia}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isEpp) {
+    if (isEmergencia) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR EMERGENCIA): construyendo HTML modular...");
+      finalHtml = buildEmergenciaModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Emergencia construido, longitud:", finalHtml.length);
+    } else if (isEpp) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR EPP): construyendo HTML modular...");
       finalHtml = buildEppModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular EPP construido, longitud:", finalHtml.length);
@@ -710,6 +717,142 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (INSPECCIÓN DISPOSITIVOS DE EMERGENCIA)
+// ============================================================
+
+function detectIsEmergencia(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/dispositivos\s+de\s+emergencia/i.test(name)) return true;
+  if (/dispositiv.*emerg/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  // Buscar 4 topics-tables característicos
+  const hasElementos = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("elementos a inspeccionar")
+  );
+  const hasBotiquin = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("verificacion de botiquin")
+  );
+  const hasUbicaciones = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("ubicaciones y señalizacion")
+  );
+  const hasEmergencia = template.fields.some((f) =>
+    f.type === "topics-table" && norm(f.label).includes("señalizacion emergencia")
+  );
+  return hasElementos && hasBotiquin && hasUbicaciones && hasEmergencia;
+}
+
+function buildEmergenciaModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  // Módulo 1: Datos generales
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha")));
+  const area = getValue(findField((l) => l === "area"));
+  const proceso = getValue(findField((l) => l.includes("proceso evaluado")));
+  const empresa = getValue(findField((l) => l === "empresa"));
+  const inspector = getValue(findField((l) => l === "inspector"));
+
+  // Helper para renderizar una topics-table como tabla HTML
+  function renderTopicsTable(labelMatch: string, opts: string[]): string {
+    const field = findFieldByTypeAndLabel("topics-table", (l) => l.includes(labelMatch));
+    if (!field) return "";
+    const value = getValue(field);
+    const topics = parseTopicsTableRows(value);
+    let html = "";
+    let n = 0;
+    for (const topic of topics) {
+      html += `<tr style="background-color: #d6e4f0; font-weight: bold;"><td colspan="${opts.length + 2}" style="text-transform: uppercase;">${escapeHtml(topic.tema) || "&nbsp;"}</td></tr>`;
+      for (const aspect of topic.aspectos) {
+        n++;
+        const r = (aspect.revisado || "").toUpperCase();
+        let marksHtml = "";
+        for (const opt of opts) {
+          marksHtml += `<td style="text-align: center; font-weight: bold;">${r === opt.toUpperCase() ? "X" : ""}</td>`;
+        }
+        html += `<tr><td style="text-align: center;">${n}</td><td>${escapeHtml(aspect.aspecto) || "&nbsp;"}</td>${marksHtml}<td>${escapeHtml(aspect.observaciones) || "&nbsp;"}</td></tr>`;
+      }
+    }
+    const headerCells = `<th style="width: 4%;">N°</th><th style="width: 40%;">Ítem</th>` +
+      opts.map((o) => `<th style="width: 8%;">${escapeHtml(o)}</th>`).join("") +
+      `<th style="width: 20%;">Observaciones</th>`;
+    return `<table class="rs-participants-table"><thead><tr>${headerCells}</tr></thead><tbody>${html}</tbody></table>`;
+  }
+
+  // Firmas
+  const renderFirma = (firma: string) => {
+    if (firma && firma.startsWith("data:image/")) {
+      return `<img src="${escapeHtml(firma)}" alt="Firma" style="max-width: 100%; max-height: 80px; object-fit: contain; display: block; margin: 0 auto;" />`;
+    }
+    return '<span class="rs-empty">&nbsp;</span>';
+  };
+  const firmaResp = getValue(findField((l) => l === "responsable de la inspeccion"));
+  const firmaPart = getValue(findField((l) => l === "participante de la inspeccion"));
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">INSPECCIÓN DE DISPOSITIVOS DE EMERGENCIA</h1>
+      <h2 class="rs-section-title">1. Datos generales</h2>
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell"><strong>Fecha:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Área:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(area) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Proceso Evaluado:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(proceso) || "&nbsp;"}</td>
+            <td class="rs-label-cell"><strong>Empresa:</strong></td>
+            <td class="rs-value-cell">${escapeHtml(empresa) || "&nbsp;"}</td>
+          </tr>
+          <tr>
+            <td class="rs-label-cell"><strong>Inspector:</strong></td>
+            <td class="rs-value-cell" colspan="3">${escapeHtml(inspector) || "&nbsp;"}</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 class="rs-section-title">2. ELEMENTOS A INSPECCIONAR</h2>
+      ${renderTopicsTable("elementos a inspeccionar", ["E", "S", "N/A"])}
+      <h2 class="rs-section-title">3. VERIFICACIÓN DE BOTIQUÍN TIPO A</h2>
+      ${renderTopicsTable("verificacion de botiquin", ["Bueno", "Malo"])}
+      <h2 class="rs-section-title">4. UBICACIONES Y SEÑALIZACIONES</h2>
+      ${renderTopicsTable("ubicaciones y señalizacion", ["Sí", "No", "N/A"])}
+      <h2 class="rs-section-title">5. SEÑALIZACIÓN EMERGENCIA</h2>
+      ${renderTopicsTable("señalizacion emergencia", ["Sí", "No"])}
+      <table class="rs-data-table">
+        <tbody>
+          <tr>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Responsable de la Inspección</strong></td>
+            <td class="rs-label-cell" style="width: 50%;"><strong>Participante de la Inspección</strong></td>
+          </tr>
+          <tr>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaResp)}</td>
+            <td style="text-align: center; min-height: 80px;">${renderFirma(firmaPart)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 // ============================================================

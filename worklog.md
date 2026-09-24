@@ -2584,3 +2584,18 @@ Work Log:
 Stage Summary:
 - Al generar el PDF de Inspección de EPP, el documento se renderiza en orientación horizontal (landscape) con un contenedor de 1123px de ancho, lo que permite que la tabla ELEMENTOS A INSPECCIONAR (con 16+ columnas de categorías EPP) se vea bien organizada sin comprimir excesivamente las columnas.
 - Los demás documentos (Actas, Informes, Inspecciones de Seguridad, etc.) siguen usando orientación vertical (portrait) sin cambios.
+
+---
+Task ID: inspeccion-dispositivos-emergencia-modular
+Agent: main
+Task: Generar estructura modular para el PDF de "Inspección Dispositivos de Emergencia.xlsx" con: módulo datos generales (Fecha, Área, Proceso Evaluado, Empresa, Inspector), tabla "ELEMENTOS A INSPECCIONAR" (topics-table con E/S/N/A + observaciones), tabla "VERIFICACIÓN DE BOTIQUÍN TIPO A" (topics-table con Bueno/Malo + observaciones), tabla "UBICACIONES Y SEÑALIZACIONES" (topics-table con Sí/No/N/A + observaciones), tabla "SEÑALIZACIÓN EMERGENCIA" (topics-table con Sí/No + observaciones), 2 firmas (Responsable + Participante). El archivo XLSX no estaba disponible en el servidor, se implementó basándose en la descripción del usuario.
+
+Work Log:
+- template-parser.ts: detección isEmergencia, bloque con 11 campos modulares (5 datos generales + 4 topics-table + 2 signatures).
+- docx-fill-pdf.ts: detectIsEmergencia + buildEmergenciaModularHtml con helper renderTopicsTable para renderizar las 4 tablas con "X" en las columnas correspondientes.
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- 4 tablas topics-table con categorías e ítems predefinidos según la descripción del usuario.
+- Cada tabla tiene opciones diferentes: E/S/N/A, Bueno/Malo, Sí/No/N/A, Sí/No.
+- Sin afectar otras plantillas.
