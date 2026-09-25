@@ -103,6 +103,57 @@ async function extractTextFromFile(file: File): Promise<{
     }
   }
 
+  // --- DOC (Word 97-2003) ---
+  // El formato .doc no es soportado por mammoth. Intentamos extraer
+  // texto básico leyendo el binario como string (los .doc tienen texto
+  // legible embebido entre caracteres de control). Si no funciona,
+  // devolvemos texto vacío y el parser usará el nombre del archivo
+  // para detectar el tipo de documento.
+  if (
+    type === "application/msword" ||
+    name.endsWith(".doc")
+  ) {
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      // Extraer texto legible del binario .doc: buscar secuencias de
+      // caracteres ASCII/UTF-8 imprimibles.
+      const bytes = new Uint8Array(arrayBuffer);
+      let text = "";
+      let currentRun = "";
+      for (let i = 0; i < bytes.length; i++) {
+        const b = bytes[i];
+        // Caracteres imprimibles ASCII + ñ/Ñ/acentos Latin-1 + saltos
+        if ((b >= 32 && b <= 126) || b === 10 || b === 13 ||
+            (b >= 160 && b <= 255)) {
+          currentRun += String.fromCharCode(b);
+        } else {
+          if (currentRun.length > 3) {
+            text += currentRun + "\n";
+          }
+          currentRun = "";
+        }
+      }
+      if (currentRun.length > 3) text += currentRun;
+      // Filtrar líneas muy cortas o basura
+      const lines = text.split("\n").filter((l) => l.trim().length >= 3);
+      text = lines.join("\n");
+      console.log("[parser] DOC: texto extraído, longitud:", text.length);
+
+      if (!text.trim()) {
+        warnings.push(
+          "No se pudo extraer texto del .doc. El sistema intentará detectar el tipo de documento por el nombre del archivo."
+        );
+      }
+      return { text, source: "docx" as any, warnings, positions: {} };
+    } catch (err) {
+      console.error("[parser] DOC error:", err);
+      warnings.push(
+        "No se pudo procesar el .doc. El sistema intentará detectar el tipo de documento por el nombre del archivo."
+      );
+      return { text: "", source: "docx" as any, warnings, positions: {} };
+    }
+  }
+
   // --- XLSX (Excel) ---
   if (
     type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||

@@ -32,7 +32,9 @@ export function getTemplateKind(template: DocumentTemplate): TemplateKind {
   if (
     mime ===
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    name.endsWith(".docx")
+    name.endsWith(".docx") ||
+    mime === "application/msword" ||
+    name.endsWith(".doc")
   ) {
     return "docx";
   }
