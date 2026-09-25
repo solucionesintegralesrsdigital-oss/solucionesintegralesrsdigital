@@ -1692,6 +1692,14 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     (/verificacion\s+de\s+botiquin/i.test(text.slice(0, 5000)) &&
       /señalizacion\s+emergencia/i.test(text.slice(0, 5000)) &&
       /punto\s+de\s+encuentro/i.test(text.slice(0, 5000)));
+  // Detectar "Acta de recibido a satisfacción": documento con
+  // "socialización", "Funciones, roles y Responsabilidades",
+  // "Sistema de Gestión de la Seguridad y Salud en el Trabajo".
+  const isActaRecibido = /acta\s+de\s+recibido/i.test(firmasName) ||
+    /recibido\s+a\s+satisfaccion/i.test(firmasName) ||
+    (/socializacion/i.test(text.slice(0, 5000)) &&
+      /funciones.*roles.*responsabilidades/i.test(text.slice(0, 5000)) &&
+      /sistema\s+de\s+gestion\s+de\s+la\s+seguridad/i.test(text.slice(0, 5000)));
 
   // Detectar si el documento tiene cabeceras de tabla de actividades
   // (Actividad, Responsable, etc.) ANTES de filtrarlas.
@@ -1711,7 +1719,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     );
   });
 
-  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
@@ -1780,7 +1788,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     return lbl === "tema" || lbl.startsWith("aspecto para revisar") || lbl === "item";
   });
 
-  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if ((hasTopicsTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Extraer la estructura jerárquica de temas y aspectos del DOCX
     const topics = extractTopicsFromText(text);
     enriched.push({
@@ -1800,7 +1808,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   //     (entre "Seguimiento y gestión del CCL" y "Tema").
   //   - Proposiciones y varios → textarea vacío para diligenciar.
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Filtrar los campos individuales que el parser detectó con estos
     // labels (los vamos a reemplazar por versiones notepad/textarea).
     enriched = enriched.filter((f) => {
@@ -1916,7 +1924,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // lo creamos al inicio.
   // SKIP para Informe de actividades (no aplica) y Firmas de Reunión
   // (se crea en su propio bloque modular más adelante).
-  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && enriched.some((f) => {
+  const hasNActa = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && enriched.some((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -1926,7 +1934,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("n ") || lbl.startsWith("n°") || lbl.startsWith("num") || lbl === "n acta" || lbl.startsWith("n acta");
   });
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !hasNActa) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !hasNActa) {
     enriched.unshift({
       id: crypto.randomUUID(),
       label: "N° acta",
@@ -1934,7 +1942,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
       placeholder: "Número del acta",
     });
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Si ya existe, lo movemos al inicio
     const nActaIdx = enriched.findIndex((f) => {
       const lbl = f.label
@@ -2005,7 +2013,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // ("Evidencias fotográficas") por 4 campos individuales tipo "image"
   // llamados "Foto 1", "Foto 2", "Foto 3" y "Foto 4". Cada uno permite
   // tomar una foto o subir una imagen independiente.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Filtrar cualquier campo image-gallery o cuyo label sea
     // "Evidencias fotográficas" (lo añade el parser general).
     enriched = enriched.filter((f) => {
@@ -2078,10 +2086,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // "Orden del día" (dependiendo del tipo de acta: CCL usa "Objetivo",
   // COPASST usa "Orden del día").
   // SKIP para Informe de actividades y Firmas de Reunión (no aplica).
-  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && hasField(
+  const hasObjetivo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && hasField(
     (lbl) => lbl.startsWith("objetivo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !hasObjetivo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !hasObjetivo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Objetivo de la reunión",
@@ -2089,10 +2097,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       required: false,
     });
   }
-  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && hasField(
+  const hasOrdenDia = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && hasField(
     (lbl) => lbl.startsWith("orden del dia") || lbl.startsWith("orden del d")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !hasOrdenDia) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !hasOrdenDia) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Orden del día",
@@ -2101,10 +2109,10 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     });
   }
   // Asegurar que existe el campo "Desarrollo de la Reunión"
-  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && hasField(
+  const hasDesarrollo = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && hasField(
     (lbl) => lbl.startsWith("desarrollo") && lbl.includes("reunion")
   );
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !hasDesarrollo) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !hasDesarrollo) {
     enriched.push({
       id: crypto.randomUUID(),
       label: "Desarrollo de la reunión",
@@ -2127,7 +2135,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
     : "Lectura del acta anterior y verificación de compromisos";
   // Default value para CCL (texto fijo del DOCX)
   const cclLecturaDefault = "Posteriormente, se lleva a cabo la lectura del acta de la reunión anterior, con el propósito de verificar el cumplimiento y seguimiento de los compromisos establecidos previamente.";
-  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia ? enriched.find((f) => {
+  const existingLectura = !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido ? enriched.find((f) => {
     const lbl = f.label
       .toLowerCase()
       .normalize("NFD")
@@ -2137,7 +2145,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       .trim();
     return lbl.startsWith("lectura") && lbl.includes("acta anterior");
   }) : undefined;
-  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && existingLectura) {
+  if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && existingLectura) {
     existingLectura.type = "notepad";
     existingLectura.label = lecturaLabelForType;
     if (!existingLectura.defaultValue) {
@@ -2155,7 +2163,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
         existingLectura.defaultValue = cclLecturaDefault;
       }
     }
-  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  } else if (!isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     let lecturaContent = "";
     if (isCopasst || isVigia) {
       lecturaContent = extractSectionContent(text, [
@@ -2278,7 +2286,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Reordenar los campos para que aparezcan en el orden esperado para
   // un Acta CCL. Si el documento NO es Acta CCL, se mantiene el orden
   // original.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     // Función auxiliar para normalizar labels
     const norm = (s: string) =>
       s
@@ -2411,7 +2419,7 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
   // Asistió (Sí/No), Firma.
-  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia) {
+  if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
@@ -5368,6 +5376,90 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       if (!emUsed.has(f.id)) { emReordered.push(f); emUsed.add(f.id); }
     }
     enriched = emReordered;
+  }
+
+  // ============================================================
+  // BLOQUE ACTA DE RECIBIDO A SATISFACCIÓN
+  // ============================================================
+  if (isActaRecibido) {
+    const normLbl = (s: string) =>
+      s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+
+    // Filtrar campos espurios.
+    const actaRSpurious = [
+      /^codigo\s*:/i, /^version\s*:?/i, /^fecha\s+de\s+vigencia/i,
+      /^gs-fr/i, /^acta\s+de\s+recibido/i,
+      /^nombre\s+del\s+documento/i, /^nombre\s+y\s+apellido/i,
+      /^cedula/i, /^cargo/i, /^firma/i,
+      /^no$/i, /^fila\s+\d+$/i, /^hoja$/i, /^hoja:.*$/i,
+    ];
+    enriched = enriched.filter((f) => {
+      const lbl = normLbl(f.label);
+      if (f.type === "participants") return true;
+      if (f.type === "rich-text") return true;
+      if (f.type === "image" || f.type === "image-gallery") return true;
+      return !actaRSpurious.some((rx) => rx.test(lbl));
+    });
+    enriched = enriched.filter((f) => f.type !== "image-gallery");
+
+    // Texto de la socialización con formato HTML.
+    const socializacionHtml = `<p>El presente documento tiene como propósito oficializar la socialización de las Funciones, roles y Responsabilidades frente al Sistema de Gestión de la Seguridad y Salud en el Trabajo, cumpliendo el rol como:</p><p>&nbsp;</p><p>La Alta Dirección de la empresa <strong>PROYECTOS BAMBOLE S.A.S</strong></p><p>&nbsp;</p><p><strong>HACE CONSTAR:</strong></p><p>&nbsp;</p><p>Que el día _____ de _____ de _____, se realizó a satisfacción la socialización sobre los roles y responsabilidades que tienen frente al _____, entendiendo a cabalidad cada una de estas y recibiendo copia física de la misma:</p>`;
+
+    const actaRFields: Array<{ label: string; type: FieldType; defaultValue?: string; placeholder?: string; columns?: string[]; customPdfName?: boolean }> = [
+      // Campo: Nombre del documento (para nombrar el PDF al guardar en Drive).
+      { label: "Nombre del documento", type: "text", placeholder: "Nombre con el que se guardará el PDF", customPdfName: true },
+      // Campo: Texto con formato (rich-text).
+      { label: "Socialización", type: "rich-text", defaultValue: socializacionHtml },
+      // Tabla de participantes.
+      { label: "Participantes", type: "participants", columns: ["Nombre y Apellido", "Cédula", "Cargo", "Firma"] },
+    ];
+
+    // Añadir campos modulares.
+    for (const spec of actaRFields) {
+      const specNorm = normLbl(spec.label);
+      const existingIdx = enriched.findIndex((f) => {
+        if (f.type !== spec.type) return false;
+        return normLbl(f.label) === specNorm;
+      });
+      if (existingIdx === -1) {
+        enriched.push({
+          id: crypto.randomUUID(),
+          label: spec.label,
+          type: spec.type,
+          required: false,
+          defaultValue: spec.defaultValue,
+          placeholder: spec.placeholder,
+          columns: spec.columns,
+          customPdfName: spec.customPdfName,
+        });
+      } else {
+        if (spec.defaultValue && !enriched[existingIdx].defaultValue) {
+          enriched[existingIdx].defaultValue = spec.defaultValue;
+        }
+        if (spec.columns) enriched[existingIdx].columns = spec.columns;
+        if (spec.customPdfName !== undefined) enriched[existingIdx].customPdfName = spec.customPdfName;
+      }
+    }
+
+    // Reordenar.
+    const arOrderMatchers: Array<(f: TemplateField) => boolean> = [
+      (f) => normLbl(f.label).includes("nombre del documento"),
+      (f) => f.type === "rich-text" && normLbl(f.label) === "socializacion",
+      (f) => f.type === "participants" && normLbl(f.label) === "participantes",
+    ];
+    const arReordered: TemplateField[] = [];
+    const arUsed = new Set<string>();
+    for (const matcher of arOrderMatchers) {
+      for (const f of enriched) {
+        if (arUsed.has(f.id)) continue;
+        if (matcher(f)) { arReordered.push(f); arUsed.add(f.id); }
+      }
+    }
+    for (const f of enriched) {
+      if (!arUsed.has(f.id)) { arReordered.push(f); arUsed.add(f.id); }
+    }
+    enriched = arReordered;
   }
 
   return {

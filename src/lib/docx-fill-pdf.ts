@@ -89,7 +89,9 @@ export async function generateFilledPdfFromDocx(
     const isPeligro_pre = detectIsPeligro(template);
     const isEpp_pre = detectIsEpp(template);
     const isEmergencia_pre = detectIsEmergencia(template);
+    const isActaRecibido_pre = detectIsActaRecibido(template);
     const isModular =
+      isActaRecibido_pre ||
       isEmergencia_pre ||
       isEpp_pre ||
       isPeligro_pre ||
@@ -195,11 +197,16 @@ export async function generateFilledPdfFromDocx(
     const isPeligro = isPeligro_pre;
     const isEpp = isEpp_pre;
     const isEmergencia = isEmergencia_pre;
-    console.log(LOG_PREFIX, `  ...isEpp: ${isEpp}, isEmergencia: ${isEmergencia}`);
+    const isActaRecibido = isActaRecibido_pre;
+    console.log(LOG_PREFIX, `  ...isEmergencia: ${isEmergencia}, isActaRecibido: ${isActaRecibido}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isEmergencia) {
+    if (isActaRecibido) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR ACTA RECIBIDO): construyendo HTML modular...");
+      finalHtml = buildActaRecibidoModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Acta Recibido construido, longitud:", finalHtml.length);
+    } else if (isEmergencia) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR EMERGENCIA): construyendo HTML modular...");
       finalHtml = buildEmergenciaModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Emergencia construido, longitud:", finalHtml.length);
@@ -717,6 +724,105 @@ function buildInformeModule4Evidencias(
 ): string {
   // Reutiliza el mismo formato que el Acta: 4 fotos en grid 2x2.
   return buildModule4Evidencias(fields, data);
+}
+
+// ============================================================
+// Construcción modular del HTML (ACTA DE RECIBIDO A SATISFACCIÓN)
+// ============================================================
+
+function detectIsActaRecibido(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/acta\s+de\s+recibido/i.test(name)) return true;
+  if (/recibido\s+a\s+satisfaccion/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const hasRichText = template.fields.some((f) =>
+    f.type === "rich-text" && norm(f.label) === "socializacion"
+  );
+  const hasParticipants = template.fields.some((f) =>
+    f.type === "participants" && norm(f.label) === "participantes"
+  );
+  return hasRichText && hasParticipants;
+}
+
+function buildActaRecibidoModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const findField = (predicate: (lbl: string) => boolean): TemplateField | undefined =>
+    fields.find((f) => predicate(normalizeText(f.label)));
+  const findFieldByTypeAndLabel = (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ): TemplateField | undefined =>
+    fields.find((f) => f.type === type && predicate(normalizeText(f.label)));
+  const getValue = (field: TemplateField | undefined): string => {
+    if (!field) return "";
+    return data[field.id] ?? field.defaultValue ?? "";
+  };
+
+  // Socialización (rich-text, valor es HTML)
+  const socializacionField = findFieldByTypeAndLabel("rich-text", (l) => l === "socializacion");
+  const socializacionHtml = getValue(socializacionField);
+
+  // Participantes
+  const participantesField = findFieldByTypeAndLabel("participants", (l) => l === "participantes");
+  const participantesValue = getValue(participantesField);
+  const rows = parseParticipants(participantesValue);
+
+  let partRowsHtml = "";
+  if (rows.length === 0) {
+    for (let i = 0; i < 5; i++) {
+      partRowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const nombre = getRowValue(row, ["Nombre y Apellido", "Nombre", "Nombres y Apellidos"]);
+      const cedula = getRowValue(row, ["Cédula", "Cedula"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      partRowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cedula) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    const remaining = Math.max(0, 5 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      partRowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  return `
+    <div class="rs-acta-document">
+      <h1 class="rs-main-title">ACTA DE RECIBIDO A SATISFACCIÓN</h1>
+      <h2 class="rs-section-title">Socialización</h2>
+      <div class="rs-notepad-content">
+        ${socializacionHtml || "<p>&nbsp;</p>"}
+      </div>
+      <h2 class="rs-section-title">Participantes</h2>
+      <table class="rs-participants-table">
+        <thead>
+          <tr>
+            <th style="width: 5%;">N°</th>
+            <th style="width: 30%;">Nombre y Apellido</th>
+            <th style="width: 15%;">Cédula</th>
+            <th style="width: 20%;">Cargo</th>
+            <th style="width: 30%;">Firma</th>
+          </tr>
+        </thead>
+        <tbody>${partRowsHtml}</tbody>
+      </table>
+    </div>
+  `;
 }
 
 // ============================================================

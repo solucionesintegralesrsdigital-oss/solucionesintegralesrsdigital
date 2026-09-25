@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,6 +51,12 @@ import {
   X,
   Image as ImageIcon,
   ClipboardList,
+  Bold,
+  Italic,
+  Underline,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
@@ -585,10 +591,13 @@ function FormFillSheet({
 
       // Subir el PDF generado a la carpeta elegida por el usuario.
       // Si el template tiene un campo "Nombre del informe" (típico de
-      // "Informe de actividades"), lo usamos como nombre base del PDF.
+      // Si el template tiene un campo con `customPdfName: true` o con
+      // label "nombre del informe" (típico de "Informe de actividades"),
+      // lo usamos como nombre base del PDF.
       setProgress(80);
       setProgressLabel("Subiendo formulario…");
       const customNameField = template.fields.find((f) => {
+        if (f.customPdfName) return true;
         const lbl = f.label
           .toLowerCase()
           .normalize("NFD")
@@ -596,7 +605,7 @@ function FormFillSheet({
           .replace(/[^a-z0-9\s]/g, " ")
           .replace(/\s+/g, " ")
           .trim();
-        return lbl === "nombre del informe";
+        return lbl === "nombre del informe" || lbl === "nombre del documento";
       });
       const customName = customNameField
         ? (submission.data[customNameField.id] ?? "").trim()
@@ -1025,6 +1034,14 @@ function FieldRenderer({
       case "notepad":
         return (
           <NotepadField
+            field={field}
+            value={value}
+            onChange={onChange}
+          />
+        );
+      case "rich-text":
+        return (
+          <RichTextField
             field={field}
             value={value}
             onChange={onChange}
@@ -1548,6 +1565,129 @@ function NotepadField({
             </Button>
             <Button type="button" onClick={handleSave}>
               Guardar cambios
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+// ============================================================
+// Campo tipo "rich-text" — texto con formato (negrita, color, etc.)
+// ============================================================
+function RichTextField({
+  field,
+  value,
+  onChange,
+}: {
+  field: TemplateField;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+
+  // HTML inicial (usar value o defaultValue del campo)
+  const initialHtml = value || field.defaultValue || "";
+
+  const exec = (command: string, val?: string) => {
+    document.execCommand(command, false, val);
+    if (editorRef.current) {
+      onChange(editorRef.current.innerHTML);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      {/* Vista previa */}
+      <div
+        className="rounded-md border border-[#C9D6E5] bg-gray-50/60 p-2.5 max-h-48 overflow-y-auto text-xs"
+        dangerouslySetInnerHTML={{ __html: initialHtml }}
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-8 text-xs"
+        onClick={() => setOpen(true)}
+      >
+        <Edit3 className="size-3.5" />
+        Editar texto con formato
+      </Button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Edit3 className="size-4 text-[#105090]" />
+              {field.label}
+            </DialogTitle>
+            <DialogDescription>
+              Edita el contenido con formato. Usa la barra de herramientas para negrita, color, etc.
+            </DialogDescription>
+          </DialogHeader>
+          {/* Barra de herramientas */}
+          <div className="flex flex-wrap gap-1 p-2 border-b border-[#C9D6E5] bg-gray-50 rounded-t-md">
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs font-bold" onClick={() => exec("bold")}>
+              <Bold className="size-3.5" />N
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs italic" onClick={() => exec("italic")}>
+              <Italic className="size-3.5" />I
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs underline" onClick={() => exec("underline")}>
+              <Underline className="size-3.5" />S
+            </Button>
+            <div className="w-px h-6 bg-[#C9D6E5] mx-1" />
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => exec("justifyLeft")}>
+              <AlignLeft className="size-3.5" />
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => exec("justifyCenter")}>
+              <AlignCenter className="size-3.5" />
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => exec("justifyRight")}>
+              <AlignRight className="size-3.5" />
+            </Button>
+            <div className="w-px h-6 bg-[#C9D6E5] mx-1" />
+            <input
+              type="color"
+              className="h-7 w-8 rounded border border-[#C9D6E5] cursor-pointer"
+              onChange={(e) => exec("foreColor", e.target.value)}
+              title="Color de texto"
+            />
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => exec("insertUnorderedList")}>
+              Lista
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => exec("insertOrderedList")}>
+              N°
+            </Button>
+            <div className="w-px h-6 bg-[#C9D6E5] mx-1" />
+            <select
+              className="h-7 text-xs rounded border border-[#C9D6E5] px-1"
+              onChange={(e) => exec("fontSize", e.target.value)}
+              defaultValue=""
+            >
+              <option value="" disabled>Tamaño</option>
+              <option value="2">Pequeño</option>
+              <option value="3">Normal</option>
+              <option value="5">Grande</option>
+              <option value="7">Muy grande</option>
+            </select>
+          </div>
+          {/* Editor contentEditable */}
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <div
+              ref={editorRef}
+              contentEditable
+              suppressContentEditableWarning
+              className="w-full h-[50vh] min-h-[280px] rounded-md border border-[#C9D6E5] bg-white p-3 text-sm leading-relaxed focus:outline-none focus:border-[#105090] overflow-y-auto"
+              dangerouslySetInnerHTML={{ __html: initialHtml }}
+              onInput={(e) => onChange((e.target as HTMLDivElement).innerHTML)}
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+              Cerrar
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -2599,3 +2599,48 @@ Stage Summary:
 - 4 tablas topics-table con categorías e ítems predefinidos según la descripción del usuario.
 - Cada tabla tiene opciones diferentes: E/S/N/A, Bueno/Malo, Sí/No/N/A, Sí/No.
 - Sin afectar otras plantillas.
+
+---
+Task ID: acta-recibido-satisfaccion-modular
+Agent: main
+Task: Generar estructura modular para "GS-FR-20 Acta de recibido a satisfacción.doc" con: campo "Nombre del documento" (para nombrar el PDF al guardar en Drive), campo tipo bloc de notas con formato (negrita, color, etc.) con texto de socialización, tabla de participantes (N°, Nombre y Apellido, Cédula, Cargo, Firma).
+
+Work Log:
+- `src/lib/types.ts`:
+  - Agregado `"rich-text"` al union `FieldType` (texto con formato: negrita, color, etc.).
+  - Agregado `customPdfName?: boolean` a `TemplateField` (campo usado como nombre del PDF).
+
+- `src/components/views/templates-view.tsx`:
+  - Agregado `"rich-text": "Texto con formato (negrita, color, etc.)"` a FIELD_TYPE_LABELS.
+  - Agregado `"rich-text": AlignLeft` a FIELD_TYPE_ICONS.
+
+- `src/components/views/forms-view.tsx`:
+  - Imports: agregados `useRef`, `Bold`, `Italic`, `Underline`, `AlignLeft`, `AlignCenter`, `AlignRight` de lucide-react.
+  - Nuevo componente `RichTextField`: editor con contentEditable que soporta:
+    · Negrita, cursiva, subrayado
+    · Alineación izquierda, centro, derecha
+    · Color de texto (input type=color)
+    · Listas ordenadas y no ordenadas
+    · Tamaño de fuente
+    · Vista previa + modal de edición con barra de herramientas
+  - `FieldRenderer`: agregado case `"rich-text"` que renderiza `RichTextField`.
+  - Lógica de `customPdfName`: ahora busca campos con `f.customPdfName === true` O label "nombre del informe" O "nombre del documento" para usar como nombre base del PDF.
+
+- `src/lib/template-parser.ts`:
+  - Detección `isActaRecibido`: regex sobre el nombre ("acta de recibido" o "recibido a satisfaccion") o 3 cabeceras en el texto ("socializacion" + "funciones.*roles.*responsabilidades" + "sistema de gestion de la seguridad").
+  - Excluido de TODOS los bloques de Acta (18 condiciones).
+  - Bloque `if (isActaRecibido)`:
+    · Crea 3 campos: "Nombre del documento" (text, customPdfName: true), "Socialización" (rich-text con HTML predefinido), "Participantes" (participants con columnas Nombre y Apellido/Cédula/Cargo/Firma).
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsActaRecibido`: detecta por nombre o campos rich-text "socializacion" + participants "participantes".
+  - `buildActaRecibidoModularHtml`: HTML con título "ACTA DE RECIBIDO A SATISFACCIÓN", sección Socialización (HTML del rich-text), tabla de participantes con N°/Nombre y Apellido/Cédula/Cargo/Firma.
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al subir "GS-FR-20 Acta de recibido a satisfacción.doc", el parser genera 3 campos modulares.
+- El campo "Nombre del documento" permite especificar el nombre con el que se guardará el PDF en Drive (gracias a customPdfName: true).
+- El campo "Socialización" es un editor rich-text con barra de herramientas (negrita, color, alineación, listas, tamaño) que viene pre-cargado con el texto de socialización y se puede editar.
+- La tabla "Participantes" tiene columnas N°/Nombre y Apellido/Cédula/Cargo/Firma con auto-numeración.
+- Sin afectar otras plantillas.

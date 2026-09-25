@@ -25,6 +25,7 @@ export type FieldType =
   | "text"
   | "textarea"
   | "notepad" // texto largo pre-rellenado con el contenido del DOCX, editable mediante botón "Editar" que abre modal tipo bloc de notas
+  | "rich-text" // texto largo con formato (negrita, color, etc.) usando contentEditable
   | "number"
   | "date"
   | "month-year" // fecha con solo mes y año (YYYY-MM)
@@ -134,6 +135,11 @@ export type TemplateField = {
    * Ej: "PROTECCIÓN CABEZA Y ROSTRO: Careta ¿Tipo?".
    */
   eppCategories?: string[];
+  /**
+   * Si true, este campo se usa como nombre personalizado del PDF
+   * al guardar en Drive (similar a "Nombre del informe").
+   */
+  customPdfName?: boolean;
   /**
    * Posición del campo dentro del documento original (PDF).
    * Sirve para que el PDF generado preserve el diseño del documento
