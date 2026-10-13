@@ -399,25 +399,6 @@ export async function generateFilledPdfFromDocx(
       finalHtml = root.innerHTML;
     }
 
-    // 6b. Inyectar tabla de metadatos (Código, Versión, Fecha de vigencia)
-    //     al inicio del HTML final, para TODOS los documentos (modulares y legacy).
-    //     Los metadatos se extraen del headerConfig (que se llena en el paso 4
-    //     para legacy, o del texto extraído para modulares).
-    const metaTableHtml = buildMetadataTableHtml(
-      headerConfig?.code || "",
-      headerConfig?.version || "",
-      headerConfig?.date || ""
-    );
-    if (metaTableHtml) {
-      // Insertar la tabla de metadatos justo después del primer <h1> o al inicio.
-      if (finalHtml.includes("<h1")) {
-        finalHtml = finalHtml.replace(/(<h1[^>]*>[\s\S]*?<\/h1>)/i, "$1" + metaTableHtml);
-      } else {
-        finalHtml = metaTableHtml + finalHtml;
-      }
-      console.log(LOG_PREFIX, "  tabla de metadatos inyectada");
-    }
-
     // 7. Renderizar el HTML final a PDF (multi-página) con
     //    html2canvas + jsPDF, con encabezado opcional.
     //    Para Inspección de EPP usamos formato Tabloid horizontal (landscape)
