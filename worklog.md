@@ -2644,3 +2644,25 @@ Stage Summary:
 - El campo "Socialización" es un editor rich-text con barra de herramientas (negrita, color, alineación, listas, tamaño) que viene pre-cargado con el texto de socialización y se puede editar.
 - La tabla "Participantes" tiene columnas N°/Nombre y Apellido/Cédula/Cargo/Firma con auto-numeración.
 - Sin afectar otras plantillas.
+
+---
+Task ID: metadatos-codigo-version-fecha-pdf
+Agent: main
+Task: Todas las plantillas deben mostrar Código, Versión y Fecha de vigencia en el PDF generado. Actualmente los PDFs modulares no muestran estos metadatos porque se hace SKIP del paso de extracción de metadatos.
+
+Work Log:
+- `src/lib/docx-fill-pdf.ts`:
+  - Para documentos modulares (SKIP del paso 1-4): ahora se extrae texto del archivo original usando `extractTextFromDataUrl(fileDataUrl, fileName)` que soporta DOCX (mammoth), XLSX (SheetJS) y DOC (binario).
+  - Nueva función `extractMetadataFromPlainText(text)`: busca patrones "Código: XXX", "Versión: XX", "Fecha de vigencia: DD de MES de YYYY" en el texto extraído.
+  - Los metadatos se inyectan en `headerConfig.code/version/date` para que estén disponibles.
+  - Nueva función `buildMetadataTableHtml(code, version, date)`: genera una tabla HTML con borde verde (como en el documento original) con los 3 campos.
+  - Paso 6b: después de construir el HTML final (modular o legacy), se inyecta la tabla de metadatos justo después del primer `<h1>` (título principal) del documento.
+  - Esto aplica a TODOS los documentos: modulares (Actas, Informes, Inspecciones, etc.) y legacy.
+
+- Verificación: tsc sin errores, build OK, dev server HTTP 200.
+
+Stage Summary:
+- Al generar cualquier PDF, el sistema extrae Código, Versión y Fecha de vigencia del archivo original (DOCX/XLSX/DOC) y los muestra en una tabla con borde verde en la parte superior del documento, justo debajo del título principal.
+- La tabla tiene el formato: Código: GS-FR-23 | Versión: 02 | Fecha de vigencia: 01 de marzo de 2025 (cada campo en una fila, con borde verde y fondo verde claro).
+- Si el documento no tiene estos metadatos, la tabla no se muestra (no genera errores).
+- Sin afectar la funcionalidad existente de las plantillas.

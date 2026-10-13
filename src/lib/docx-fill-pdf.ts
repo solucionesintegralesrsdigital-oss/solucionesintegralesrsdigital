@@ -178,6 +178,20 @@ export async function generateFilledPdfFromDocx(
       }
     } else {
       console.log(LOG_PREFIX, "Paso 1-4: SKIP (documento modular, no necesita mammoth/metadata)");
+      // Para documentos modulares, extraer metadatos del texto del archivo.
+      // Leemos el archivo (dataUrl) y extraemos código, versión y fecha.
+      try {
+        const fileText = await extractTextFromDataUrl(template.fileDataUrl, template.fileName);
+        const metaFromText = extractMetadataFromPlainText(fileText);
+        if (headerConfig) {
+          if (metaFromText.code) headerConfig.code = metaFromText.code;
+          if (metaFromText.version) headerConfig.version = metaFromText.version;
+          if (metaFromText.date) headerConfig.date = metaFromText.date;
+        }
+        console.log(LOG_PREFIX, "  metadatos extraídos del texto (modular):", metaFromText);
+      } catch (e) {
+        console.warn(LOG_PREFIX, "  no se pudieron extraer metadatos del texto:", e);
+      }
     }
 
     // 5. Detectar si el documento es un Acta CCL/COPASST (reusamos la detección pre)
@@ -383,6 +397,25 @@ export async function generateFilledPdfFromDocx(
       }
       console.log(LOG_PREFIX, `  valores inyectados: ${injectedCount}/${template.fields.length}`);
       finalHtml = root.innerHTML;
+    }
+
+    // 6b. Inyectar tabla de metadatos (Código, Versión, Fecha de vigencia)
+    //     al inicio del HTML final, para TODOS los documentos (modulares y legacy).
+    //     Los metadatos se extraen del headerConfig (que se llena en el paso 4
+    //     para legacy, o del texto extraído para modulares).
+    const metaTableHtml = buildMetadataTableHtml(
+      headerConfig?.code || "",
+      headerConfig?.version || "",
+      headerConfig?.date || ""
+    );
+    if (metaTableHtml) {
+      // Insertar la tabla de metadatos justo después del primer <h1> o al inicio.
+      if (finalHtml.includes("<h1")) {
+        finalHtml = finalHtml.replace(/(<h1[^>]*>[\s\S]*?<\/h1>)/i, "$1" + metaTableHtml);
+      } else {
+        finalHtml = metaTableHtml + finalHtml;
+      }
+      console.log(LOG_PREFIX, "  tabla de metadatos inyectada");
     }
 
     // 7. Renderizar el HTML final a PDF (multi-página) con
@@ -3917,6 +3950,109 @@ function formatDateForDocx(value: string): string {
     return `${d} de ${monthName} de ${y}`;
   }
   return value;
+}
+
+// ============================================================
+// Extracción de metadatos de texto plano (para documentos modulares)
+// ============================================================
+
+/**
+ * Extrae texto de un archivo almacenado como dataUrl.
+ * Soporta DOCX (mammoth), XLSX (SheetJS), DOC (binario) y texto plano.
+ */
+async function extractTextFromDataUrl(fileDataUrl: string, fileName: string): Promise<string> {
+  const name = (fileName || "").toLowerCase();
+  const arrayBuffer = dataUrlToArrayBuffer(fileDataUrl);
+
+  // DOCX: usar mammoth
+  if (name.endsWith(".docx")) {
+    try {
+      const mammoth: any = await import("mammoth");
+      const result = await mammoth.extractRawText({ arrayBuffer }).catch(() =>
+        mammoth.extractRawText({ buffer: arrayBuffer })
+      );
+      return result?.value || "";
+    } catch { return ""; }
+  }
+
+  // XLSX: usar SheetJS
+  if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
+    try {
+      const XLSX: any = await import("xlsx");
+      const workbook = XLSX.read(arrayBuffer, { type: "array" });
+      const lines: string[] = [];
+      for (const sheetName of workbook.SheetNames) {
+        const sheet = workbook.Sheets[sheetName];
+        const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
+        for (const row of rows) {
+          const cells = row.map((c: any) => String(c ?? "").trim()).filter((c: string) => c !== "");
+          if (cells.length > 0) lines.push(cells.join(" | "));
+        }
+      }
+      return lines.join("\n");
+    } catch { return ""; }
+  }
+
+  // DOC (Word 97-2003): extraer texto legible del binario
+  if (name.endsWith(".doc")) {
+    try {
+      const bytes = new Uint8Array(arrayBuffer);
+      let text = "";
+      let currentRun = "";
+      for (let i = 0; i < bytes.length; i++) {
+        const b = bytes[i];
+        if ((b >= 32 && b <= 126) || b === 10 || b === 13 || (b >= 160 && b <= 255)) {
+          currentRun += String.fromCharCode(b);
+        } else {
+          if (currentRun.length > 3) text += currentRun + "\n";
+          currentRun = "";
+        }
+      }
+      if (currentRun.length > 3) text += currentRun;
+      return text;
+    } catch { return ""; }
+  }
+
+  return "";
+}
+
+/**
+ * Extrae código, versión y fecha de vigencia de un texto plano.
+ * Busca patrones como "CÓDIGO: GS-FR-23", "VERSIÓN: 02",
+ * "FECHA DE VIGENCIA: 01 de marzo de 2025".
+ */
+function extractMetadataFromPlainText(text: string): { code: string; version: string; date: string } {
+  const result = { code: "", version: "", date: "" };
+  if (!text) return result;
+
+  // Código: busca "Código: XXX-XX-XX" o "CÓDIGO: XXX"
+  const codeMatch = text.match(/c[oó]digo\s*:\s*([A-Z]{1,6}[-_]?\d{0,3}[A-Z0-9\-_]*)/i);
+  if (codeMatch && codeMatch[1]) result.code = codeMatch[1].trim();
+
+  // Versión: busca "Versión: XX" o "VERSIÓN: 02"
+  const versionMatch = text.match(/versi[oó]n\s*:\s*(\d{1,3})/i);
+  if (versionMatch && versionMatch[1]) result.version = versionMatch[1].trim();
+
+  // Fecha de vigencia: busca "Fecha de vigencia: DD de MES de YYYY" o "FECHA DE VIGENCIA: YYYY/MM/DD"
+  const dateMatch = text.match(/fecha\s+de\s+vigencia\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i);
+  if (dateMatch && dateMatch[1]) result.date = dateMatch[1].trim();
+
+  return result;
+}
+
+/**
+ * Genera el HTML de la tabla de metadatos (Código, Versión, Fecha de vigencia)
+ * con borde verde, como se muestra en el documento original.
+ */
+function buildMetadataTableHtml(code: string, version: string, date: string): string {
+  if (!code && !version && !date) return "";
+  return `
+    <table style="border: 2px solid #008000; border-collapse: collapse; margin: 0 0 16px auto; width: auto; font-size: 9pt;">
+      ${code ? `<tr><td style="border: 1px solid #008000; padding: 2px 8px; background: #f0fff0;"><strong>Código:</strong> ${escapeHtml(code)}</td></tr>` : ""}
+      ${version ? `<tr><td style="border: 1px solid #008000; padding: 2px 8px; background: #f0fff0;"><strong>Versión:</strong> ${escapeHtml(version)}</td></tr>` : ""}
+      ${date ? `<tr><td style="border: 1px solid #008000; padding: 2px 8px; background: #f0fff0;"><strong>Fecha de vigencia:</strong> ${escapeHtml(date)}</td></tr>` : ""}
+    </table>
+  `;
 }
 
 // ============================================================
