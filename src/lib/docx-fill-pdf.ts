@@ -90,7 +90,9 @@ export async function generateFilledPdfFromDocx(
     const isEpp_pre = detectIsEpp(template);
     const isEmergencia_pre = detectIsEmergencia(template);
     const isActaRecibido_pre = detectIsActaRecibido(template);
+    const isAsistencia_pre = detectIsAsistencia(template);
     const isModular =
+      isAsistencia_pre ||
       isActaRecibido_pre ||
       isEmergencia_pre ||
       isEpp_pre ||
@@ -212,11 +214,16 @@ export async function generateFilledPdfFromDocx(
     const isEpp = isEpp_pre;
     const isEmergencia = isEmergencia_pre;
     const isActaRecibido = isActaRecibido_pre;
-    console.log(LOG_PREFIX, `  ...isEmergencia: ${isEmergencia}, isActaRecibido: ${isActaRecibido}`);
+    const isAsistencia = isAsistencia_pre;
+    console.log(LOG_PREFIX, `  ...isEmergencia: ${isEmergencia}, isActaRecibido: ${isActaRecibido}, isAsistencia: ${isAsistencia}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isActaRecibido) {
+    if (isAsistencia) {
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR ASISTENCIA A FORMACIÓN): construyendo HTML modular...");
+      finalHtml = buildAsistenciaModularHtml(template, submission);
+      console.log(LOG_PREFIX, "  HTML modular Asistencia construido, longitud:", finalHtml.length);
+    } else if (isActaRecibido) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR ACTA RECIBIDO): construyendo HTML modular...");
       finalHtml = buildActaRecibidoModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Acta Recibido construido, longitud:", finalHtml.length);
@@ -834,6 +841,214 @@ function buildActaRecibidoModularHtml(
           </tr>
         </thead>
         <tbody>${partRowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+// ============================================================
+// Construcción modular del HTML (FORMATO DE ASISTENCIA A FORMACIÓN)
+// ============================================================
+
+function detectIsAsistencia(template: DocumentTemplate): boolean {
+  const name = (template.name || "").toLowerCase();
+  if (/asistencia\s+a\s+formacion/i.test(name)) return true;
+  if (/formato\s+de\s+asistencia/i.test(name)) return true;
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const labels = template.fields.map((f) => norm(f.label)).join(" | ");
+  const hasDatosActividad =
+    labels.includes("tipo de actividad") && labels.includes("tema a tratar");
+  const hasAsistencia = template.fields.some(
+    (f) => f.type === "participants" && norm(f.label) === "asistencia"
+  );
+  const hasSoportes = template.fields.some(
+    (f) => f.type === "image-gallery" && norm(f.label).startsWith("soportes")
+  );
+  return hasDatosActividad && hasAsistencia && hasSoportes;
+}
+
+function buildAsistenciaModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const getValue = (label: string, type?: TemplateField["type"]): string => {
+    const f = fields.find(
+      (fld) => norm(fld.label) === label && (!type || fld.type === type)
+    );
+    if (!f) return "";
+    return data[f.id] ?? f.defaultValue ?? "";
+  };
+
+  // ---- Datos de la actividad (tabla con celdas azules como el original) ----
+  const rowTipoActividad = escapeHtml(getValue("tipo de actividad")) || "&nbsp;";
+  const rowTema = escapeHtml(getValue("tema a tratar")) || "&nbsp;";
+  const rowTematica = escapeHtml(getValue("tematica")) || "&nbsp;";
+  const rowDirigido = escapeHtml(getValue("dirigido a")) || "&nbsp;";
+  const rowLugar = escapeHtml(getValue("lugar")) || "&nbsp;";
+  const rowResponsable = escapeHtml(getValue("responsable de actividad")) || "&nbsp;";
+  const rowFecha = escapeHtml(getValue("fecha")) || "&nbsp;";
+  const rowHoraInicio = escapeHtml(getValue("hora inicio")) || "&nbsp;";
+  const rowHoraFin = escapeHtml(getValue("hora fin")) || "&nbsp;";
+
+  // Firma del responsable (signature → data URL de imagen).
+  const firmaValue = getValue("firma del responsable", "signature");
+  const firmaCell = firmaValue && firmaValue.startsWith("data:image/")
+    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" style="max-height: 60px; max-width: 100%; object-fit: contain; display: block; margin: 0 auto;" />`
+    : "&nbsp;";
+
+  // ---- Objetivo de la actividad ----
+  const objetivo = getValue("objetivo de la actividad") ||
+    getValue("objetivo de la acitivdad");
+  const objetivoHtml = objetivo
+    ? escapeHtml(objetivo).replace(/\n/g, "<br/>")
+    : "&nbsp;";
+
+  // ---- Tabla de asistencia ----
+  const asistField = fields.find(
+    (f) => f.type === "participants" && norm(f.label) === "asistencia"
+  );
+  const asistValue = asistField ? (data[asistField.id] ?? "") : "";
+  const rows = parseParticipants(asistValue);
+  let asistRowsHtml = "";
+  if (rows.length === 0) {
+    for (let i = 0; i < 5; i++) {
+      asistRowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const nombre = getRowValue(row, ["Nombre y Apellido", "Nombre", "Nombres y Apellidos"]);
+      const cedula = getRowValue(row, ["Cédula", "Cedula"]);
+      const cargo = getRowValue(row, ["Cargo"]);
+      const firma = getRowValue(row, ["Firma"]);
+      asistRowsHtml += `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+          <td>${escapeHtml(cedula) || "&nbsp;"}</td>
+          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
+          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      `;
+    }
+    const remaining = Math.max(0, 5 - rows.length);
+    for (let i = 0; i < remaining; i++) {
+      asistRowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
+    }
+  }
+
+  // ---- SOPORTES: título (NO es un campo de formulario).
+  // Fotos en una misma hoja, cada una de 5cm x 5cm (189px ≈ 5cm
+  // a la escala 794px→595pt del contenedor A4).
+  const soportesField = fields.find(
+    (f) => f.type === "image-gallery" && norm(f.label).startsWith("soportes")
+  );
+  const soportesValue = soportesField ? (data[soportesField.id] ?? "") : "";
+  let fotos: string[] = [];
+  if (soportesValue) {
+    try {
+      const parsed = JSON.parse(soportesValue);
+      if (Array.isArray(parsed)) {
+        fotos = parsed.filter(
+          (v: unknown) => typeof v === "string" && (v as string).startsWith("data:image/")
+        );
+      }
+    } catch {
+      if (soportesValue.startsWith("data:image/")) fotos = [soportesValue];
+    }
+  }
+  const totalSlots = Math.max(4, fotos.length);
+  const fotoCells: string[] = [];
+  for (let i = 0; i < totalSlots; i++) {
+    const foto = fotos[i];
+    const imgHtml = foto
+      ? `<img src="${escapeHtml(foto)}" alt="Foto ${i + 1}" style="width: 189px; height: 189px; object-fit: cover; display: block; margin: 0 auto;" />`
+      : `<div class="rs-asist-photo-placeholder">FOTO ${i + 1}</div>`;
+    fotoCells.push(`<td class="rs-asist-photo-cell">${imgHtml}</td>`);
+  }
+  // Grid 2 columnas x N filas (máx. 4 fotos → 2x2, todas en una hoja).
+  let soportesRowsHtml = "";
+  for (let i = 0; i < fotoCells.length; i += 2) {
+    soportesRowsHtml += `<tr>${fotoCells.slice(i, i + 2).join("")}${fotoCells.length % 2 === 1 && i === fotoCells.length - 1 ? "<td class=\"rs-asist-photo-cell\"></td>" : ""}</tr>`;
+  }
+
+  return `
+    <div class="rs-asist-document">
+      <h1 class="rs-main-title">FORMATO DE ASISTENCIA A FORMACIÓN</h1>
+      <table class="rs-asist-table">
+        <tbody>
+          <tr>
+            <td class="rs-asist-label" colspan="4">TIPO DE ACTIVIDAD:</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value" colspan="4">${rowTipoActividad}</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-label" colspan="3">TEMA A TRATAR</td>
+            <td class="rs-asist-label">TEMATICA</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value" colspan="3">${rowTema}</td>
+            <td class="rs-asist-value">${rowTematica}</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-label" colspan="2">LUGAR</td>
+            <td class="rs-asist-label" colspan="2">DIRIGIDO A:</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value" colspan="2">${rowLugar}</td>
+            <td class="rs-asist-value" colspan="2">${rowDirigido}</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-label" colspan="3">RESPONSABLE DE ACTIVIDAD</td>
+            <td class="rs-asist-label">Fecha</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value" colspan="3">${rowResponsable}</td>
+            <td class="rs-asist-value">${rowFecha}</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-label">Hora inicio</td>
+            <td class="rs-asist-label">Hora fin</td>
+            <td class="rs-asist-label" colspan="2">FIRMA</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value">${rowHoraInicio}</td>
+            <td class="rs-asist-value">${rowHoraFin}</td>
+            <td class="rs-asist-value" colspan="2">${firmaCell}</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-label" colspan="4">OBJETIVO DE LA ACTIVIDAD</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value rs-asist-objetivo" colspan="4">${objetivoHtml}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table class="rs-asist-table rs-asist-participants">
+        <thead>
+          <tr>
+            <th style="width: 5%;">N°</th>
+            <th style="width: 35%;">NOMBRE Y APELLIDO</th>
+            <th style="width: 15%;">CEDULA</th>
+            <th style="width: 20%;">CARGO</th>
+            <th style="width: 25%;">FIRMA</th>
+          </tr>
+        </thead>
+        <tbody>${asistRowsHtml}</tbody>
+      </table>
+
+      <h2 class="rs-asist-soportes-title">SOPORTES</h2>
+      <table class="rs-asist-photos-table">
+        <tbody>${soportesRowsHtml}</tbody>
       </table>
     </div>
   `;
@@ -3945,15 +4160,32 @@ async function extractTextFromDataUrl(fileDataUrl: string, fileName: string): Pr
   const name = (fileName || "").toLowerCase();
   const arrayBuffer = dataUrlToArrayBuffer(fileDataUrl);
 
-  // DOCX: usar mammoth
+  // DOCX: usar mammoth + leer headers/footers del ZIP (mammoth NO los
+  // extrae, y ahí vive la tabla de Código/Versión/Fecha de vigencia).
   if (name.endsWith(".docx")) {
+    let text = "";
     try {
       const mammoth: any = await import("mammoth");
       const result = await mammoth.extractRawText({ arrayBuffer }).catch(() =>
         mammoth.extractRawText({ buffer: arrayBuffer })
       );
-      return result?.value || "";
-    } catch { return ""; }
+      text = result?.value || "";
+    } catch { /* noop */ }
+    try {
+      const JSZip: any = await import("jszip");
+      const zip = await JSZip.loadAsync(arrayBuffer);
+      const headerFiles = Object.keys(zip.files).filter(
+        (n: string) => /^word\/(header|footer)\d*\.xml$/i.test(n)
+      );
+      for (const fname of headerFiles) {
+        const xml: string = await zip.files[fname].async("string");
+        const headerText = (xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [])
+          .map((m: string) => m.replace(/<[^>]+>/g, ""))
+          .join(" ");
+        if (headerText.trim()) text += "\n" + headerText;
+      }
+    } catch { /* noop */ }
+    return text;
   }
 
   // XLSX: usar SheetJS
@@ -4014,9 +4246,10 @@ function extractMetadataFromPlainText(text: string): { code: string; version: st
   const versionMatch = text.match(/versi[oó]n\s*:\s*(\d{1,3})/i);
   if (versionMatch && versionMatch[1]) result.version = versionMatch[1].trim();
 
-  // Fecha de vigencia: busca "Fecha de vigencia: DD de MES de YYYY" o "FECHA DE VIGENCIA: YYYY/MM/DD"
-  const dateMatch = text.match(/fecha\s+de\s+vigencia\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i);
-  if (dateMatch && dateMatch[1]) result.date = dateMatch[1].trim();
+  // Fecha de vigencia / actualización: busca "Fecha de vigencia: DD de MES
+  // de YYYY", "Fecha de Actualización: DD de MES de YYYY" o fechas numéricas.
+  const dateMatch = text.match(/fecha\s+de\s+(?:vigencia|actualizaci[oó]n)\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i);
+  if (dateMatch && dateMatch[1]) result.date = dateMatch[1].trim().replace(/\s+/g, " ");
 
   return result;
 }
@@ -5430,6 +5663,82 @@ function getFormStyles(): string {
       font-size: 9pt;
       font-style: italic;
       padding: 40px 0;
+    }
+
+    /* ====== Formato de asistencia a formación ====== */
+    /* Replica el formato original: etiquetas con fondo azul claro
+       (DAE7F6), texto negro, bordes negros de 1px. */
+    .rs-asist-document { padding: 0; }
+    .rs-asist-table td {
+      border: 1px solid #000000;
+      background-color: #ffffff;
+      padding: 5px 8px;
+      font-size: 10pt;
+      color: #000000;
+      text-align: center;
+      vertical-align: middle;
+    }
+    .rs-asist-table .rs-asist-label {
+      background-color: #dae7f6;
+      color: #000000;
+      font-weight: bold;
+      text-transform: uppercase;
+      text-align: center;
+      font-size: 9.5pt;
+    }
+    .rs-asist-table .rs-asist-value {
+      text-align: center;
+      min-height: 24px;
+    }
+    .rs-asist-table .rs-asist-objetivo {
+      text-align: left;
+      min-height: 60px;
+    }
+    .rs-asist-participants td { text-align: left; }
+    .rs-asist-participants td:nth-child(1) { text-align: center; }
+    .rs-asist-participants thead th {
+      background-color: #dae7f6;
+      color: #000000;
+      border: 1px solid #000000;
+      font-weight: bold;
+      text-transform: uppercase;
+      font-size: 9.5pt;
+    }
+    /* Título SOPORTES: NO es un campo de formulario, es un título
+       del documento original. */
+    .rs-asist-soportes-title {
+      font-size: 12pt;
+      color: #000000;
+      font-weight: bold;
+      text-transform: uppercase;
+      text-align: center;
+      margin: 18px 0 8px 0;
+      letter-spacing: 1px;
+    }
+    /* Fotos de soportes: todas en una misma hoja, 5cm x 5cm
+       (189px ≈ 5cm a la escala del contenedor A4). */
+    .rs-asist-photos-table {
+      border: none;
+      margin: 8px 0 4px 0;
+    }
+    .rs-asist-photos-table td.rs-asist-photo-cell {
+      border: 1px solid #000000;
+      width: 50%;
+      padding: 6px;
+      text-align: center;
+      vertical-align: middle;
+      background-color: #ffffff;
+    }
+    .rs-asist-photo-placeholder {
+      width: 189px;
+      height: 189px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #999;
+      font-size: 10pt;
+      font-weight: bold;
     }
 
     /* Valores inyectados (legacy) */

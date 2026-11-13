@@ -2666,3 +2666,29 @@ Stage Summary:
 - La tabla tiene el formato: Código: GS-FR-23 | Versión: 02 | Fecha de vigencia: 01 de marzo de 2025 (cada campo en una fila, con borde verde y fondo verde claro).
 - Si el documento no tiene estos metadatos, la tabla no se muestra (no genera errores).
 - Sin afectar la funcionalidad existente de las plantillas.
+
+---
+Task ID: formato-asistencia-formacion-modular
+Agent: main
+Task: "Formato de asistencia a formación.docx" — conservar la estructura y colores del formato original, mismos campos; SOPORTES es un TÍTULO (no campo de formulario); fotos cargadas todas en una misma hoja a 5cm x 5cm.
+
+Work Log:
+- Análisis del DOCX (scripts/analyze_asistencia.py, analyze_asistencia2.py):
+  - Tabla 0: 12 filas x 8 cols. Cabeceras con sombreado DAE7F6 (azul claro), texto negro, bordes negros 1px. Campos: TIPO DE ACTIVIDAD, TEMA A TRATAR, TEMATICA, DIRIGIDO A, LUGAR, RESPONSABLE DE ACTIVIDAD, Fecha, Hora inicio, Hora fin, FIRMA, OBJETIVO DE LA ACTIVIDAD, y tabla N°/NOMBRE Y APELLIDO/CEDULA/CARGO/FIRMA.
+  - Tabla 1 (SOPORTES): título + FOTO 1..4 (NO es campo de formulario).
+  - header1.xml: "Código: GS-FR-04, Versión: 03, Fecha de Actualización: 22 de Agosto de 2026, FORMATO DE ASISTENCIA A FORMACIÓN".
+
+- `src/lib/template-parser.ts`:
+  - Nueva detección `isAsistencia` (por nombre de archivo "asistencia a formación"/"formato de asistencia" o por contenido: tipo de actividad + tema a tratar + dirigido a + objetivo de la ac...).
+  - `!isAsistencia` agregado a las 18 exclusiones de los demás bloques.
+  - BLOQUE FORMATO DE ASISTENCIA A FORMACIÓN: filtra espurios (incluye FOTO 1-4 como image, SOPORTES, FIRMA), descarta image/image-gallery del parser general, unifica el participants en "Asistencia" con columnas [Nombre y Apellido, Cédula, Cargo, Firma], y crea 13 campos en orden del documento original: Tipo de actividad (text), Tema a tratar (text), Temática (text), Dirigido a (text), Lugar (text), Responsable de actividad (text), Fecha (date), Hora inicio (time), Hora fin (time), Firma del responsable (signature), Objetivo de la actividad (textarea), Asistencia (participants), Soportes (fotos) (image-gallery maxImages=4).
+
+- `src/lib/docx-fill-pdf.ts`:
+  - `detectIsAsistencia(template)` + `buildAsistenciaModularHtml(...)`: replica la estructura del formato original (tabla de datos con celdas etiqueta azul DAE7F6 y bordes negros), tabla de asistencia, título SOPORTES (solo título) y grid de fotos 2xN con cada foto a 189px ≈ 5cm x 5cm (todas en una misma hoja; smart page breaks no cortan las celdas).
+  - CSS nuevo en getFormStyles: .rs-asist-table (.rs-asist-label fondo #dae7f6, texto negro, bordes #000), .rs-asist-participants (thead azul DAE7F6), .rs-asist-soportes-title, .rs-asist-photos-table (celdas 50%, placeholder 189x189px).
+  - `isAsistencia` integrado en la cadena pre-mammoth (isModular) y en el paso 6 (buildAsistenciaModularHtml antes de ActaRecibido/Emergencia).
+  - `extractTextFromDataUrl` (DOCX): ahora también lee word/header*.xml y word/footer*.xml del ZIP con JSZip (mammoth no extrae headers) → permite extraer Código/Versión/Fecha de Actualización para el encabezado del PDF.
+  - `extractMetadataFromPlainText`: acepta "Fecha de Actualización" además de "Fecha de vigencia"; normaliza espacios múltiples.
+
+- Tests (scripts/test_parser_asistencia.js + run_parser_test.sh): compilación tsc del parser + ejecución con el DOCX real → 13 campos exactos, orden correcto, sin duplicados/espurios (VALIDACIÓN OK). test_asistencia_detection.js: detección por texto true; metadatos código GS-FR-04, versión 03, fecha 22 de Agosto de 2026 extraídos del header.
+- tsc sin errores, next build OK, dev server HTTP 200.
