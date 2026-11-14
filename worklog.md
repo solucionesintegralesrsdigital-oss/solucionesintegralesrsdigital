@@ -2725,3 +2725,18 @@ Work Log:
 - Fotos de soportes 5cm → 10cm: img inline y placeholder 189px → 378px (378px ≈ 10cm a escala A4 794px→595pt); .rs-asist-photos-table escapa el padding del contenedor con margin -36px y width calc(100%+72px) para que quepan 2 columnas de 10cm. Grid 2x2 (máx. 4 fotos) sigue cabiendo en UNA hoja (~850px < 1027px de contenido) con el salto forzado previo.
 - Verificación: scripts/test_header_layout.js replica drawHeader con jsPDF en Node → /tmp/header_test.pdf → inspección visual con pdftoppm (bordes, 3 columnas, logo proporcional 86x40pt, título centrado 2 líneas, metadatos centrados derecha ✓).
 - tsc sin errores. Dev server reiniciado (el OOM killer había matado next-server previo), HTTP 200.
+
+---
+Task ID: actas-gs-fr-06-reestructura-pdf
+Agent: main
+Task: Reestructurar el PDF de las actas (GS-FR-06: CCL/COPASST/VIGÍA SST) conservando la estructura del formato original adjunto (Acta CCL.docx); header con metadatos centrados a la derecha (ya global); sección 4. EVIDENCIAS FOTOGRAFICAS con fotos 10cm x 10cm en hoja aparte.
+
+Work Log:
+- Análisis del DOCX original (header1.xml + document.xml): header = tabla con bordes (logo | ACTA DE REUNIÓN | Código: GS-FR-06 / Versión: 03 / Fecha actualización); cuerpo = tabla datos de reunión (Tipo de Reunión bloque izq + N° acta/Fecha/Hora inicio/Hora fin/Lugar apilados der) + VERIFICACIÓN DE ASISTENCIA (Nombres/Cargo/¿Asistió? Si-No) + desarrollo numerado + tabla verificación + compromisos + próxima reunión + EVIDENCIAS FOTOGRAFICAS.
+- El parser (formulario) ya tenía manejo completo de actas (isActaCCL, reorder, notepads, topics-table, activities-table, Foto 1..4) — sin cambios.
+- `src/lib/docx-fill-pdf.ts` buildActaModularHtml:
+  - Módulo 0 reescrito al layout del original: .rs-acta-datos (bloque "Tipo de Reunión:" con valor debajo a la izquierda, rowspan 5; pares etiqueta/valor a la derecha). Nueva CSS en getFormStyles.
+  - Módulo 1 reescrito: N° | Nombres y Apellidos | Cargo | ¿Asistió? con subcolumnas Si/No y marca "X" (según valor Si/No/X del formulario); se quita la columna Firma que no existe en el original.
+  - Módulo 4 (buildModule4Evidencias): nuevo parámetro { largePhotos } — SOLO el acta pasa { largePhotos: true }: marcador .rs-force-page-break antes de la sección (empieza SIEMPRE en hoja aparte), wrapper .rs-evidencias-section (agregado a UNBREAKABLE_SELECTORS, inseparable), fotos 378px ≈ 10cm x 10cm (reutiliza .rs-asist-photos-table/.rs-asist-photo-cell con escape de márgenes para ancho completo). El informe (GS-FR-05) sigue usando el modo compacto de 240px (sin cambios).
+  - Eliminado el h1 "ACTA DE REUNIÓN DEL ..." bajo el header (duplicaba el título del encabezado, igual que se hizo en el formato de asistencia); el cuerpo empieza directo con la tabla de datos como el original.
+- Verificación visual: scripts/build_acta_sample.py extrae el CSS real de getFormStyles + genera /tmp/acta_sample.html; agent-browser renderiza a 794px → capturas: layout datos fiel al original, Si/No con X, fotos 10cm a ancho completo, placeholders FOTO 3/4. tsc sin errores; dev server HTTP 200.

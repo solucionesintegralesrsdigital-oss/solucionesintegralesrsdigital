@@ -3654,20 +3654,15 @@ function buildActaModularHtml(
   const modulo3 = buildModule3Desarrollo(isCopasst, isVigia, findField, findFieldByType, findFieldByTypeAndLabel, getValue);
 
   // ============================================================
-  // Módulo 4: EVIDENCIAS FOTOGRÁFICAS
+  // Módulo 4: EVIDENCIAS FOTOGRÁFICAS — fotos 10cm x 10cm en hoja aparte
   // ============================================================
-  const modulo4 = buildModule4Evidencias(fields, data);
+  const modulo4 = buildModule4Evidencias(fields, data, { largePhotos: true });
 
-  // Título principal del documento
-  const mainTitle = isVigia
-    ? "ACTA DE REUNIÓN DEL VIGÍA DE SEGURIDAD Y SALUD EN EL TRABAJO (VIGÍA SST)"
-    : isCopasst
-    ? "ACTA DE REUNIÓN DEL COMITÉ PARITARIO DE SEGURIDAD Y SALUD EN EL TRABAJO (COPASST)"
-    : "ACTA DE REUNIÓN DEL COMITÉ DE CONVIVENCIA LABORAL (CCL)";
-
+  // El título del documento ya aparece en el encabezado de página
+  // (drawHeader); el cuerpo empieza directo con la tabla de datos,
+  // como en el formato original.
   return `
     <div class="rs-acta-document">
-      <h1 class="rs-main-title">${escapeHtml(mainTitle)}</h1>
       ${modulo0}
       ${modulo1}
       ${modulo2}
@@ -3706,27 +3701,31 @@ function buildModule0GeneralData(
   const horaFin = getValue(horaFinField);
   const lugar = getValue(lugarField);
 
-  return `
-    <table class="rs-general-data">
-      <thead>
+  // Layout del formato original: bloque izquierdo con "Tipo de Reunión:"
+  // (valor centrado debajo) y a la derecha los pares etiqueta/valor
+  // apilados (N° acta, Fecha, Hora inicio, Hora fin, Lugar).
+  const pairRow = (label: string, value: string) => `
         <tr>
-          <th style="width: 18%;">Tipo de Reunión</th>
-          <th style="width: 14%;">N° acta</th>
-          <th style="width: 18%;">Fecha</th>
-          <th style="width: 16%;">Hora inicio</th>
-          <th style="width: 16%;">Hora fin</th>
-          <th style="width: 18%;">Lugar</th>
+          <td class="rs-acta-dato-label">${escapeHtml(label)}</td>
+          <td class="rs-acta-dato-value">${escapeHtml(value) || "&nbsp;"}</td>
         </tr>
-      </thead>
+  `;
+
+  return `
+    <table class="rs-acta-datos">
       <tbody>
         <tr>
-          <td>${escapeHtml(tipoReunion) || "&nbsp;"}</td>
-          <td>${escapeHtml(nActa) || "&nbsp;"}</td>
-          <td>${escapeHtml(fecha) || "&nbsp;"}</td>
-          <td>${escapeHtml(horaInicio) || "&nbsp;"}</td>
-          <td>${escapeHtml(horaFin) || "&nbsp;"}</td>
-          <td>${escapeHtml(lugar) || "&nbsp;"}</td>
+          <td class="rs-acta-tipo-reunion" rowspan="5">
+            <div class="rs-acta-tipo-reunion-label">Tipo de Reunión:</div>
+            <div class="rs-acta-tipo-reunion-value">${escapeHtml(tipoReunion) || "&nbsp;"}</div>
+          </td>
+          <td class="rs-acta-dato-label">N° acta</td>
+          <td class="rs-acta-dato-value">${escapeHtml(nActa) || "&nbsp;"}</td>
         </tr>
+        ${pairRow("Fecha:", fecha)}
+        ${pairRow("Hora inicio:", horaInicio)}
+        ${pairRow("Hora fin:", horaFin)}
+        ${pairRow("Lugar:", lugar)}
       </tbody>
     </table>
   `;
@@ -3745,7 +3744,17 @@ function buildModule1Participants(
 
   const value = getValue(participantsField);
   const rows = parseParticipants(value);
-  const columns = participantsField?.columns ?? ["Nombres y Apellidos", "Cargo", "Asistió", "Firma"];
+
+  // Marca "X" en la columna Si o No según el valor de asistencia.
+  const asistMark = (v: string, wantsSi: boolean): string => {
+    const n = normalizeText(v);
+    if (!n) return "&nbsp;";
+    const isSi = /^(si|x|s$)/.test(n);
+    const isNo = /^no/.test(n);
+    if (wantsSi && isSi) return "X";
+    if (!wantsSi && isNo) return "X";
+    return "&nbsp;";
+  };
 
   // Construir las filas de la tabla de participantes
   let rowsHtml = "";
@@ -3759,36 +3768,35 @@ function buildModule1Participants(
       const row = rows[i];
       const nombre = getRowValue(row, ["Nombres y Apellidos", "Nombre", "Nombre y Apellidos", "Nombres", "Nombre Completo"]);
       const cargo = getRowValue(row, ["Cargo"]);
-      const asistio = getRowValue(row, ["Asistió", "Asistencia"]);
-      const firma = getRowValue(row, ["Firma"]);
+      const asistio = getRowValue(row, ["Asistió", "Asistencia", "¿Asistió?"]);
       rowsHtml += `
         <tr>
           <td>${i + 1}</td>
           <td>${escapeHtml(nombre) || "&nbsp;"}</td>
           <td>${escapeHtml(cargo) || "&nbsp;"}</td>
-          <td>${escapeHtml(asistio) || "&nbsp;"}</td>
-          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+          <td>${asistMark(asistio, true)}</td>
+          <td>${asistMark(asistio, false)}</td>
         </tr>
       `;
     }
-    // Asegurar al menos 5 filas para que se vea como formulario
-    while (rows.length < 5 && rows.length > 0) {
-      // No agregar filas extras si ya hay datos
-      break;
-    }
   }
 
-  // Determinar el número de columnas
-  const hasNColumn = columns.length <= 4; // Si hay 4 o menos columnas, agregar columna N°
-  const headerCells = hasNColumn
-    ? `<th style="width: 6%;">N°</th><th style="width: 40%;">Nombres y Apellidos</th><th style="width: 24%;">Cargo</th><th style="width: 12%;">Asistió</th><th style="width: 18%;">Firma</th>`
-    : columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("");
-
+  // Estructura del formato original: N° | Nombres y Apellidos | Cargo |
+  // ¿Asistió? con subcolumnas Si / No.
   return `
     <h2 class="rs-section-title">1. VERIFICACIÓN DE ASISTENCIA INTEGRANTES DEL COMITÉ</h2>
     <table class="rs-participants-table">
       <thead>
-        <tr>${headerCells}</tr>
+        <tr>
+          <th rowspan="2" style="width: 6%;">N°</th>
+          <th rowspan="2" style="width: 44%;">Nombres y Apellidos</th>
+          <th rowspan="2" style="width: 26%;">Cargo</th>
+          <th colspan="2" style="width: 24%;">¿Asistió?</th>
+        </tr>
+        <tr>
+          <th style="width: 12%;">Si</th>
+          <th style="width: 12%;">No</th>
+        </tr>
       </thead>
       <tbody>
         ${rowsHtml}
@@ -3994,7 +4002,8 @@ function buildModule3Desarrollo(
 
 function buildModule4Evidencias(
   fields: TemplateField[],
-  data: Record<string, string>
+  data: Record<string, string>,
+  opts: { largePhotos?: boolean } = {}
 ): string {
   // Buscar los campos "Foto 1", "Foto 2", "Foto 3", "Foto 4"
   const fotoLabels = ["Foto 1", "Foto 2", "Foto 3", "Foto 4"];
@@ -4006,6 +4015,37 @@ function buildModule4Evidencias(
       return lbl === normFoto && f.type === "image";
     });
     if (found) fotoFields.push(found);
+  }
+
+  const sectionTitle = `<h2 class="rs-section-title">4. EVIDENCIAS FOTOGRÁFICAS</h2>`;
+
+  // Modo acta (GS-FR-06): fotos de 10cm x 10cm en una HOJA APARTE.
+  // El marcador .rs-force-page-break hace que la sección empiece siempre
+  // en una página nueva; el wrapper .rs-evidencias-section es inseparable.
+  if (opts.largePhotos) {
+    const fotoCells = fotoLabels.map((label, idx) => {
+      const field = fotoFields[idx];
+      const value = field ? (data[field.id] ?? "") : "";
+      const imgHtml = value && value.startsWith("data:image/")
+        ? `<img src="${escapeHtml(value)}" alt="${escapeHtml(label)}" style="width: 378px; height: 378px; object-fit: cover; display: block; margin: 0 auto;" />`
+        : `<div class="rs-asist-photo-placeholder">FOTO ${idx + 1}</div>`;
+      return `<td class="rs-asist-photo-cell">${imgHtml}</td>`;
+    });
+    const row1 = fotoCells.slice(0, 2).join("");
+    const row2 = fotoCells.slice(2, 4).join("");
+
+    return `
+      <div class="rs-force-page-break"></div>
+      <div class="rs-evidencias-section">
+        ${sectionTitle}
+        <table class="rs-asist-photos-table">
+          <tbody>
+            <tr>${row1}</tr>
+            <tr>${row2}</tr>
+          </tbody>
+        </table>
+      </div>
+    `;
   }
 
   // Construir las celdas de fotos (grid 2x2)
@@ -4028,7 +4068,7 @@ function buildModule4Evidencias(
   const row2 = fotoCells.slice(2, 4).join("");
 
   return `
-    <h2 class="rs-section-title">4. EVIDENCIAS FOTOGRÁFICAS</h2>
+    ${sectionTitle}
     <table class="rs-photos-table">
       <tbody>
         <tr>${row1}</tr>
@@ -4492,6 +4532,7 @@ async function renderHtmlToPdf(
       ".rs-participants-section",
       ".rs-injected-img",
       ".rs-asist-soportes-section",
+      ".rs-evidencias-section",
       "table",
       "hr",
     ];
@@ -5810,6 +5851,38 @@ function getFormStyles(): string {
       padding: 0;
       border: none;
       visibility: hidden;
+    }
+
+    /* Acta GS-FR-06: tabla de datos de la reunión, layout del original:
+       bloque "Tipo de Reunión" a la izquierda y pares etiqueta/valor
+       apilados a la derecha (N° acta, Fecha, Hora inicio, Hora fin, Lugar). */
+    .rs-acta-datos {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 4px 0 14px 0;
+    }
+    .rs-acta-datos td {
+      border: 1px solid #000000;
+      padding: 5px 8px;
+      vertical-align: middle;
+    }
+    .rs-acta-tipo-reunion {
+      width: 34%;
+      text-align: center;
+    }
+    .rs-acta-tipo-reunion-label {
+      font-weight: bold;
+      margin-bottom: 12px;
+    }
+    .rs-acta-tipo-reunion-value {
+      padding: 0 6px;
+    }
+    .rs-acta-dato-label {
+      width: 20%;
+      white-space: nowrap;
+    }
+    .rs-acta-dato-value {
+      width: 46%;
     }
 
     /* Valores inyectados (legacy) */
