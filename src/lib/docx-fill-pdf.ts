@@ -3603,7 +3603,7 @@ function buildFirmasParticipantsTable(
  *
  * Devuelve un string con el HTML listo para renderizar a PDF.
  */
-function buildActaModularHtml(
+export function buildActaModularHtml(
   template: DocumentTemplate,
   submission: FormSubmission,
   isCopasst: boolean,
@@ -3636,7 +3636,7 @@ function buildActaModularHtml(
   // ============================================================
   // Módulo 0: Encabezado + Datos generales
   // ============================================================
-  const modulo0 = buildModule0GeneralData(findField, getValue);
+  const modulo0 = buildModule0GeneralData(fields, findField, getValue, data, isCopasst, isVigia);
 
   // ============================================================
   // Módulo 1: VERIFICACIÓN DE ASISTENCIA INTEGRANTES DEL COMITÉ
@@ -3677,11 +3677,41 @@ function buildActaModularHtml(
 // ============================================================
 
 function buildModule0GeneralData(
+  fields: TemplateField[],
   findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
-  getValue: (field: TemplateField | undefined) => string
+  getValue: (field: TemplateField | undefined) => string,
+  data: Record<string, string>,
+  isCopasst: boolean = false,
+  isVigia: boolean = false
 ): string {
   // Buscar cada campo por label
-  const tipoReunionField = findField((l) => l.includes("tipo") && l.includes("reunion"));
+  // Tipo de Reunión: búsqueda robusta. Además de la etiqueta, se acepta
+  // cualquier campo select cuyas opciones sean Ordinaria/Extraordinaria y,
+  // si el campo hallado no trae valor, se busca el valor diligenciado en
+  // TODOS los campos candidatos (cubre plantillas guardadas con el campo
+  // duplicado o con otra etiqueta).
+  const tipoCandidates = fields.filter((f) => {
+    const lbl = normalizeText(f.label);
+    if (lbl.includes("tipo") && lbl.includes("reunion")) return true;
+    return (
+      f.type === "select" &&
+      (f.options ?? []).some((o) => /ordinaria|extraordinaria/i.test(o))
+    );
+  });
+  const tipoReunionField = findField((l) => l.includes("tipo") && l.includes("reunion")) ?? tipoCandidates[0];
+  let tipoReunion = getValue(tipoReunionField);
+  if (!tipoReunion.trim()) {
+    for (const c of tipoCandidates) {
+      const v = (data[c.id] ?? "").trim();
+      if (v) {
+        tipoReunion = v;
+        break;
+      }
+    }
+  }
+  if (!tipoReunion.trim() && tipoReunionField?.defaultValue) {
+    tipoReunion = tipoReunionField.defaultValue;
+  }
   const nActaField = findField((l) =>
     l.startsWith("n ") || l.startsWith("n°") || l === "n acta" || l.startsWith("n acta") || l.startsWith("nacta")
   );
@@ -3694,12 +3724,18 @@ function buildModule0GeneralData(
   );
   const lugarField = findField((l) => l === "lugar" || l.startsWith("lugar"));
 
-  const tipoReunion = getValue(tipoReunionField);
   const nActa = getValue(nActaField);
   const fecha = formatDateForDocx(getValue(fechaField));
   const horaInicio = getValue(horaInicioField);
   const horaFin = getValue(horaFinField);
   const lugar = getValue(lugarField);
+
+  // Texto del comité debajo del valor (como en el formato original).
+  const comiteEjemplo = isVigia
+    ? "Vigía de Seguridad y Salud en el Trabajo (Vigía SST)"
+    : isCopasst
+    ? "Comité Paritario de Seguridad y Salud en el Trabajo (COPASST)"
+    : "Comité Convivencia Laboral (CCL)";
 
   // Layout del formato original: bloque izquierdo con "Tipo de Reunión:"
   // (valor centrado debajo) y a la derecha los pares etiqueta/valor
@@ -3718,6 +3754,7 @@ function buildModule0GeneralData(
           <td class="rs-acta-tipo-reunion" rowspan="5">
             <div class="rs-acta-tipo-reunion-label">Tipo de Reunión:</div>
             <div class="rs-acta-tipo-reunion-value">${escapeHtml(tipoReunion) || "&nbsp;"}</div>
+            <div class="rs-acta-tipo-reunion-comite">${escapeHtml(comiteEjemplo)}</div>
           </td>
           <td class="rs-acta-dato-label">N° acta</td>
           <td class="rs-acta-dato-value">${escapeHtml(nActa) || "&nbsp;"}</td>
@@ -4244,9 +4281,18 @@ async function extractTextFromDataUrl(fileDataUrl: string, fileName: string): Pr
       );
       for (const fname of headerFiles) {
         const xml: string = await zip.files[fname].async("string");
-        const headerText = (xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [])
-          .map((m: string) => m.replace(/<[^>]+>/g, ""))
-          .join(" ");
+        // Extraer párrafo a párrafo: los runs (<w:t>) de un MISMO párrafo
+        // son fragmentos del mismo texto (p.ej. "Versión: " + "0" + "3") y
+        // se concatenan SIN espacios. Unir todos los runs del XML con un
+        // espacio rompe valores como "03" o "22 de agosto de 2026".
+        const paragraphs = xml.split(/<\/w:p>/i);
+        const paragraphTexts: string[] = [];
+        for (const p of paragraphs) {
+          const runs = p.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || [];
+          const t = runs.map((m: string) => m.replace(/<[^>]+>/g, "")).join("");
+          if (t.trim().length > 0) paragraphTexts.push(t.trim());
+        }
+        const headerText = paragraphTexts.join(" ");
         if (headerText.trim()) text += "\n" + headerText;
       }
     } catch { /* noop */ }
@@ -4299,21 +4345,25 @@ async function extractTextFromDataUrl(fileDataUrl: string, fileName: string): Pr
  * Busca patrones como "CÓDIGO: GS-FR-23", "VERSIÓN: 02",
  * "FECHA DE VIGENCIA: 01 de marzo de 2025".
  */
-function extractMetadataFromPlainText(text: string): { code: string; version: string; date: string } {
+export function extractMetadataFromPlainText(text: string): { code: string; version: string; date: string } {
   const result = { code: "", version: "", date: "" };
   if (!text) return result;
 
-  // Código: busca "Código: XXX-XX-XX" o "CÓDIGO: XXX"
+  // Código: busca "Código: XXX-XX-XX" o "CÓDIGO: XXX". La extracción
+  // párrafo a párrafo ya produce el valor limpio; se recortan espacios
+  // de borde por seguridad.
   const codeMatch = text.match(/c[oó]digo\s*:\s*([A-Z]{1,6}[-_]?\d{0,3}[A-Z0-9\-_]*)/i);
-  if (codeMatch && codeMatch[1]) result.code = codeMatch[1].trim();
+  if (codeMatch && codeMatch[1]) result.code = codeMatch[1].replace(/\s+/g, "").trim();
 
-  // Versión: busca "Versión: XX" o "VERSIÓN: 02"
-  const versionMatch = text.match(/versi[oó]n\s*:\s*(\d{1,3})/i);
-  if (versionMatch && versionMatch[1]) result.version = versionMatch[1].trim();
+  // Versión: busca "Versión: XX" o "VERSIÓN: 02". Tolerante a espacios
+  // entre dígitos generados por los runs del XML ("0 3" → "03").
+  const versionMatch = text.match(/versi[oó]n\s*:\s*(\d(?:[\s\d]{0,5}\d)?)/i);
+  if (versionMatch && versionMatch[1]) result.version = versionMatch[1].replace(/\s+/g, "").trim();
 
-  // Fecha de vigencia / actualización: busca "Fecha de vigencia: DD de MES
-  // de YYYY", "Fecha de Actualización: DD de MES de YYYY" o fechas numéricas.
-  const dateMatch = text.match(/fecha\s+de\s+(?:vigencia|actualizaci[oó]n)\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i);
+  // Fecha de vigencia / actualización: "Fecha de vigencia: DD de MES de
+  // YYYY", "Fecha de Actualización: …" y también la forma corta del acta
+  // "Fecha actualización: …" (sin "de").
+  const dateMatch = text.match(/fecha\s+(?:de\s+)?(?:vigencia|actualizaci[oó]n|emisi[oó]n|creaci[oó]n|elaboraci[oó]n)\s*:\s*([\d]{1,2}\s+de\s+\w+\s+de\s+\d{4}|[\d]{1,2}[\/\-][\d]{1,2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i);
   if (dateMatch && dateMatch[1]) result.date = dateMatch[1].trim().replace(/\s+/g, " ");
 
   return result;
@@ -5603,7 +5653,7 @@ function buildParticipantsTable(
 // CSS tipo formulario profesional
 // ============================================================
 
-function getFormStyles(): string {
+export function getFormStyles(): string {
   return `
     * { box-sizing: border-box; }
     body, div, p, span, td, th, h1, h2, h3, h4, h5, h6, li {
@@ -5643,6 +5693,51 @@ function getFormStyles(): string {
     .rs-acta-document .rs-topics-table th,
     .rs-acta-document .rs-section-title {
       font-size: 11pt;
+    }
+
+    /* Acta GS-FR-06: documento encerrado en borde negro; títulos de
+       sección centrados en franja gris (como el formato original);
+       bordes de tabla en negro (sin azules). */
+    .rs-acta-document {
+      padding: 6px;
+      border: 2px solid #000000;
+    }
+    .rs-acta-document .rs-section-title {
+      text-align: center;
+      background-color: #D9D9D9;
+      color: #000000;
+      border: 1px solid #000000;
+      padding: 3px 6px;
+      margin: 10px 0 6px 0;
+    }
+    .rs-acta-document table td,
+    .rs-acta-document table th {
+      border-color: #000000;
+    }
+    .rs-acta-document th,
+    .rs-acta-document thead tr:first-child td,
+    .rs-acta-document thead tr:first-child th,
+    .rs-acta-document .rs-topics-table .rs-topic-header td {
+      background-color: #D9D9D9;
+      color: #000000;
+    }
+    .rs-acta-document tbody tr:nth-child(even) td {
+      background-color: #ffffff;
+    }
+    .rs-acta-document .rs-acta-tipo-reunion-comite {
+      font-weight: bold;
+      margin-top: 12px;
+    }
+    /* Acta: sin azules — subtítulos y acentos de notepads en negro/gris. */
+    .rs-acta-document h2,
+    .rs-acta-document h3,
+    .rs-acta-document h4,
+    .rs-acta-document .rs-desarrollo-item strong {
+      color: #000000;
+    }
+    .rs-acta-document .rs-notepad-content {
+      border-left-color: #9c9c9c;
+      background-color: #ffffff;
     }
 
     /* Título principal */

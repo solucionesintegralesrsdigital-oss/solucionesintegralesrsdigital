@@ -2759,3 +2759,19 @@ Work Log:
   - ActivitiesTableEditor: nueva prop monthDefault ("current" para Tabla de actividades, "next" para Compromisos próxima reunión según el label); prefiere mesEjecucion vacío al inicializar y en filas nuevas.
 - `src/lib/docx-fill-pdf.ts` (getFormStyles): .rs-acta-document en Arial con overrides de 11pt para cuerpo, tablas, notepads y títulos de sección (selectores prefijados para vencer la regla global Calibri y los tamaños por defecto). Verificado con CSS computado (14.6667px = 11pt) en navegador headless.
 - Pruebas: scripts/check-acta-defaults.mjs parsea Acta CCL.docx real (selects, responsables, tipos) y prueba normalizeActaFields sobre plantilla legacy. tsc sin errores en archivos modificados; dev server HTTP 200.
+
+---
+Task ID: actas-gs-fr-06-pdf-borde-header-franjas-tipo-reunion
+Agent: main
+Task: PDF de actas — borde negro alrededor del documento; header con Código/Versión/Fecha completos; títulos de sección centrados; franjas grises (no azules); bug de Tipo de Reunión (opción elegida no aparecía); texto del comité debajo de Tipo de Reunión según el tipo de acta.
+
+Work Log:
+- CAUSA RAÍZ del header: extractTextFromDataUrl unía TODOS los runs <w:t> del XML con espacios → "Versión: 0 3" → regex capturaba "0"; y el regex de fecha exigía "fecha DE actualización" pero el acta dice "Fecha actualización:" → fecha vacía. Reproducido con mammoth+jszip sobre el DOCX real.
+- `src/lib/docx-fill-pdf.ts`:
+  - extractTextFromDataUrl: extracción de header/footer XML párrafo a párrafo (runs del mismo párrafo concatenados sin espacios).
+  - extractMetadataFromPlainText: versión tolerante a espacios entre dígitos ("0 3" → "03"); fecha acepta "fecha [de] actualización/vigencia/emisión/creación/elaboración". Verificado con 4 actas reales: {GS-FR-06, 03, 22 de agosto de 2026}.
+  - buildModule0GeneralData: búsqueda robusta del campo Tipo de Reunión (por etiqueta O por select con opciones Ordinaria/Extraordinaria; si el campo hallado no trae valor, busca el valor diligenciado en todos los candidatos y cae al defaultValue). Nueva firma (fields, findField, getValue, data, isCopasst, isVigia).
+  - Módulo 0: debajo del valor de Tipo de Reunión se muestra el comité según el tipo de acta: CCL → "Comité Convivencia Laboral (CCL)", COPASST → "Comité Paritario de Seguridad y Salud en el Trabajo (COPASST)", VIGÍA → "Vigía de Seguridad y Salud en el Trabajo (Vigía SST)" (negrita, como el original).
+  - getFormStyles (scope .rs-acta-document): documento con border 2px negro + padding; .rs-section-title centrada con fondo gris D9D9D9 y borde negro (franja como el original); th/thead y rs-topic-header con fondo D9D9D9 y texto negro; bordes de tabla en negro (antes #4a90e2 azul); filas pares sin tinte azul; subtítulos h3/h2 y strong del desarrollo en negro; barras laterales de notepads en gris y fondo blanco.
+  - Exportados para pruebas: buildActaModularHtml, getFormStyles, extractMetadataFromPlainText.
+- Pruebas: scripts/test-acta-extraction2.mjs (4 DOCX reales), scripts/test-acta-e2e.mjs (HTML modular completo con Extraordinaria + participantes SI/NO + actividades → capturas en navegador: borde, franjas grises, títulos centrados, comité debajo del tipo, sin azules), scripts/test-acta-header.mjs (réplica jsPDF del header con los valores reales: Código/Versión/Fecha completos, sin desbordes).
