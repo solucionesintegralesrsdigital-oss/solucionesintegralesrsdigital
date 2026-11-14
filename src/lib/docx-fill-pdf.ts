@@ -1001,7 +1001,6 @@ function buildAsistenciaModularHtml(
 
   return `
     <div class="rs-asist-document">
-      <h1 class="rs-main-title">FORMATO DE ASISTENCIA A FORMACIÓN</h1>
       <table class="rs-asist-table">
         <tbody>
           <tr>
