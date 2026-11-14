@@ -96,6 +96,12 @@ export type TemplateField = {
    */
   columns?: string[];
   /**
+   * Solo para tipo 'participants': columnas que se renderizan como lista
+   * desplegable al diligenciar. La clave es el nombre de la columna y el
+   * valor la lista de opciones. Ej: { "Asistió": ["SI", "NO"] }.
+   */
+  participantColumnSelects?: Record<string, string[]>;
+  /**
    * Solo para tipo 'quiz': lista de preguntas con sus opciones y
    * el índice de la respuesta correcta.
    */

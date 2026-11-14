@@ -2740,3 +2740,22 @@ Work Log:
   - Módulo 4 (buildModule4Evidencias): nuevo parámetro { largePhotos } — SOLO el acta pasa { largePhotos: true }: marcador .rs-force-page-break antes de la sección (empieza SIEMPRE en hoja aparte), wrapper .rs-evidencias-section (agregado a UNBREAKABLE_SELECTORS, inseparable), fotos 378px ≈ 10cm x 10cm (reutiliza .rs-asist-photos-table/.rs-asist-photo-cell con escape de márgenes para ancho completo). El informe (GS-FR-05) sigue usando el modo compacto de 240px (sin cambios).
   - Eliminado el h1 "ACTA DE REUNIÓN DEL ..." bajo el header (duplicaba el título del encabezado, igual que se hizo en el formato de asistencia); el cuerpo empieza directo con la tabla de datos como el original.
 - Verificación visual: scripts/build_acta_sample.py extrae el CSS real de getFormStyles + genera /tmp/acta_sample.html; agent-browser renderiza a 794px → capturas: layout datos fiel al original, Si/No con X, fotos 10cm a ancho completo, placeholders FOTO 3/4. tsc sin errores; dev server HTTP 200.
+
+---
+Task ID: actas-gs-fr-06-fuente-defaults-formulario
+Agent: main
+Task: Formatos de actas — fuente Arial 11 en el PDF; columna Asistió como lista desplegable SI/NO; mes de ejecución tipo fecha mm/yyyy con defaults (actividades = mes actual, compromisos = mes siguiente); responsables por defecto según el formato original; Próxima Reunión month-year con default mes siguiente.
+
+Work Log:
+- `src/lib/types.ts`: nueva prop TemplateField.participantColumnSelects (columna → opciones de lista desplegable).
+- `src/lib/template-parser.ts`:
+  - Actas: participants gana participantColumnSelects {"Asistió": ["SI","NO"]}.
+  - Actas: tablas de actividades/compromisos con responsable por defecto según el formato original diligenciado (Acta CCL 08-2026 / Copasst 08-2026): CCL → "CCL / Soluciones Integrales R&S SAS" (y "Soluciones Integrales R&S SAS" para vigencia); COPASST → "COPASST / Soluciones Integrales R&S SAS" (y "Soluciones Integrales R&S SAS" para indicadores); VIGÍA SST sin responsables en el original. mesEjecucion se deja vacío (se prefiere dinámico).
+  - Exporta getCurrentMonthValue() / getNextMonthValue() (YYYY-MM) y normalizeActaFields(fields) que actualiza EN MEMORIA plantillas de actas ya guardadas (select SI/NO + responsables) sin re-subir el DOCX.
+- `src/components/views/forms-view.tsx`:
+  - FormFillSheet normaliza los campos con normalizeActaFields (useMemo) y usa normalizedFields en seeding/validación/render.
+  - Seeding: month-year "Próxima Reunión" sin valor → getNextMonthValue() al abrir el formulario.
+  - ParticipantsEditor: nueva prop columnSelects → renderiza Select para esas columnas (Asistió = SI/NO).
+  - ActivitiesTableEditor: nueva prop monthDefault ("current" para Tabla de actividades, "next" para Compromisos próxima reunión según el label); prefiere mesEjecucion vacío al inicializar y en filas nuevas.
+- `src/lib/docx-fill-pdf.ts` (getFormStyles): .rs-acta-document en Arial con overrides de 11pt para cuerpo, tablas, notepads y títulos de sección (selectores prefijados para vencer la regla global Calibri y los tamaños por defecto). Verificado con CSS computado (14.6667px = 11pt) en navegador headless.
+- Pruebas: scripts/check-acta-defaults.mjs parsea Acta CCL.docx real (selects, responsables, tipos) y prueba normalizeActaFields sobre plantilla legacy. tsc sin errores en archivos modificados; dev server HTTP 200.

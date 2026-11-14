@@ -5610,8 +5610,40 @@ function getFormStyles(): string {
       font-family: 'Calibri', 'Arial', 'Helvetica', sans-serif;
     }
 
-    /* Documento Acta */
-    .rs-acta-document { padding: 0; }
+    /* Documento Acta — GS-FR-06: todo el cuerpo del acta en Arial 11pt
+       (requisito del formato). Los selectores van prefijados para ganarle
+       a la regla global de Calibri y a los tamaños por defecto. */
+    .rs-acta-document { padding: 0; font-size: 11pt; }
+    .rs-acta-document,
+    .rs-acta-document p,
+    .rs-acta-document div,
+    .rs-acta-document span,
+    .rs-acta-document td,
+    .rs-acta-document th,
+    .rs-acta-document li,
+    .rs-acta-document h1,
+    .rs-acta-document h2,
+    .rs-acta-document h3,
+    .rs-acta-document h4,
+    .rs-acta-document h5,
+    .rs-acta-document h6 {
+      font-family: Arial, 'Helvetica', sans-serif;
+    }
+    .rs-acta-document p,
+    .rs-acta-document li,
+    .rs-acta-document .rs-notepad-content,
+    .rs-acta-document .rs-notepad-content p,
+    .rs-acta-document .rs-desarrollo-item,
+    .rs-acta-document .rs-acta-datos td,
+    .rs-acta-document .rs-participants-table td,
+    .rs-acta-document .rs-participants-table th,
+    .rs-acta-document .rs-activities-table td,
+    .rs-acta-document .rs-activities-table th,
+    .rs-acta-document .rs-topics-table td,
+    .rs-acta-document .rs-topics-table th,
+    .rs-acta-document .rs-section-title {
+      font-size: 11pt;
+    }
 
     /* Título principal */
     .rs-main-title {

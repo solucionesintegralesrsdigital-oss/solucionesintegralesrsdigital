@@ -1782,32 +1782,74 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   });
 
   if ((hasActivityTableHeader || isActaCCL) && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !isAsistencia) {
+    // Responsables pre-asignados en el formato original de las actas
+    // (Acta CCL 08-2026 / Acta Copasst 08-2026 diligenciadas). La clave es
+    // la actividad normalizada (minúsculas, sin acentos, sin puntuación).
+    // VIGÍA SST no trae responsables asignados en el formato original.
+    const actaResponsables: Record<string, Record<string, string>> = {
+      ccl: {
+        "proxima reunion del ccl": "CCL / Soluciones Integrales R&S SAS",
+        "seguimiento a la vigencia de los integrantes del ccl": "Soluciones Integrales R&S SAS",
+        "capacitacion al ccl": "CCL / Soluciones Integrales R&S SAS",
+        "seguimiento a los casos de acoso laboral": "CCL / Soluciones Integrales R&S SAS",
+        "proponer acciones preventivas": "CCL / Soluciones Integrales R&S SAS",
+        "seguimiento a proposiciones y varios": "CCL / Soluciones Integrales R&S SAS",
+      },
+      copasst: {
+        "proxima reunion del copasst": "COPASST / Soluciones Integrales R&S SAS",
+        "seguimiento a la vigencia de los integrantes del comite": "COPASST / Soluciones Integrales R&S SAS",
+        "capacitacion al copasst": "COPASST / Soluciones Integrales R&S SAS",
+        "registro de indicadores 0312 vigencia 2026": "Soluciones Integrales R&S SAS",
+      },
+      vigia: {},
+    };
+    const committeeKey = isVigia ? "vigia" : isCopasst ? "copasst" : "ccl";
+    const responsableFor = (actividad: string): string => {
+      const key = actividad
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return actaResponsables[committeeKey][key] ?? "";
+    };
+
     // Tabla de actividades (compromisos de la reunión actual):
     // 5 filas pre-rellenadas con las actividades estándar.
     // Usamos actividades de CCL o COPASST según el documento.
-    const defaultActivities = isVigia
+    const defaultActivities = (isVigia
       ? [
-          { actividad: "Próxima reunión del VIGÍA SST", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Capacitación al VIGÍA SST", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Registro de indicadores 0312 – Vigencia 2026", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a las acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Próxima reunión del VIGÍA SST", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", estado: "Abierta" },
+          { actividad: "Capacitación al VIGÍA SST", estado: "Abierta" },
+          { actividad: "Registro de indicadores 0312 – Vigencia 2026", estado: "Abierta" },
+          { actividad: "Seguimiento a las acciones preventivas", estado: "Abierta" },
         ]
       : isCopasst
       ? [
-          { actividad: "Próxima reunión del COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Capacitación al COPASST", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Registro de indicadores 0312 – Vigencia 2026", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a las acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
+          { actividad: "Próxima reunión del COPASST", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del Comité", estado: "Abierta" },
+          { actividad: "Capacitación al COPASST", estado: "Abierta" },
+          { actividad: "Registro de indicadores 0312 – Vigencia 2026", estado: "Abierta" },
+          { actividad: "Seguimiento a las acciones preventivas", estado: "Abierta" },
         ]
       : [
-          { actividad: "Próxima reunión del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a la vigencia de los integrantes del CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Capacitación al CCL", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Seguimiento a los casos de acoso laboral", responsable: "", mesEjecucion: "", estado: "Abierta" },
-          { actividad: "Proponer acciones preventivas", responsable: "", mesEjecucion: "", estado: "Abierta" },
-        ];
+          { actividad: "Próxima reunión del CCL", estado: "Abierta" },
+          { actividad: "Seguimiento a la vigencia de los integrantes del CCL", estado: "Abierta" },
+          { actividad: "Capacitación al CCL", estado: "Abierta" },
+          { actividad: "Seguimiento a los casos de acoso laboral", estado: "Abierta" },
+          { actividad: "Proponer acciones preventivas", estado: "Abierta" },
+        ]
+    ).map((a) => ({
+      actividad: a.actividad,
+      // Responsable por defecto: el asignado en el formato original.
+      responsable: responsableFor(a.actividad),
+      // El mes de ejecución se prefiere dinámicamente al abrir el
+      // formulario (mes actual / mes siguiente según la tabla).
+      mesEjecucion: "",
+      estado: a.estado,
+    }));
     enriched.push({
       id: crypto.randomUUID(),
       label: "Tabla de actividades",
@@ -2480,13 +2522,18 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
   // Forzar las columnas de la tabla de participantes para Actas (CCL/COPASST).
   // Esto se hace al final para asegurar que se aplique incluso después del
   // reordenamiento. Las columnas deben ser: Nombres y Apellidos, Cargo,
-  // Asistió (Sí/No), Firma.
+  // Asistió (Sí/No), Firma. La columna "Asistió" se diligencia con una
+  // lista desplegable SI/NO.
   if (isActaCCL && !isInforme && !isFirmas && !isInfografia && !isPreoperacional && !isVehiculos && !isEscalera && !isCampo && !isAltura && !isHerramientas && !isSeguridad && !isPeligro && !isEpp && !isEmergencia && !isActaRecibido && !isAsistencia) {
     enriched = enriched.map((f) => {
       if (f.type === "participants") {
         return {
           ...f,
           columns: ["Nombres y Apellidos", "Cargo", "Asistió", "Firma"],
+          participantColumnSelects: {
+            ...(f.participantColumnSelects ?? {}),
+            "Asistió": ["SI", "NO"],
+          },
         };
       }
       return f;
@@ -6009,4 +6056,117 @@ function extractSectionContent(
     }
   }
   return bestContent;
+}
+
+// ============================================================
+// Actas (GS-FR-06): helpers de valores dinámicos y normalización
+// de plantillas ya guardadas
+// ============================================================
+
+/** Mes/año actual en formato YYYY-MM (para input type="month"). */
+export function getCurrentMonthValue(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** Mes/año siguiente al actual en formato YYYY-MM. */
+export function getNextMonthValue(): string {
+  const d = new Date();
+  const next = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/**
+ * Normaliza EN MEMORIA los campos de una plantilla de Acta (CCL/COPASST/
+ * VIGÍA SST) ya guardada, para que las mejoras nuevas apliquen sin tener
+ * que volver a subir el DOCX:
+ *   - Participants: la columna "Asistió" se diligencia con lista
+ *     desplegable SI/NO.
+ *   - Activities-table: las filas sin responsable reciben el responsable
+ *     asignado en el formato original (según el comité).
+ * Devuelve los campos sin cambios si la plantilla no es un acta.
+ */
+export function normalizeActaFields(fields: TemplateField[]): TemplateField[] {
+  // Señal de acta: algún campo participants con columna "Asistió".
+  const isActa = fields.some(
+    (f) =>
+      f.type === "participants" &&
+      (f.columns ?? []).some((c) => normalizeLabel(c).includes("asistio"))
+  );
+  if (!isActa) return fields;
+
+  const actaResponsables: Record<string, Record<string, string>> = {
+    ccl: {
+      "proxima reunion del ccl": "CCL / Soluciones Integrales R&S SAS",
+      "seguimiento a la vigencia de los integrantes del ccl": "Soluciones Integrales R&S SAS",
+      "capacitacion al ccl": "CCL / Soluciones Integrales R&S SAS",
+      "seguimiento a los casos de acoso laboral": "CCL / Soluciones Integrales R&S SAS",
+      "proponer acciones preventivas": "CCL / Soluciones Integrales R&S SAS",
+      "seguimiento a proposiciones y varios": "CCL / Soluciones Integrales R&S SAS",
+    },
+    copasst: {
+      "proxima reunion del copasst": "COPASST / Soluciones Integrales R&S SAS",
+      "seguimiento a la vigencia de los integrantes del comite": "COPASST / Soluciones Integrales R&S SAS",
+      "capacitacion al copasst": "COPASST / Soluciones Integrales R&S SAS",
+      "registro de indicadores 0312 vigencia 2026": "Soluciones Integrales R&S SAS",
+    },
+    vigia: {},
+  };
+
+  const isCopasst = fields.some((f) => {
+    if (f.type !== "activities-table" || !f.defaultValue) return false;
+    try {
+      const rows = JSON.parse(f.defaultValue) as Array<{ actividad?: string }>;
+      return rows.some((r) => /copasst/i.test(r?.actividad ?? ""));
+    } catch {
+      return false;
+    }
+  });
+  const isVigia = fields.some((f) => {
+    if (f.type !== "activities-table" || !f.defaultValue) return false;
+    try {
+      const rows = JSON.parse(f.defaultValue) as Array<{ actividad?: string }>;
+      return rows.some((r) => /vig[ií]a\s+sst/i.test(r?.actividad ?? ""));
+    } catch {
+      return false;
+    }
+  });
+  const committeeKey = isVigia ? "vigia" : isCopasst ? "copasst" : "ccl";
+
+  return fields.map((f) => {
+    if (f.type === "participants") {
+      const alreadySelects = (f.participantColumnSelects?.["Asistió"] ?? []).length > 0;
+      if (alreadySelects) return f;
+      return {
+        ...f,
+        participantColumnSelects: {
+          ...(f.participantColumnSelects ?? {}),
+          "Asistió": ["SI", "NO"],
+        },
+      };
+    }
+    if (f.type === "activities-table" && f.defaultValue) {
+      try {
+        const rows = JSON.parse(f.defaultValue) as Array<Record<string, string>>;
+        if (!Array.isArray(rows)) return f;
+        const mapping = actaResponsables[committeeKey];
+        const upgraded = rows.map((r) => {
+          const key = String(r?.actividad ?? "")
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/[^a-z0-9]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          const responsable = mapping[key] ?? "";
+          if (!responsable || (r.responsable ?? "").trim()) return r;
+          return { ...r, responsable };
+        });
+        return { ...f, defaultValue: JSON.stringify(upgraded) };
+      } catch {
+        return f;
+      }
+    }
+    return f;
+  });
 }

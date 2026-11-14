@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
+import { normalizeActaFields, getCurrentMonthValue, getNextMonthValue } from "@/lib/template-parser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -293,6 +294,15 @@ function FormFillSheet({
   const addSubmission = useStore((s) => s.addSubmission);
   const updateSubmission = useStore((s) => s.updateSubmission);
 
+  // Actas (GS-FR-06): normaliza en memoria los campos de plantillas ya
+  // guardadas para que las mejoras nuevas apliquen sin re-subir el DOCX
+  // (columna "Asistió" como lista SI/NO, responsables por defecto del
+  // formato original en las tablas de actividades).
+  const normalizedFields = useMemo(
+    () => normalizeActaFields(template.fields),
+    [template.fields]
+  );
+
   const [values, setValues] = useState<Record<string, string>>({});
   // Empresa seleccionada para el encabezado del PDF (independiente de los
   // campos de la plantilla — siempre se puede escoger)
@@ -313,7 +323,7 @@ function FormFillSheet({
     if (!open) return;
     setValues((prev) => {
       const next = { ...prev };
-      for (const f of template.fields) {
+      for (const f of normalizedFields) {
         if (!f.defaultValue) continue;
         if (
           f.type === "activities-table" ||
@@ -324,6 +334,19 @@ function FormFillSheet({
         }
         if (!(f.id in next) || !next[f.id]) {
           next[f.id] = f.defaultValue;
+        }
+      }
+      // Acta: "Próxima Reunión" (mes/año) por defecto = mes siguiente al
+      // actual, calculado dinámicamente al abrir el formulario.
+      for (const f of normalizedFields) {
+        if (f.type !== "month-year") continue;
+        const lbl = f.label
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "");
+        if (!/proxima\s+reunion/.test(lbl)) continue;
+        if (!(f.id in next) || !next[f.id]) {
+          next[f.id] = getNextMonthValue();
         }
       }
       return next;
@@ -337,9 +360,9 @@ function FormFillSheet({
   // ¿La plantilla es un cuestionario (inducción/reinducción)?
   const isQuiz = isQuizTemplate(template.name);
   // Campo de tipo quiz (si existe)
-  const quizField = template.fields.find((f) => f.type === "quiz");
+  const quizField = normalizedFields.find((f) => f.type === "quiz");
   // Campo "Calificación" (cualquier etiqueta que coincida)
-  const calificacionField = template.fields.find((f) =>
+  const calificacionField = normalizedFields.find((f) =>
     /calificacion/i.test(
       f.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     )
@@ -392,7 +415,7 @@ function FormFillSheet({
     // Inicializar valores con `defaultValue` de cada campo (útil para
     // campos tipo notepad, select con opción por defecto, etc.).
     const initial: Record<string, string> = {};
-    for (const f of template.fields) {
+    for (const f of normalizedFields) {
       if (f.defaultValue) {
         initial[f.id] = f.defaultValue;
       }
@@ -402,7 +425,7 @@ function FormFillSheet({
   }
 
   function validate(): string | null {
-    for (const f of template.fields) {
+    for (const f of normalizedFields) {
       if (!f.required) continue;
       const raw = values[f.id] ?? "";
       if (f.type === "participants") {
@@ -509,7 +532,7 @@ function FormFillSheet({
       // Determinar la empresa seleccionada:
       // 1) Si el formulario tiene un campo tipo "company" diligenciado, usar ese.
       // 2) Si no, usar la empresa del selector de encabezado.
-      const companyField = template.fields.find(
+      const companyField = normalizedFields.find(
         (f) => f.type === "company" && (values[f.id] ?? "").trim()
       );
       const selectedCompanyName =
@@ -596,7 +619,7 @@ function FormFillSheet({
       // lo usamos como nombre base del PDF.
       setProgress(80);
       setProgressLabel("Subiendo formulario…");
-      const customNameField = template.fields.find((f) => {
+      const customNameField = normalizedFields.find((f) => {
         if (f.customPdfName) return true;
         const lbl = f.label
           .toLowerCase()
@@ -755,7 +778,7 @@ function FormFillSheet({
               )}
           </div>
 
-          {template.fields.map((field) => {
+          {normalizedFields.map((field) => {
             // El campo "Calificación" se renderiza como read-only
             // con el porcentaje calculado en vivo.
             if (calificacionField && field.id === calificacionField.id) {
@@ -1054,6 +1077,7 @@ function FieldRenderer({
             value={value}
             onChange={onChange}
             required={field.required}
+            columnSelects={field.participantColumnSelects}
           />
         );
       case "activities-table":
@@ -1063,6 +1087,9 @@ function FieldRenderer({
             onChange={onChange}
             defaultRows={field.defaultValue}
             templateName={templateName}
+            monthDefault={
+              /compromisos/i.test(field.label) ? "next" : "current"
+            }
           />
         );
       case "topics-table":
@@ -1122,11 +1149,17 @@ function ParticipantsEditor({
   value,
   onChange,
   required,
+  columnSelects,
 }: {
   columns: string[];
   value: string;
   onChange: (v: string) => void;
   required: boolean;
+  /**
+   * Columnas que se diligencian con lista desplegable en lugar de texto
+   * libre. La clave es el nombre de la columna. Ej: { "Asistió": ["SI","NO"] }.
+   */
+  columnSelects?: Record<string, string[]>;
 }) {
   const rows = parseParticipantsValue(value);
 
@@ -1217,6 +1250,7 @@ function ParticipantsEditor({
               const isSignature =
                 /firma|rubrica|rúbrica|signature/i.test(col);
               const isNumberCol = isAutoNumberColumn(col);
+              const selectOptions = columnSelects?.[col];
               const cellVal = row[col] ?? "";
               return (
                 <div key={col} className="space-y-0.5">
@@ -1241,6 +1275,22 @@ function ParticipantsEditor({
                       value={cellVal}
                       onChange={(v) => setCell(idx, col, v)}
                     />
+                  ) : selectOptions && selectOptions.length > 0 ? (
+                    <Select
+                      value={cellVal}
+                      onValueChange={(v) => setCell(idx, col, v)}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder={`Selecciona ${col}…`} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {selectOptions.map((opt) => (
+                          <SelectItem key={opt} value={opt}>
+                            {opt}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   ) : (
                     <Input
                       value={cellVal}
@@ -1902,12 +1952,22 @@ function ActivitiesTableEditor({
   onChange,
   defaultRows,
   templateName,
+  monthDefault = "current",
 }: {
   value: string;
   onChange: (v: string) => void;
   defaultRows?: string;
   templateName?: string;
+  /**
+   * Mes de ejecución por defecto para las filas sin mes:
+   *  - "current": mes y año actuales (Tabla de actividades).
+   *  - "next": mes siguiente al actual (Compromisos próxima reunión).
+   * Se calcula dinámicamente al inicializar el formulario.
+   */
+  monthDefault?: "current" | "next";
 }) {
+  const defaultMes =
+    monthDefault === "next" ? getNextMonthValue() : getCurrentMonthValue();
   // Parsear el valor actual; si está vacío, usar defaultRows; si no, []
   // Validación estricta: cada item debe tener actividad/responsable/
   // mesEjecucion/estado como strings.
@@ -1965,9 +2025,15 @@ function ActivitiesTableEditor({
   // contienen actividades de CCL/COPASST (template anteriormente parseado
   // sin detección VIGÍA), reemplazar por las actividades VIGÍA correctas.
   useEffect(() => {
-    // Caso A: sin valor → usar defaultRows tal cual.
+    // Caso A: sin valor → usar defaultRows tal cual, pero prellenando el
+    // mes de ejecución vacío con el mes por defecto (mes actual para la
+    // Tabla de actividades, mes siguiente para Compromisos próxima reunión).
     if (!value && defaultRows && rows.length > 0) {
-      onChange(JSON.stringify(rows));
+      const withMes = rows.map((r) => ({
+        ...r,
+        mesEjecucion: r.mesEjecucion || defaultMes,
+      }));
+      onChange(JSON.stringify(withMes));
       return;
     }
     // Caso B: VIGÍA SST detectado pero filas actuales son CCL/COPASST
@@ -2002,7 +2068,15 @@ function ActivitiesTableEditor({
   }
 
   function addRow() {
-    commit([...rows, { actividad: availableActivities[0], responsable: "", mesEjecucion: "", estado: "Abierta" }]);
+    commit([
+      ...rows,
+      {
+        actividad: availableActivities[0],
+        responsable: "",
+        mesEjecucion: defaultMes,
+        estado: "Abierta",
+      },
+    ]);
   }
 
   function removeRow(idx: number) {
