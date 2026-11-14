@@ -2709,3 +2709,19 @@ Work Log:
   - CSS: `.rs-force-page-break` (height 0, invisible).
 - Test (scripts/run_parser_test.sh + test_parser_asistencia.js): enlaza node_modules al build dir (el rm -rf borraba el symlink) y valida "Tipo de actividad" como `activity`. Resultado: 13 campos correctos, VALIDACIÓN OK.
 - tsc sin errores; next build OK (requirió detener el dev server por memoria); dev server reiniciado HTTP 200.
+
+---
+Task ID: asistencia-formacion-header-tabla-fotos-10cm
+Agent: main
+Task: Encabezado del PDF con bordes tipo tabla como el formato original DOCX (GS-FR-04), metadatos Código/Versión/Fecha de Actualización centrados en la columna derecha, y fotos de soportes a 10cm x 10cm.
+
+Work Log:
+- Analicé el header1.xml del DOCX original: tabla con bordes single negros (sz=4), 3 columnas (2690/5335/2735 twips ≈ 25%/49.6%/25.4%), logo jc=center col1, título centrado col2, metadatos jc=center en col3 derecha; logo original 3.32cm x 1.54cm (horizontal).
+- `src/lib/docx-fill-pdf.ts` drawHeader() reescrito:
+  - Caja con borde negro exterior (rect margin..pageWidth-margin, y=6..70) + separadores verticales full-height entre las 3 columnas (proporciones del original).
+  - Metadatos (Código:, Versión:, Fecha de Actualización:) centrados horizontalmente en la columna derecha (label bold + value normal en una línea centrada; Fecha en 2 líneas) y centrados verticalmente en la caja.
+  - Logo dibujado con su proporción natural vía pdf.getImageProperties() (fallback cuadrado 40x40 si no está disponible), limitado a 40pt de alto y ancho de columna, centrado en col1.
+  - Aplica a TODOS los formatos (el header es compartido); sin config de header no cambia nada.
+- Fotos de soportes 5cm → 10cm: img inline y placeholder 189px → 378px (378px ≈ 10cm a escala A4 794px→595pt); .rs-asist-photos-table escapa el padding del contenedor con margin -36px y width calc(100%+72px) para que quepan 2 columnas de 10cm. Grid 2x2 (máx. 4 fotos) sigue cabiendo en UNA hoja (~850px < 1027px de contenido) con el salto forzado previo.
+- Verificación: scripts/test_header_layout.js replica drawHeader con jsPDF en Node → /tmp/header_test.pdf → inspección visual con pdftoppm (bordes, 3 columnas, logo proporcional 86x40pt, título centrado 2 líneas, metadatos centrados derecha ✓).
+- tsc sin errores. Dev server reiniciado (el OOM killer había matado next-server previo), HTTP 200.

@@ -988,8 +988,9 @@ function buildAsistenciaModularHtml(
   const fotoCells: string[] = [];
   for (let i = 0; i < totalSlots; i++) {
     const foto = fotos[i];
+    // 378px ≈ 10cm a la escala del contenedor A4 (794px → 595pt).
     const imgHtml = foto
-      ? `<img src="${escapeHtml(foto)}" alt="Foto ${i + 1}" style="width: 189px; height: 189px; object-fit: cover; display: block; margin: 0 auto;" />`
+      ? `<img src="${escapeHtml(foto)}" alt="Foto ${i + 1}" style="width: 378px; height: 378px; object-fit: cover; display: block; margin: 0 auto;" />`
       : `<div class="rs-asist-photo-placeholder">FOTO ${i + 1}</div>`;
     fotoCells.push(`<td class="rs-asist-photo-cell">${imgHtml}</td>`);
   }
@@ -5772,11 +5773,14 @@ function getFormStyles(): string {
       margin: 18px 0 8px 0;
       letter-spacing: 1px;
     }
-    /* Fotos de soportes: todas en una misma hoja, 5cm x 5cm
-       (189px ≈ 5cm a la escala del contenedor A4). */
+    /* Fotos de soportes: todas en una misma hoja, 10cm x 10cm
+       (378px ≈ 10cm a la escala del contenedor A4 de 794px). La tabla
+       escapa el padding del contenedor (márgenes negativos) para que
+       quepan dos columnas de 10cm en el ancho de la hoja. */
     .rs-asist-photos-table {
       border: none;
-      margin: 8px 0 4px 0;
+      margin: 8px -36px 4px -36px;
+      width: calc(100% + 72px);
     }
     .rs-asist-photos-table td.rs-asist-photo-cell {
       border: 1px solid #000000;
@@ -5787,8 +5791,8 @@ function getFormStyles(): string {
       background-color: #ffffff;
     }
     .rs-asist-photo-placeholder {
-      width: 189px;
-      height: 189px;
+      width: 378px;
+      height: 378px;
       margin: 0 auto;
       display: flex;
       align-items: center;
@@ -6032,32 +6036,47 @@ function drawHeader(
   const margin = 32;
   const headerTop = 0;
   const headerBottom = headerHeight;
-  const innerTop = headerTop + 8;
-  const innerBottom = headerBottom - 8;
+  // Caja del encabezado estilo tabla (como el formato original DOCX):
+  // borde negro exterior + separadores verticales entre columnas.
+  const boxTop = headerTop + 6;
+  const boxBottom = headerBottom - 2;
 
   pdf.setFillColor(255, 255, 255);
   pdf.rect(0, headerTop, pageWidth, headerHeight, "F");
 
-  pdf.setDrawColor(150, 150, 150);
-  pdf.setLineWidth(0.6);
-  pdf.line(margin, headerBottom, pageWidth - margin, headerBottom);
-
-  const col1Width = (pageWidth - 2 * margin) * 0.28;
-  const col2Width = (pageWidth - 2 * margin) * 0.46;
-  const col3Width = (pageWidth - 2 * margin) * 0.26;
+  // Proporciones de las 3 columnas según la tabla del formato original
+  // (2690 / 5335 / 2735 twips ≈ 25% / 49.6% / 25.4%).
+  const innerWidth = pageWidth - 2 * margin;
+  const col1Width = innerWidth * 0.25;
+  const col2Width = innerWidth * 0.496;
   const col1End = margin + col1Width;
   const col2End = col1End + col2Width;
-  pdf.setDrawColor(200, 200, 200);
-  pdf.setLineWidth(0.4);
-  pdf.line(col1End, innerTop, col1End, innerBottom);
-  pdf.line(col2End, innerTop, col2End, innerBottom);
 
   if (logoImg) {
     try {
-      const logoSize = 44;
-      const logoX = margin + (col1Width - logoSize) / 2;
-      const logoY = headerTop + (headerHeight - logoSize) / 2;
-      pdf.addImage(logoImg, logoFormat, logoX, logoY, logoSize, logoSize);
+      // Dibujar el logo con su proporción natural (en el formato original
+      // es horizontal), limitado a la altura y al ancho de la columna.
+      const maxLogoH = 40;
+      const maxLogoW = col1Width - 10;
+      let logoW = maxLogoH;
+      let logoH = maxLogoH;
+      try {
+        const props = pdf.getImageProperties(logoImg);
+        if (props?.width && props?.height) {
+          const ratio = props.width / props.height;
+          logoH = maxLogoH;
+          logoW = logoH * ratio;
+          if (logoW > maxLogoW) {
+            logoW = maxLogoW;
+            logoH = logoW / ratio;
+          }
+        }
+      } catch {
+        /* getImageProperties no disponible: fallback cuadrado */
+      }
+      const logoX = margin + (col1Width - logoW) / 2;
+      const logoY = headerTop + (headerHeight - logoH) / 2;
+      pdf.addImage(logoImg, logoFormat, logoX, logoY, logoW, logoH);
     } catch (e) {
       console.warn("[docx-fill-pdf] error dibujando logo:", e);
     }
@@ -6068,7 +6087,7 @@ function drawHeader(
     pdf.setFont("helvetica", "bold");
     pdf.setFontSize(13);
     pdf.setTextColor(0, 0, 0);
-    const titleLines = pdf.splitTextToSize(title, col2Width - 20);
+    const titleLines = pdf.splitTextToSize(title, col2Width - 16);
     const col2Center = (col1End + col2End) / 2;
     const lineHeight = 14;
     const totalH = titleLines.length * lineHeight;
@@ -6084,33 +6103,60 @@ function drawHeader(
     });
   }
 
-  const col3X = col2End + 8;
-  let textY3 = innerTop + 4;
+  // Metadatos (Código / Versión / Fecha de Actualización) centrados
+  // dentro de la columna derecha, como en el formato original (jc=center).
+  const col3Center = (col2End + pageWidth - margin) / 2;
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(8);
   pdf.setTextColor(60, 60, 60);
 
+  const drawCenteredMeta = (label: string, value: string | null, y: number) => {
+    if (value) {
+      pdf.setFont("helvetica", "bold");
+      const labelW = pdf.getTextWidth(label);
+      pdf.setFont("helvetica", "normal");
+      const valueW = pdf.getTextWidth(" " + value);
+      const startX = col3Center - (labelW + valueW) / 2;
+      pdf.setFont("helvetica", "bold");
+      pdf.text(label, startX, y);
+      pdf.setFont("helvetica", "normal");
+      pdf.text(" " + value, startX + labelW, y);
+    } else {
+      pdf.setFont("helvetica", "bold");
+      const labelW = pdf.getTextWidth(label);
+      pdf.text(label, col3Center - labelW / 2, y);
+    }
+  };
+
+  // Altura del bloque de metadatos para centrarlo verticalmente.
+  const metaBlockH =
+    (config.code ? 1 : 0) * 10.5 +
+    (config.version ? 1 : 0) * 10.5 +
+    (config.date ? 2 : 0) * 10.5;
+  let textY3 = boxTop + (boxBottom - boxTop - metaBlockH) / 2 + 8;
+
   if (config.code) {
-    pdf.setFont("helvetica", "bold");
-    pdf.text("Código:", col3X, textY3);
-    pdf.setFont("helvetica", "normal");
-    pdf.text(config.code, col3X + 38, textY3);
-    textY3 += 11;
+    drawCenteredMeta("Código:", config.code, textY3);
+    textY3 += 10.5;
   }
   if (config.version) {
-    pdf.setFont("helvetica", "bold");
-    pdf.text("Versión:", col3X, textY3);
-    pdf.setFont("helvetica", "normal");
-    pdf.text(config.version, col3X + 38, textY3);
-    textY3 += 11;
+    drawCenteredMeta("Versión:", config.version, textY3);
+    textY3 += 10.5;
   }
   if (config.date) {
-    pdf.setFont("helvetica", "bold");
-    pdf.text("Fecha de Actualización:", col3X, textY3);
-    textY3 += 10;
+    drawCenteredMeta("Fecha de Actualización:", null, textY3);
+    textY3 += 10.5;
     pdf.setFont("helvetica", "normal");
-    pdf.text(config.date, col3X, textY3);
+    const dateW = pdf.getTextWidth(config.date);
+    pdf.text(config.date, col3Center - dateW / 2, textY3);
   }
+
+  // Bordes tipo tabla (como el original: single, negro, 0.5pt).
+  pdf.setDrawColor(0, 0, 0);
+  pdf.setLineWidth(0.7);
+  pdf.rect(margin, boxTop, innerWidth, boxBottom - boxTop);
+  pdf.line(col1End, boxTop, col1End, boxBottom);
+  pdf.line(col2End, boxTop, col2End, boxBottom);
 }
 
 // ============================================================
