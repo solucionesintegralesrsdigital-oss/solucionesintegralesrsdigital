@@ -886,6 +886,26 @@ function buildAsistenciaModularHtml(
     return data[f.id] ?? f.defaultValue ?? "";
   };
 
+  // ---- Formateadores de fecha (dd/mm/yyyy) y hora (12 horas) ----
+  const formatDateDdMmYyyy = (value: string): string => {
+    if (!value) return "";
+    // ISO (input date): YYYY-MM-DD → DD/MM/YYYY
+    const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    return value;
+  };
+  const formatTime12h = (value: string): string => {
+    if (!value) return "";
+    const m = value.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?$/i);
+    if (!m) return value;
+    if (m[3]) return value; // ya está en formato 12h
+    let h = parseInt(m[1], 10);
+    const suffix = h >= 12 ? "p.m." : "a.m.";
+    h = h % 12;
+    if (h === 0) h = 12;
+    return `${String(h).padStart(2, "0")}:${m[2]} ${suffix}`;
+  };
+
   // ---- Datos de la actividad (tabla con celdas azules como el original) ----
   const rowTipoActividad = escapeHtml(getValue("tipo de actividad")) || "&nbsp;";
   const rowTema = escapeHtml(getValue("tema a tratar")) || "&nbsp;";
@@ -893,9 +913,9 @@ function buildAsistenciaModularHtml(
   const rowDirigido = escapeHtml(getValue("dirigido a")) || "&nbsp;";
   const rowLugar = escapeHtml(getValue("lugar")) || "&nbsp;";
   const rowResponsable = escapeHtml(getValue("responsable de actividad")) || "&nbsp;";
-  const rowFecha = escapeHtml(getValue("fecha")) || "&nbsp;";
-  const rowHoraInicio = escapeHtml(getValue("hora inicio")) || "&nbsp;";
-  const rowHoraFin = escapeHtml(getValue("hora fin")) || "&nbsp;";
+  const rowFecha = escapeHtml(formatDateDdMmYyyy(getValue("fecha"))) || "&nbsp;";
+  const rowHoraInicio = escapeHtml(formatTime12h(getValue("hora inicio"))) || "&nbsp;";
+  const rowHoraFin = escapeHtml(formatTime12h(getValue("hora fin"))) || "&nbsp;";
 
   // Firma del responsable (signature → data URL de imagen).
   const firmaValue = getValue("firma del responsable", "signature");
@@ -1046,10 +1066,15 @@ function buildAsistenciaModularHtml(
         <tbody>${asistRowsHtml}</tbody>
       </table>
 
-      <h2 class="rs-asist-soportes-title">SOPORTES</h2>
-      <table class="rs-asist-photos-table">
-        <tbody>${soportesRowsHtml}</tbody>
-      </table>
+      <!-- Marcador de salto de página forzado: SOPORTES (título + fotos)
+           va SIEMPRE en una hoja aparte de la tabla de datos. -->
+      <div class="rs-force-page-break"></div>
+      <div class="rs-asist-soportes-section">
+        <h2 class="rs-asist-soportes-title">SOPORTES</h2>
+        <table class="rs-asist-photos-table">
+          <tbody>${soportesRowsHtml}</tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -4466,6 +4491,7 @@ async function renderHtmlToPdf(
       "h6",
       ".rs-participants-section",
       ".rs-injected-img",
+      ".rs-asist-soportes-section",
       "table",
       "hr",
     ];
@@ -4494,6 +4520,27 @@ async function renderHtmlToPdf(
     );
 
     // ------------------------------------------------------------
+    // SALTOS DE PÁGINA FORZADOS: los elementos .rs-force-page-break
+    // marcan posiciones donde DEBE empezar una nueva página (ej: la
+    // sección SOPORTES del Formato de asistencia a formación va
+    // siempre en una hoja aparte de la tabla de datos). Si no hay
+    // marcadores, el comportamiento es idéntico al anterior.
+    // ------------------------------------------------------------
+    const forcedBreaks: number[] = [];
+    container.querySelectorAll(".rs-force-page-break").forEach((el) => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const top = (r.top - containerRect.top) * domToCanvasScale;
+      if (top > 0 && top < canvas.height) forcedBreaks.push(top);
+    });
+    forcedBreaks.sort((a, b) => a - b);
+    console.log(
+      LOG_PREFIX,
+      "  saltos forzados:",
+      forcedBreaks.length,
+      forcedBreaks.map((f) => f.toFixed(0))
+    );
+
+    // ------------------------------------------------------------
     // Bucle principal de paginación con cortes inteligentes + slicing
     // ------------------------------------------------------------
     const MIN_ADVANCE = 100; // px mínimo por página (evita bucle infinito)
@@ -4516,18 +4563,29 @@ async function renderHtmlToPdf(
       const theoreticalEnd = yStart + pageContentCanvasPx;
       let yEnd: number;
 
-      // Buscar el breakpoint más grande en (yStart + MIN_ADVANCE, theoreticalEnd]
-      let best = -1;
-      for (const bp of breakPoints) {
-        if (bp <= yStart + MIN_ADVANCE) continue;
-        if (bp > theoreticalEnd) break;
-        if (bp > best) best = bp;
-      }
+      // SALTO FORZADO: si hay un marcador .rs-force-page-break dentro del
+      // rango teórico de esta página, la página termina exactamente ahí:
+      // el contenido posterior (ej: SOPORTES) empieza en una hoja nueva.
+      const forcedInPage = forcedBreaks.find(
+        (fb) => fb > yStart + MIN_ADVANCE && fb <= theoreticalEnd
+      );
 
-      if (best > 0) {
-        yEnd = best;
+      if (forcedInPage !== undefined) {
+        yEnd = forcedInPage;
       } else {
-        yEnd = theoreticalEnd;
+        // Buscar el breakpoint más grande en (yStart + MIN_ADVANCE, theoreticalEnd]
+        let best = -1;
+        for (const bp of breakPoints) {
+          if (bp <= yStart + MIN_ADVANCE) continue;
+          if (bp > theoreticalEnd) break;
+          if (bp > best) best = bp;
+        }
+
+        if (best > 0) {
+          yEnd = best;
+        } else {
+          yEnd = theoreticalEnd;
+        }
       }
 
       if (yEnd > canvas.height) yEnd = canvas.height;
@@ -5739,6 +5797,16 @@ function getFormStyles(): string {
       color: #999;
       font-size: 10pt;
       font-weight: bold;
+    }
+
+    /* Marcador de salto de página forzado: invisible, altura 0.
+       renderHtmlToPdf detecta su posición Y y termina la página ahí. */
+    .rs-force-page-break {
+      height: 0;
+      margin: 0;
+      padding: 0;
+      border: none;
+      visibility: hidden;
     }
 
     /* Valores inyectados (legacy) */

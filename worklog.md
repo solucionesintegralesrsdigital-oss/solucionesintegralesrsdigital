@@ -2692,3 +2692,20 @@ Work Log:
 
 - Tests (scripts/test_parser_asistencia.js + run_parser_test.sh): compilación tsc del parser + ejecución con el DOCX real → 13 campos exactos, orden correcto, sin duplicados/espurios (VALIDACIÓN OK). test_asistencia_detection.js: detección por texto true; metadatos código GS-FR-04, versión 03, fecha 22 de Agosto de 2026 extraídos del header.
 - tsc sin errores, next build OK, dev server HTTP 200.
+
+---
+Task ID: asistencia-formacion-ajustes-campo-fecha-hora-fotos
+Agent: main
+Task: Ajustes al "Formato de asistencia a formación": Tipo de actividad → lista desplegable de las actividades de la sección de actividades; fechas en dd/mm/yyyy; horas en formato de 12 horas; fotos siempre en una hoja aparte de la tabla de datos.
+
+Work Log:
+- `src/lib/template-parser.ts`:
+  - "Tipo de actividad" cambia de `text` a `activity` (Select con las actividades registradas en la sección de actividades; usa el mismo componente que el resto de formularios).
+- `src/lib/docx-fill-pdf.ts` (buildAsistenciaModularHtml):
+  - `formatDateDdMmYyyy`: convierte YYYY-MM-DD del input date → DD/MM/YYYY para el PDF.
+  - `formatTime12h`: convierte HH:mm (24h) del input time → hh:mm a.m./p.m. (12 horas). Respeta valores que ya traen am/pm.
+  - SOPORTES envuelto en `.rs-asist-soportes-section` + marcador `.rs-force-page-break` invisible antes de la sección.
+  - `renderHtmlToPdf`: nuevos "saltos de página forzados" — recopila las posiciones Y de los elementos `.rs-force-page-break` y termina la página exactamente en ese punto; el contenido posterior (SOPORTES + fotos 5x5cm) empieza SIEMPRE en una hoja nueva, aparte de la tabla de datos. `.rs-asist-soportes-section` agregada a UNBREAKABLE_SELECTORS (la sección de fotos nunca se corta). Sin marcadores el comportamiento es idéntico al anterior (los demás formatos no cambian).
+  - CSS: `.rs-force-page-break` (height 0, invisible).
+- Test (scripts/run_parser_test.sh + test_parser_asistencia.js): enlaza node_modules al build dir (el rm -rf borraba el symlink) y valida "Tipo de actividad" como `activity`. Resultado: 13 campos correctos, VALIDACIÓN OK.
+- tsc sin errores; next build OK (requirió detener el dev server por memoria); dev server reiniciado HTTP 200.

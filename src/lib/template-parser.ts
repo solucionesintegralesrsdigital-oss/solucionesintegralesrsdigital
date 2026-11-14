@@ -5596,8 +5596,9 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
 
     // Campos modulares del formato, en el orden del documento original.
     const asistFields: Array<{ label: string; type: FieldType; placeholder?: string; columns?: string[]; maxImages?: number }> = [
-      // Datos de la actividad.
-      { label: "Tipo de actividad", type: "text", placeholder: "Ej: Capacitación / Charla / Reunión" },
+      // Datos de la actividad. "Tipo de actividad" es un desplegable con
+      // las actividades registradas en la sección de actividades.
+      { label: "Tipo de actividad", type: "activity" },
       { label: "Tema a tratar", type: "text" },
       { label: "Temática", type: "text" },
       { label: "Dirigido a", type: "text" },

@@ -15,5 +15,8 @@ npx tsc src/lib/template-parser.ts src/lib/types.ts \
 
 echo "=== Compilación OK ==="
 
-# Crear stubs de dependencias externas que el parser importa dinámicamente
+# Los imports dinámicos de mammoth/xlsx se resuelven contra los
+# node_modules del proyecto: enlazarlos dentro del build dir.
+ln -sfn /home/z/my-project/node_modules /tmp/parser_build/node_modules
+
 node scripts/test_parser_asistencia.js

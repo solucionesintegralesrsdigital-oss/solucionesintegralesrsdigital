@@ -32,7 +32,7 @@ async function main() {
   // Validaciones
   const labels = result.fields.map((f) => f.label);
   const checks = [
-    ["Tipo de actividad", "text"],
+    ["Tipo de actividad", "activity"],
     ["Tema a tratar", "text"],
     ["Temática", "text"],
     ["Dirigido a", "text"],
