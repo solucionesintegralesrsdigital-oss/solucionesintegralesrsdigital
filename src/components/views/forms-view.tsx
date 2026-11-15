@@ -1544,6 +1544,7 @@ function NotepadField({
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(value);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Sincroniza el draft cuando se abre el modal
   useEffect(() => {
@@ -1561,17 +1562,56 @@ function NotepadField({
     setOpen(false);
   };
 
+  // Aplica negrita al texto seleccionado (o inserta un ejemplo) usando
+  // el marcado **texto**, que el PDF del documento renderiza en negrita.
+  const wrapBold = () => {
+    const ta = textareaRef.current;
+    const { selectionStart, selectionEnd } = ta ?? { selectionStart: draft.length, selectionEnd: draft.length };
+    const selected = draft.slice(selectionStart, selectionEnd);
+    const alreadyBold = selected.length > 4 && selected.startsWith("**") && selected.endsWith("**");
+    const inner = alreadyBold ? selected.slice(2, -2) : selected || "texto en negrita";
+    const replacement = alreadyBold ? inner : `**${inner}**`;
+    setDraft(draft.slice(0, selectionStart) + replacement + draft.slice(selectionEnd));
+    requestAnimationFrame(() => {
+      if (!ta) return;
+      ta.focus();
+      const start = selectionStart + (alreadyBold ? 0 : 2);
+      ta.setSelectionRange(start, start + inner.length);
+    });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      wrapBold();
+    }
+  };
+
   // Si no hay valor todavía, usar defaultValue (texto del DOCX)
   const displayText = value || field.defaultValue || "";
+
+  // Previsualización con el marcado **negrita** ya renderizado.
+  const previewHtml = displayText
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .map((line) => {
+      const esc = line
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      const bold = esc.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      return `<p style="margin:2px 0">${bold}</p>`;
+    })
+    .join("");
 
   return (
     <div className="space-y-2">
       {/* Vista previa del texto (solo lectura) */}
       <div className="rounded-md border border-[#C9D6E5] bg-gray-50/60 p-2.5 max-h-48 overflow-y-auto">
         {displayText ? (
-          <pre className="text-xs whitespace-pre-wrap font-sans text-foreground/90">
-            {displayText}
-          </pre>
+          <div
+            className="text-xs whitespace-pre-wrap font-sans text-foreground/90 [&_strong]:font-bold"
+            dangerouslySetInnerHTML={{ __html: previewHtml }}
+          />
         ) : (
           <p className="text-xs text-muted-foreground italic">
             Sin contenido. Pulsa &quot;Editar&quot; para añadir texto.
@@ -1597,15 +1637,34 @@ function NotepadField({
               {field.label}
             </DialogTitle>
             <DialogDescription>
-              Edita el contenido del bloque de notas. Usa saltos de línea
-              para separar párrafos o puntos. Los cambios se aplican al cerrar.
+              Edita el contenido del bloque de notas. Usa saltos de línea para
+              separar párrafos o puntos. Selecciona texto y pulsa
+              &quot;Negrita&quot; (o Ctrl+B) para resaltarlo en el documento.
+              Los cambios se aplican al cerrar.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="flex flex-col gap-2 flex-1 min-h-0 overflow-hidden">
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 w-8 p-0 font-bold"
+                title="Negrita (Ctrl+B) — selecciona el texto a resaltar"
+                onClick={wrapBold}
+              >
+                <Bold className="size-3.5" />
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Marcado: <code>**texto**</code> se muestra en negrita en el PDF.
+              </span>
+            </div>
             <textarea
+              ref={textareaRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              className="w-full h-[55vh] min-h-[280px] rounded-md border border-[#C9D6E5] bg-white p-3 text-sm font-mono leading-relaxed focus:outline-none focus:border-[#105090] resize-none"
+              onKeyDown={handleKeyDown}
+              className="w-full h-[52vh] min-h-[260px] rounded-md border border-[#C9D6E5] bg-white p-3 text-sm font-mono leading-relaxed focus:outline-none focus:border-[#105090] resize-none"
               placeholder="Escribe aquí el contenido…"
             />
           </div>

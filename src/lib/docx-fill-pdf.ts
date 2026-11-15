@@ -3726,8 +3726,9 @@ function buildModule0GeneralData(
 
   const nActa = getValue(nActaField);
   const fecha = formatDateForDocx(getValue(fechaField));
-  const horaInicio = getValue(horaInicioField);
-  const horaFin = getValue(horaFinField);
+  // Horas en formato 12 horas (a.m./p.m.), como pide el formato de acta.
+  const horaInicio = formatTime12h(getValue(horaInicioField));
+  const horaFin = formatTime12h(getValue(horaFinField));
   const lugar = getValue(lugarField);
 
   // Texto del comité debajo del valor (como en el formato original).
@@ -3899,8 +3900,8 @@ function buildModule2ObjetivoOrden(
 
   return `
     <h2 class="rs-section-title">${escapeHtml(title)}</h2>
-    <div class="rs-notepad-content">
-      ${renderMultilineText(value)}
+    <div class="rs-notepad-content rs-objetivo-list">
+      ${renderNumberedMultilineText(value)}
     </div>
   `;
 }
@@ -4136,6 +4137,34 @@ function escapeHtml(s: string): string {
  * Renderiza texto multilínea preservando los saltos de línea.
  * Cada línea se envuelve en un <p> para mejor separación visual.
  */
+/**
+ * Convierte una hora a formato 12 horas con indicador a.m./p.m.
+ * "08:00" → "08:00 a.m.", "14:30" → "02:30 p.m.". Si el valor ya trae
+ * indicador am/pm o no es una hora reconocible, se devuelve tal cual.
+ */
+export function formatTime12h(value: string): string {
+  const v = (value || "").trim();
+  if (!v) return "";
+  if (/[ap]\.?m\.?/i.test(v)) return v;
+  const m = v.match(/^(\d{1,2})[:.](\d{2})(?::(\d{2}))?$/);
+  if (!m) return v;
+  const h = parseInt(m[1], 10);
+  if (h < 0 || h > 23) return v;
+  const suf = h < 12 ? "a.m." : "p.m.";
+  let h12 = h % 12;
+  if (h12 === 0) h12 = 12;
+  const hh = String(h12).padStart(2, "0");
+  return `${hh}:${m[2]} ${suf}`;
+}
+
+/**
+ * Convierte el marcado **texto** en <strong>texto</strong> sobre una línea
+ * ya escapada (se escapa primero y solo se insertan etiquetas).
+ */
+function applyBoldMarkup(escapedLine: string): string {
+  return escapedLine.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+}
+
 function renderMultilineText(text: string): string {
   if (!text || !text.trim()) {
     return '<p class="rs-empty">&nbsp;</p>';
@@ -4145,7 +4174,36 @@ function renderMultilineText(text: string): string {
     return '<p class="rs-empty">&nbsp;</p>';
   }
   return lines
-    .map((line) => `<p>${escapeHtml(line)}</p>`)
+    .map((line) => `<p>${applyBoldMarkup(escapeHtml(line))}</p>`)
+    .join("");
+}
+
+/**
+ * Igual que renderMultilineText pero numerando las líneas (1., 2., …)
+ * como en la lista del documento original. Las líneas que ya comienzan
+ * con un número conservan el suyo y no consumen el contador.
+ */
+function renderNumberedMultilineText(text: string): string {
+  if (!text || !text.trim()) {
+    return '<p class="rs-empty">&nbsp;</p>';
+  }
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) {
+    return '<p class="rs-empty">&nbsp;</p>';
+  }
+  let n = 0;
+  return lines
+    .map((line) => {
+      const own = line.trim().match(/^(\d{1,2})\s*[.)\-]\s+/);
+      if (own) {
+        // Línea ya numerada: conserva su número y el contador continúa
+        // a partir de él para los puntos siguientes.
+        n = parseInt(own[1], 10);
+        return `<p>${own[1]}. ${applyBoldMarkup(escapeHtml(line.trim().slice(own[0].length)))}</p>`;
+      }
+      n += 1;
+      return `<p>${n}. ${applyBoldMarkup(escapeHtml(line))}</p>`;
+    })
     .join("");
 }
 
@@ -5724,9 +5782,34 @@ export function getFormStyles(): string {
     .rs-acta-document tbody tr:nth-child(even) td {
       background-color: #ffffff;
     }
+    .rs-acta-document tbody tr:nth-child(even) td {
+      background-color: #ffffff;
+    }
+    /* Acta: sin franjas zebra — el sombreado de filas pares se ve a través
+       de la celda "Tipo de Reunión" (rowspan transparente) como franjas
+       sobre el texto; se deja transparente y la celda en blanco. */
+    .rs-acta-document tbody tr:nth-child(even) {
+      background-color: transparent;
+    }
+    .rs-acta-document .rs-acta-tipo-reunion {
+      background-color: #ffffff;
+    }
     .rs-acta-document .rs-acta-tipo-reunion-comite {
       font-weight: bold;
-      margin-top: 12px;
+      font-size: 10.5pt;
+      line-height: 1.35;
+      margin-top: 10px;
+    }
+    /* Acta: textos de las secciones justificados (como el original, jc=both). */
+    .rs-acta-document p,
+    .rs-acta-document .rs-notepad-content {
+      text-align: justify;
+    }
+    /* Enumeración del objetivo / orden del día como el original: número
+       colgado a la izquierda y líneas continuas alineadas. */
+    .rs-acta-document .rs-objetivo-list p {
+      padding-left: 20px;
+      text-indent: -20px;
     }
     /* Acta: sin azules — subtítulos y acentos de notepads en negro/gris. */
     .rs-acta-document h2,

@@ -2775,3 +2775,19 @@ Work Log:
   - getFormStyles (scope .rs-acta-document): documento con border 2px negro + padding; .rs-section-title centrada con fondo gris D9D9D9 y borde negro (franja como el original); th/thead y rs-topic-header con fondo D9D9D9 y texto negro; bordes de tabla en negro (antes #4a90e2 azul); filas pares sin tinte azul; subtítulos h3/h2 y strong del desarrollo en negro; barras laterales de notepads en gris y fondo blanco.
   - Exportados para pruebas: buildActaModularHtml, getFormStyles, extractMetadataFromPlainText.
 - Pruebas: scripts/test-acta-extraction2.mjs (4 DOCX reales), scripts/test-acta-e2e.mjs (HTML modular completo con Extraordinaria + participantes SI/NO + actividades → capturas en navegador: borde, franjas grises, títulos centrados, comité debajo del tipo, sin azules), scripts/test-acta-header.mjs (réplica jsPDF del header con los valores reales: Código/Versión/Fecha completos, sin desbordes).
+
+---
+Task ID: actas-gs-fr-06-zona-tipo-hora12-objetivo-negrita-justificado
+Agent: main
+Task: Actas PDF — franja sobre la zona Tipo de Reunión → blanco/transparente; conservar nombre del campo + opción escogida + nombre completo del comité (no solo "(CCL)"); Hora inicio/fin en 12 horas; enumeración del OBJETIVO como el original; negrita en campos bloc de notas (form + PDF); textos de las secciones justificados.
+
+Work Log:
+- Diagnóstico del pantallazo (upload/pasted_image_1794765356439.png): las franjas que cruzan "Extraordinaria" y "(CCL)" son el fondo zebra de filas pares (tbody tr:nth-child(even)) que se ve a través de la celda rowspan transparente de Tipo de Reunión.
+- `src/lib/docx-fill-pdf.ts`:
+  - CSS acta: tbody tr:nth-child(even) → transparent; .rs-acta-tipo-reunion → fondo blanco (la franja desaparece solo en esa zona); comité con font-size 10.5pt + line-height 1.35 (texto completo, con wrap limpio).
+  - formatTime12h(): "08:00"→"08:00 a.m.", "14:30"→"02:30 p.m."; preserva valores que ya traen am/pm. Aplicado a Hora inicio y Hora fin del módulo 0.
+  - renderNumberedMultilineText(): numeración 1., 2., … para OBJETIVO/Orden del día (el original usa numPr); líneas ya numeradas conservan su número y el contador continúa desde él (bug de repetición detectado y corregido); sangría francesa vía .rs-objetivo-list.
+  - applyBoldMarkup(): **texto** → <strong> tras escape; integrado en renderMultilineText (todos los notepads del acta: objetivo, desarrollo, compromisos, etc.).
+  - CSS acta: p y .rs-notepad-content con text-align: justify (el original usa jc=both).
+- `src/components/views/forms-view.tsx` (NotepadField): barra con botón Negrita (Ctrl+B / Cmd+B) que envuelve la selección en **…** y re-selecciona; marcado documentado en el modal; previsualización renderiza la negrita (escape + **→strong).
+- Pruebas: scripts/test-acta-hora.mjs (10 casos de hora + numeración con línea pre-numerada → 1./2./3.), scripts/test-acta-e2e.mjs + capturas (zona datos sin franjas, label+opción+comité completo, horas 12h, objetivo enumerado y justificado, negrita visible en objetivo y desarrollo), tsc limpio, dev server 200.

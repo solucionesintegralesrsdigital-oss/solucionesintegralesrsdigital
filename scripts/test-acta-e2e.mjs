@@ -20,9 +20,13 @@ for (const fl of template.fields) {
   if (l.startsWith("n ") || l.startsWith("n acta")) data[fl.id] = "001";
   if (l === "fecha" || l.startsWith("fecha")) data[fl.id] = "2026-11-14";
   if (l.includes("hora inicio")) data[fl.id] = "08:00";
-  if (l.includes("hora fin")) data[fl.id] = "10:00";
+  if (l.includes("hora fin")) data[fl.id] = "14:30";
   if (l === "lugar" || l.startsWith("lugar")) data[fl.id] = "Auditorio principal";
   if (/proxima reunion/.test(l) && fl.type === "month-year") data[fl.id] = "2026-12";
+  if (l.startsWith("objetivo") && fl.type === "notepad") {
+    // Texto precargado + una línea en negrita para probar el marcado.
+    data[fl.id] = (fl.defaultValue ?? "") + "\n**Texto en negrita de prueba en el objetivo.**";
+  }
   if (fl.type === "participants") {
     data[fl.id] = JSON.stringify([
       { "N°": "1", "Nombres y Apellidos": "Ana María Rodríguez", "Cargo": "Presidente", "Asistió": "SI", "Firma": "" },
@@ -36,6 +40,10 @@ for (const fl of template.fields) {
     // Simula lo que hace el editor: defaults + mes dinámico (noviembre 2026)
     const rows = (JSON.parse(fl.defaultValue ?? "[]") ?? []).map((r) => ({ ...r, mesEjecucion: r.mesEjecucion || "2026-11" }));
     data[fl.id] = JSON.stringify(rows);
+  }
+  // Un notepad de desarrollo con negrita también
+  if (fl.type === "notepad" && !data[fl.id] && l.includes("capacitacion")) {
+    data[fl.id] = "**Párrafo en negrita** y texto normal del desarrollo, justificado en el documento final generado.";
   }
 }
 
