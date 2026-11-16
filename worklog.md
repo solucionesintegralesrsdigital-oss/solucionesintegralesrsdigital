@@ -2836,3 +2836,20 @@ Work Log:
 - Rutas verificadas: renderSignatureCell (docx-fill-pdf.ts) incrusta el PNG con <img> sin fondo → alpha conservado; SignaturePad es el único componente de captura (campo signature y firmas de participantes en forms-view); los fillStyle blancos de image-uploader/pdf-generator son para fotos JPEG, no firmas. La rasterización final del PDF compone sobre blanco (papel) — correcto.
 - Verificación (scripts/test-signature-ink.html, código de dibujo idéntico al componente, en navegador real): 98.6% píxeles alpha=0, 647 píxeles de tinta, 0 no negros; captura muestra las franjas grises a través de la firma y trazo negro.
 - tsc limpio.
+
+---
+Task ID: firmas-reunion-espejo-original-10
+Agent: main
+Task: Firmas de Reunión — conservar la estructura del documento original: mismo header, franjas grises en la sección de datos y firmas fuera de tablas (párrafos como el original).
+
+Work Log:
+- Análisis del DOCX original: UNA tabla sin bordes (tblBorders/tcBorders = 0); filas de datos con etiquetas en franja gris D9D9D9 (Tipo de reunión/Fecha/Hora inicio, N° acta/Sede/Hora fin); fila título "PARTICIPANTES EN LA REUNIÓN" gris centrada; área de firmas como PÁRRAFOS en la celda final: 2 firmantes por línea en orden Firma → Nombre (negrita en Miembros, normal en Invitados) → "Cargo en el comité:"/"Cargo:", con espacio en blanco sobre la línea Firma; "Miembros del Comité" ×4 filas + "Invitados a la reunión" ×1. Header1.xml: "Código: GS-FR-06 ACTA DE REUNIÓN Versión: 03 Fecha actualización: 02 de febrero de 2026".
+- src/lib/docx-fill-pdf.ts:
+  - buildFirmasModularHtml reescrito: tabla única sin bordes (9 colgroup según gridCols del original, colspans 2+3+1+1+1+1 / 1+2+1+3+1+1), filas de datos con franjas, título gris centrado y celda de firmas; sin h1 (el header del PDF lleva el título).
+  - buildFirmasModule1DatosGenerales: devuelve las 2 filas con franjas; horas con formatTime12h (consistente con el acta GS-FR-06).
+  - buildFirmasModule2Participantes/buildFirmasParticipantsTable (tablas) eliminados → buildFirmasSignatureArea + buildFirmasSignerRows + buildFirmasSignerCell: bloques de firmantes en flex (2 por línea), imagen de firma sobre la línea, mínimos del original (4 filas miembros / 1 invitados) con padding de filas vacías.
+  - CSS scoped .rs-firmas-document: sin bordes, anula el marco negro del acta (.rs-acta-document.rs-firmas-document border none), franjas #d9d9d9, valores alineados a la izquierda, título centrado (especificidad con .rs-firmas-main).
+  - Encabezado PDF: extracción de metadatos del DOCX (word/header*.xml) extendida a Firmas → header con "ACTA DE REUNIÓN" + GS-FR-06 / 03 / fecha.
+  - parseMetadataFromText: regex de título por PALABRAS mayúsculas ([A-ZÁÉÍÓÚÑ]+(?:[\s\/\-]+[A-ZÁÉÍÓÚÑ]+)*) — evita "ACTA DE REUNIÓN V" (antes cortaba en "Versión:"); regresión verificada con infografía ("FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN" intacto).
+- Export buildFirmasModularHtml; nueva prueba scripts/test-firmas-e2e.mjs: 14 checks OK (franjas, grupos, 2 firmantes por línea, sin rs-participants-table, sin h1/h2, 12h, 5 filas firmantes, 4 firmantes con datos), firmas de prueba PNG tinta negra fondo transparente.
+- Visual (2 capturas): sin marco, franjas grises, título centrado, firma negra sobre la línea, "Nombre" negrita solo en Miembros. tsc limpio; dev server 200.

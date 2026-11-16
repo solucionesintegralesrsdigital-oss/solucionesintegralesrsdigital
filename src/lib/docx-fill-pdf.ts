@@ -194,21 +194,20 @@ export async function generateFilledPdfFromDocx(
       } catch (e) {
         console.warn(LOG_PREFIX, "  no se pudieron extraer metadatos del texto:", e);
       }
-      // Socialización infografía: el título real del formato y el
-      // código/versión/fecha están en el ENCABEZADO del DOCX original
-      // (word/header*.xml: "Código: GS-FR-61 … FORMATO DE SOCIALIZACIÓN
-      // Y/O DIVULGACIÓN"). Se leen para que el encabezado del PDF muestre
-      // ese texto y no el nombre del archivo.
-      if (isInfografia_pre && headerConfig) {
+      // Socialización infografía y Firmas de Reunión: el título real del
+      // formato y el código/versión/fecha están en el ENCABEZADO del DOCX
+      // original (word/header*.xml). Se leen para que el encabezado del
+      // PDF muestre ese texto y no el nombre del archivo.
+      if ((isInfografia_pre || isFirmas_pre) && headerConfig) {
         try {
           const fromHeader = await extractDocxMetadataFromHeaders(template.fileDataUrl);
           if (fromHeader.code) headerConfig.code = fromHeader.code;
           if (fromHeader.version) headerConfig.version = fromHeader.version;
           if (fromHeader.date) headerConfig.date = fromHeader.date;
           if (fromHeader.title) headerConfig.title = fromHeader.title;
-          console.log(LOG_PREFIX, "  metadatos del encabezado DOCX (infografia):", fromHeader);
+          console.log(LOG_PREFIX, "  metadatos del encabezado DOCX (infografia/firmas):", fromHeader);
         } catch (e) {
-          console.warn(LOG_PREFIX, "  no se pudieron leer los headers del DOCX (infografia):", e);
+          console.warn(LOG_PREFIX, "  no se pudieron leer los headers del DOCX (infografia/firmas):", e);
         }
       }
     }
@@ -3459,17 +3458,20 @@ function detectIsFirmas(template: DocumentTemplate): boolean {
 }
 
 /**
- * Construye el HTML completo de "Firmas de Reunión", módulo por módulo,
- * en el orden:
- *   Módulo 1: 1. Datos generales (Tipo de reunión, Fecha, Hora inicio,
- *              N° acta, Sede, Hora fin)
- *   Módulo 2: 2. PARTICIPANTES EN LA REUNIÓN con 2 listados:
- *              - Miembros del Comité (participants)
- *              - Invitados a la reunión (participants)
+ * Construye el HTML completo de "Firmas de Reunión", espejando el
+ * documento original:
+ *   - Una ÚNICA tabla SIN bordes con las franjas grises (#D9D9D9) en las
+ *     etiquetas de datos y en la fila de título "PARTICIPANTES EN LA
+ *     REUNIÓN" (mismo diseño del original).
+ *   - El área de firmas va como PÁRRAFOS dentro de la celda final (dos
+ *     firmantes por línea: Firma → Nombre → Cargo), NO como tabla de
+ *     participantes.
+ *   - Sin título en el cuerpo: el encabezado del PDF dibuja el texto del
+ *     encabezado del DOCX original ("ACTA DE REUNIÓN" + código/versión).
  *
  * Devuelve un string con el HTML listo para renderizar a PDF.
  */
-function buildFirmasModularHtml(
+export function buildFirmasModularHtml(
   template: DocumentTemplate,
   submission: FormSubmission
 ): string {
@@ -3490,20 +3492,34 @@ function buildFirmasModularHtml(
     return data[field.id] ?? field.defaultValue ?? "";
   };
 
-  const modulo1 = buildFirmasModule1DatosGenerales(findField, getValue);
-  const modulo2 = buildFirmasModule2Participantes(findFieldByTypeAndLabel, getValue);
+  const datosFilas = buildFirmasModule1DatosGenerales(findField, getValue);
+  const firmasHtml = buildFirmasSignatureArea(findFieldByTypeAndLabel, getValue);
 
+  // Anchos de columna del original (gridCols 1276/709/851/850/1018/1071/
+  // 1597/1559/1417 twips sobre 10348): fila 1 = 2+3+1+1+1+1, fila 2 =
+  // 1+2+1+3+1+1, título y firmas abarcan las 9.
   return `
-    <div class="rs-acta-document">
-      <h1 class="rs-main-title">FIRMAS DE REUNIÓN</h1>
-      ${modulo1}
-      ${modulo2}
+    <div class="rs-acta-document rs-firmas-document">
+      <table class="rs-firmas-main">
+        <colgroup>
+          <col style="width: 12.33%" /><col style="width: 6.85%" /><col style="width: 8.22%" />
+          <col style="width: 8.21%" /><col style="width: 9.84%" /><col style="width: 10.35%" />
+          <col style="width: 15.43%" /><col style="width: 15.06%" /><col style="width: 13.69%" />
+        </colgroup>
+        ${datosFilas}
+        <tr>
+          <td colspan="9" class="rs-firmas-title">PARTICIPANTES EN LA REUNIÓN</td>
+        </tr>
+        <tr>
+          <td colspan="9" class="rs-firmas-signcell">${firmasHtml}</td>
+        </tr>
+      </table>
     </div>
   `;
 }
 
 // ============================================================
-// Módulo 1: Datos generales (Tipo de reunión, Fecha, etc.)
+// Módulo 1: Filas de datos generales (franjas grises, sin bordes)
 // ============================================================
 
 function buildFirmasModule1DatosGenerales(
@@ -3526,143 +3542,120 @@ function buildFirmasModule1DatosGenerales(
   const tipoReunion = getValue(tipoReunionField);
   const nActa = getValue(nActaField);
   const fecha = formatDateForDocx(getValue(fechaField));
-  const horaInicio = getValue(horaInicioField);
-  const horaFin = getValue(horaFinField);
+  const horaInicio = formatTime12h(getValue(horaInicioField));
+  const horaFin = formatTime12h(getValue(horaFinField));
   const sede = getValue(sedeField);
 
+  // Dos filas SIN bordes, igual que el original: etiquetas con franja
+  // gris (#D9D9D9) y celdas de valor en blanco.
   return `
-    <h2 class="rs-section-title">1. DATOS GENERALES</h2>
-    <table class="rs-general-data">
-      <thead>
-        <tr>
-          <th style="width: 18%;">Tipo de Reunión</th>
-          <th style="width: 14%;">N° acta</th>
-          <th style="width: 18%;">Fecha</th>
-          <th style="width: 16%;">Hora inicio</th>
-          <th style="width: 16%;">Hora fin</th>
-          <th style="width: 18%;">Sede</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>${escapeHtml(tipoReunion) || "&nbsp;"}</td>
-          <td>${escapeHtml(nActa) || "&nbsp;"}</td>
-          <td>${escapeHtml(fecha) || "&nbsp;"}</td>
-          <td>${escapeHtml(horaInicio) || "&nbsp;"}</td>
-          <td>${escapeHtml(horaFin) || "&nbsp;"}</td>
-          <td>${escapeHtml(sede) || "&nbsp;"}</td>
-        </tr>
-      </tbody>
-    </table>
+    <tr>
+      <td colspan="2" class="rs-firmas-lbl">Tipo de reunión:</td>
+      <td colspan="3">${escapeHtml(tipoReunion) || "&nbsp;"}</td>
+      <td class="rs-firmas-lbl">Fecha:</td>
+      <td>${escapeHtml(fecha) || "&nbsp;"}</td>
+      <td class="rs-firmas-lbl">Hora inicio:</td>
+      <td>${escapeHtml(horaInicio) || "&nbsp;"}</td>
+    </tr>
+    <tr>
+      <td class="rs-firmas-lbl">N° acta:</td>
+      <td colspan="2">${escapeHtml(nActa) || "&nbsp;"}</td>
+      <td class="rs-firmas-lbl">Sede:</td>
+      <td colspan="3">${escapeHtml(sede) || "&nbsp;"}</td>
+      <td class="rs-firmas-lbl">Hora fin:</td>
+      <td>${escapeHtml(horaFin) || "&nbsp;"}</td>
+    </tr>
   `;
 }
 
 // ============================================================
-// Módulo 2: PARTICIPANTES EN LA REUNIÓN (2 listados)
+// Módulo 2: Área de firmas (párrafos, NO tabla)
 // ============================================================
 
-function buildFirmasModule2Participantes(
+/**
+ * Construye el área de firmas espejando el documento original: bloques
+ * de párrafos con DOS firmantes por línea en el orden Firma → Nombre →
+ * Cargo, agrupados bajo "Miembros del Comité" (el original imprime 4
+ * líneas de firmas) e "Invitados a la reunión" (1 línea). Las firmas
+ * capturadas se dibujan en el espacio en blanco sobre la línea "Firma:".
+ */
+function buildFirmasSignatureArea(
   findFieldByTypeAndLabel: (
     type: TemplateField["type"],
     predicate: (lbl: string) => boolean
   ) => TemplateField | undefined,
   getValue: (field: TemplateField | undefined) => string
 ): string {
-  // Buscar los 2 campos participants por label normalizado.
   const miembrosField = findFieldByTypeAndLabel("participants", (l) => l === "miembros del comite");
   const invitadosField = findFieldByTypeAndLabel("participants", (l) => l === "invitados a la reunion");
 
-  const miembrosValue = getValue(miembrosField);
-  const invitadosValue = getValue(invitadosField);
-
-  // Columnas: Nombres y Apellidos, Cargo, Firma.
-  const miembrosCols = miembrosField?.columns ?? ["Nombres y Apellidos", "Cargo", "Firma"];
-  const invitadosCols = invitadosField?.columns ?? ["Nombres y Apellidos", "Cargo", "Firma"];
-
-  const miembrosTable = buildFirmasParticipantsTable(
-    miembrosValue,
-    miembrosCols,
-    "Miembros del Comité"
-  );
-  const invitadosTable = buildFirmasParticipantsTable(
-    invitadosValue,
-    invitadosCols,
-    "Invitados a la reunión"
-  );
+  const miembros = parseParticipants(getValue(miembrosField));
+  const invitados = parseParticipants(getValue(invitadosField));
 
   return `
-    <h2 class="rs-section-title">2. PARTICIPANTES EN LA REUNIÓN</h2>
-    <div class="rs-participants-section">
-      <h3 class="rs-subsection-title">Miembros del Comité</h3>
-      ${miembrosTable}
-    </div>
-    <div class="rs-participants-section">
-      <h3 class="rs-subsection-title">Invitados a la reunión</h3>
-      ${invitadosTable}
-    </div>
+    <p class="rs-firmas-group-title">Miembros del Comité</p>
+    ${buildFirmasSignerRows(miembros, "miembros")}
+    <p class="rs-firmas-group-title rs-firmas-group-title-gap">Invitados a la reunión</p>
+    ${buildFirmasSignerRows(invitados, "invitados")}
   `;
 }
 
 /**
- * Construye una tabla de participantes para Firmas de Reunión.
- * Columnas: N°, Nombres y Apellidos, Cargo, Firma.
- * Renderiza firmas como imágenes si son data:image/.
+ * Filas de firmantes (2 por línea). El original trae un número fijo de
+ * bloques como formulario imprimible; se conservan como mínimo y solo se
+ * agregan más si sobran participantes.
  */
-function buildFirmasParticipantsTable(
-  value: string,
-  columns: string[],
-  _label: string
+function buildFirmasSignerRows(
+  rows: Record<string, string>[],
+  mode: "miembros" | "invitados"
 ): string {
-  const rows = parseParticipants(value);
+  const minRows = mode === "miembros" ? 4 : 1;
+  const pairCount = Math.max(minRows, Math.ceil(rows.length / 2));
 
-  // Cabecera: N° + las columnas del campo (normalmente 3: Nombres, Cargo, Firma).
-  const headerCells = `<th style="width: 6%;">N°</th>` +
-    columns.map((c) => {
-      // Calcular ancho según la columna
-      let w = "30%";
-      const cn = normalizeText(c);
-      if (cn === "firma") w = "34%";
-      else if (cn === "cargo") w = "30%";
-      return `<th style="width: ${w};">${escapeHtml(c)}</th>`;
-    }).join("");
-
-  let rowsHtml = "";
-  if (rows.length === 0) {
-    // Mostrar al menos 5 filas vacías como formulario imprimible.
-    for (let i = 0; i < 5; i++) {
-      rowsHtml += `<tr><td>${i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
-    }
-  } else {
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const nombre = getRowValue(row, ["Nombres y Apellidos", "Nombre", "Nombre y Apellidos", "Nombres", "Nombre Completo"]);
-      const cargo = getRowValue(row, ["Cargo"]);
-      const firma = getRowValue(row, ["Firma"]);
-      rowsHtml += `
-        <tr>
-          <td>${i + 1}</td>
-          <td>${escapeHtml(nombre) || "&nbsp;"}</td>
-          <td>${escapeHtml(cargo) || "&nbsp;"}</td>
-          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
-        </tr>
-      `;
-    }
-    // Asegurar al menos 5 filas en blanco al final (formulario imprimible).
-    const remaining = Math.max(0, 5 - rows.length);
-    for (let i = 0; i < remaining; i++) {
-      rowsHtml += `<tr><td>${rows.length + i + 1}</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>`;
-    }
+  let html = "";
+  for (let p = 0; p < pairCount; p++) {
+    const left = rows[p * 2];
+    const right = rows[p * 2 + 1];
+    html += `
+      <div class="rs-firmas-row">
+        ${buildFirmasSignerCell(left, mode)}
+        ${buildFirmasSignerCell(right, mode)}
+      </div>
+    `;
   }
+  return html;
+}
+
+/**
+ * Un firmante: espacio para la firma (con la imagen si fue capturada),
+ * línea "Firma:", "Nombre:" (negrita en Miembros, como el original) y
+ * "Cargo en el comité:" / "Cargo:" según el grupo.
+ */
+function buildFirmasSignerCell(
+  row: Record<string, string> | undefined,
+  mode: "miembros" | "invitados"
+): string {
+  const nombre = row
+    ? getRowValue(row, ["Nombres y Apellidos", "Nombre", "Nombre y Apellidos", "Nombres", "Nombre Completo"])
+    : "";
+  const cargo = row ? getRowValue(row, ["Cargo"]) : "";
+  const firma = row ? getRowValue(row, ["Firma"]) : "";
+
+  const cargoLabel = mode === "miembros" ? "Cargo en el comité:" : "Cargo:";
+  const nombreLabel =
+    mode === "miembros" ? "<b>Nombre:</b>" : "Nombre:";
+  const sigImg =
+    firma && firma.startsWith("data:image/")
+      ? `<img class="rs-firmas-sig" src="${escapeHtml(firma)}" alt="Firma" />`
+      : "";
 
   return `
-    <table class="rs-participants-table">
-      <thead>
-        <tr>${headerCells}</tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
+    <div class="rs-firmas-signer">
+      <div class="rs-firmas-sigspace">${sigImg}</div>
+      <p>Firma: ______________</p>
+      <p>${nombreLabel} ${escapeHtml(nombre)}</p>
+      <p>${cargoLabel} ${escapeHtml(cargo)}</p>
+    </div>
   `;
 }
 
@@ -5798,6 +5791,72 @@ export function getFormStyles(): string {
     /* Documento Acta — GS-FR-06: todo el cuerpo del acta en Arial 11pt
        (requisito del formato). Los selectores van prefijados para ganarle
        a la regla global de Calibri y a los tamaños por defecto. */
+    /* Firmas de Reunión: espejo del documento original — una tabla sin
+       bordes con franjas grises en etiquetas y título, y el área de
+       firmas como párrafos (dos firmantes por línea). El original NO
+       lleva el marco negro del acta, así que se anula. */
+    .rs-acta-document.rs-firmas-document {
+      border: none;
+      padding: 0;
+    }
+    .rs-firmas-document .rs-firmas-main {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 11pt;
+    }
+    .rs-firmas-document .rs-firmas-main td {
+      border: none;
+      padding: 4px 6px;
+      vertical-align: middle;
+      text-align: left;
+      color: #000000;
+    }
+    .rs-firmas-document .rs-firmas-lbl {
+      background-color: #d9d9d9;
+      font-weight: bold;
+    }
+    .rs-firmas-document .rs-firmas-main .rs-firmas-title {
+      background-color: #d9d9d9;
+      font-weight: bold;
+      text-align: center;
+      padding: 6px;
+    }
+    .rs-firmas-document .rs-firmas-signcell {
+      padding: 10px 14px 18px 14px;
+    }
+    .rs-firmas-document .rs-firmas-group-title {
+      font-weight: bold;
+      margin: 0 0 6px 0;
+    }
+    .rs-firmas-document .rs-firmas-group-title-gap {
+      margin-top: 18px;
+    }
+    .rs-firmas-document .rs-firmas-row {
+      display: flex;
+      align-items: flex-end;
+      margin: 0 0 12px 0;
+    }
+    .rs-firmas-document .rs-firmas-signer {
+      width: 50%;
+      padding-left: 30px;
+      padding-right: 10px;
+    }
+    .rs-firmas-document .rs-firmas-signer p {
+      margin: 0;
+      line-height: 1.35;
+      color: #000000;
+    }
+    .rs-firmas-document .rs-firmas-sigspace {
+      min-height: 56px;
+      display: flex;
+      align-items: flex-end;
+    }
+    .rs-firmas-document .rs-firmas-sig {
+      max-height: 52px;
+      max-width: 220px;
+      display: block;
+    }
     .rs-acta-document { padding: 0; font-size: 11pt; }
     .rs-acta-document,
     .rs-acta-document p,
@@ -6352,8 +6411,12 @@ function parseMetadataFromText(text: string): DocxMetadata {
     result.date = dateMatch[1].trim();
   }
 
+  // Título: palabras en MAYÚSCULAS separadas por espacios/­/­-. Usar
+  // [A-ZÁÉÍÓÚÑ]+ por palabra (no una clase de caracteres que incluya
+  // espacios) para no capturar fragmentos mixtos: en "…ACTA DE REUNIÓN
+  // Versión: 03" la clase antigua paraba en "ACTA DE REUNIÓN V".
   const titleMatch = text.match(
-    /(formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s\/\-]{2,80}|acta\s+de\s+[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ\s\/\-]{2,80})/i
+    /(formato\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ]+(?:[\s\/\-]+[A-ZÁÉÍÓÚÑ]+)*|acta\s+de\s+[A-ZÁÉÍÓÚÑ]+(?:[\s\/\-]+[A-ZÁÉÍÓÚÑ]+)*)/i
   );
   if (titleMatch && titleMatch[1]) {
     let t = titleMatch[1].trim();
