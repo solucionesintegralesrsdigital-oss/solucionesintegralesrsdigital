@@ -3181,7 +3181,7 @@ function detectIsInfografia(template: DocumentTemplate): boolean {
  *
  * Devuelve un string con el HTML listo para renderizar a PDF.
  */
-function buildInfografiaModularHtml(
+export function buildInfografiaModularHtml(
   template: DocumentTemplate,
   submission: FormSubmission
 ): string {
@@ -3204,19 +3204,23 @@ function buildInfografiaModularHtml(
 
   const modulo1 = buildInfografiaModule1DatosGenerales(findField, getValue);
   const modulo2 = buildInfografiaModule2MaterialDivulgacion(findFieldByTypeAndLabel, getValue);
+  const modulo3 = buildInfografiaModule3Divulgacion(findField, findFieldByTypeAndLabel, getValue);
   const participantes = buildInfografiaParticipantes(findFieldByTypeAndLabel, getValue);
 
+  // Diseño espejo del documento original: tablas con bordes negros y
+  // franjas grises (#D9D9D9 etiquetas / #BFBFBF cabecera de participantes).
   return `
-    <div class="rs-acta-document">
+    <div class="rs-acta-document rs-info-document">
       <h1 class="rs-main-title">SOCIALIZACIÓN DE INFOGRAFÍA</h1>
       ${modulo1}
       ${modulo2}
+      ${modulo3}
       ${participantes}
     </div>
   `;
 }
 
-// Módulo 1: Datos generales
+// Módulo 1: Datos generales (tabla 1 del original: etiquetas grises).
 function buildInfografiaModule1DatosGenerales(
   findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
   getValue: (field: TemplateField | undefined) => string
@@ -3226,46 +3230,52 @@ function buildInfografiaModule1DatosGenerales(
   const enfoque = getValue(findField((l) => l.startsWith("enfoque")));
   const lugar = getValue(findField((l) => l === "lugar"));
   const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha" || l.startsWith("fecha"))));
-  const horaInicio = getValue(findField((l) => l === "hora inicio" || l.startsWith("hora inicio")));
-  const horaFin = getValue(findField((l) => l === "hora fin" || l.startsWith("hora fin")));
+  // Horas en formato 12 horas (a.m./p.m.).
+  const horaInicio = formatTime12h(getValue(findField((l) => l === "hora inicio" || l.startsWith("hora inicio"))));
+  const horaFin = formatTime12h(getValue(findField((l) => l === "hora fin" || l.startsWith("hora fin"))));
   const objetivo = getValue(findField((l) => l.includes("objetivo de la actividad")));
 
+  const v = (s: string) => escapeHtml(s) || "&nbsp;";
+
   return `
-    <h2 class="rs-section-title">1. Datos generales</h2>
-    <table class="rs-data-table">
+    <table class="rs-info-table">
       <tbody>
         <tr>
-          <td class="rs-label-cell"><strong>Empresa:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(empresa) || "&nbsp;"}</td>
-          <td class="rs-label-cell"><strong>Tema:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(tema) || "&nbsp;"}</td>
+          <td class="rs-info-label" style="width: 22%;">EMPRESA</td>
+          <td class="rs-info-cell" colspan="3">${v(empresa)}</td>
         </tr>
         <tr>
-          <td class="rs-label-cell"><strong>Enfoque a intervenir:</strong></td>
-          <td class="rs-value-cell" colspan="3">${escapeHtml(enfoque) || "&nbsp;"}</td>
+          <td class="rs-info-label">TEMA:</td>
+          <td class="rs-info-cell" colspan="3">${v(tema)}</td>
         </tr>
         <tr>
-          <td class="rs-label-cell"><strong>Lugar:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(lugar) || "&nbsp;"}</td>
-          <td class="rs-label-cell"><strong>Fecha:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(fecha) || "&nbsp;"}</td>
+          <td class="rs-info-label">Enfoque a intervenir:</td>
+          <td class="rs-info-cell" colspan="3">${v(enfoque)}</td>
         </tr>
         <tr>
-          <td class="rs-label-cell"><strong>Hora inicio:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(horaInicio) || "&nbsp;"}</td>
-          <td class="rs-label-cell"><strong>Hora fin:</strong></td>
-          <td class="rs-value-cell">${escapeHtml(horaFin) || "&nbsp;"}</td>
+          <td class="rs-info-label">Lugar</td>
+          <td class="rs-info-label">Fecha</td>
+          <td class="rs-info-label">Hora inicio</td>
+          <td class="rs-info-label">Hora fin</td>
         </tr>
         <tr>
-          <td class="rs-label-cell"><strong>Objetivo de la actividad:</strong></td>
-          <td class="rs-value-cell" colspan="3">${renderMultilineText(objetivo)}</td>
+          <td class="rs-info-cell">${v(lugar)}</td>
+          <td class="rs-info-cell">${v(fecha)}</td>
+          <td class="rs-info-cell">${v(horaInicio)}</td>
+          <td class="rs-info-cell">${v(horaFin)}</td>
+        </tr>
+        <tr>
+          <td class="rs-info-stripe" colspan="4">OBJETIVO DE LA ACTIVIDAD</td>
+        </tr>
+        <tr>
+          <td class="rs-info-cell rs-info-objetivo" colspan="4">${renderMultilineText(objetivo)}</td>
         </tr>
       </tbody>
     </table>
   `;
 }
 
-// Módulo 2: MATERIAL DE DIVULGACIÓN (1 imagen)
+// Módulo 2: MATERIAL DE DIVULGACIÓN (1 imagen; franja gris de título).
 function buildInfografiaModule2MaterialDivulgacion(
   findFieldByTypeAndLabel: (
     type: TemplateField["type"],
@@ -3276,12 +3286,62 @@ function buildInfografiaModule2MaterialDivulgacion(
   const imageField = findFieldByTypeAndLabel("image", (l) => l === "material de divulgacion");
   const value = getValue(imageField);
   const imgHtml = value && value.startsWith("data:image/")
-    ? `<img src="${escapeHtml(value)}" alt="Material de divulgación" style="max-width: 100%; max-height: 500px; object-fit: contain; display: block; margin: 0 auto;" />`
+    ? `<img src="${escapeHtml(value)}" alt="Material de divulgación" style="max-width: 100%; max-height: 420px; object-fit: contain; display: block; margin: 0 auto;" />`
     : `<div class="rs-photo-placeholder">Material de divulgación</div>`;
 
   return `
-    <h2 class="rs-section-title">2. MATERIAL DE DIVULGACIÓN</h2>
-    <div class="rs-photo-single">${imgHtml}</div>
+    <table class="rs-info-table">
+      <tbody>
+        <tr>
+          <td class="rs-info-stripe">MATERIAL DE DIVULGACIÓN</td>
+        </tr>
+        <tr>
+          <td class="rs-info-photo-cell">${imgHtml}</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+// Módulo 3: tabla flotante de divulgación del original (TEMAS A DE
+// DIVULGACIÓN, FECHA, DIRIGIDO A, Hora de Inicio, Hora de Finalización,
+// RESPONSABLE y FIRMA). En el documento se posiciona ANTES de la tabla
+// de participantes, y aquí se respeta ese orden.
+function buildInfografiaModule3Divulgacion(
+  findField: (predicate: (lbl: string) => boolean) => TemplateField | undefined,
+  findFieldByTypeAndLabel: (
+    type: TemplateField["type"],
+    predicate: (lbl: string) => boolean
+  ) => TemplateField | undefined,
+  getValue: (field: TemplateField | undefined) => string
+): string {
+  const temas = getValue(findField((l) => l.startsWith("temas a divulgacion") || l.startsWith("temas a de divulgacion")));
+  const fecha = formatDateForDocx(getValue(findField((l) => l === "fecha divulgacion")));
+  const dirigido = getValue(findField((l) => l === "dirigido a"));
+  // Horas en formato 12 horas (a.m./p.m.).
+  const horaInicio = formatTime12h(getValue(findField((l) => l === "hora de inicio divulgacion")));
+  const horaFin = formatTime12h(getValue(findField((l) => l === "hora de finalizacion divulgacion")));
+  const responsable = getValue(findField((l) => l === "responsable"));
+  const firmaField = findFieldByTypeAndLabel("signature", (l) => l === "firma responsable");
+  const firma = getValue(firmaField);
+
+  return `
+    <table class="rs-info-table">
+      <tbody>
+        <tr>
+          <td class="rs-info-cell" colspan="3">${renderMultilineText(`**TEMAS A DE DIVULGACIÓN:** ${temas}`)}</td>
+        </tr>
+        <tr>
+          <td class="rs-info-cell"><strong>FECHA:</strong> ${escapeHtml(fecha) || "&nbsp;"}</td>
+          <td class="rs-info-cell"><strong>DIRIGIDO A:</strong> ${escapeHtml(dirigido) || "&nbsp;"}</td>
+          <td class="rs-info-cell"><strong>Hora de Inicio:</strong> ${escapeHtml(horaInicio) || "&nbsp;"}<br /><strong>Hora de Finalización:</strong> ${escapeHtml(horaFin) || "&nbsp;"}</td>
+        </tr>
+        <tr>
+          <td class="rs-info-cell" style="width: 55%;"><strong>RESPONSABLE:</strong> ${escapeHtml(responsable) || "&nbsp;"}</td>
+          <td class="rs-info-cell" colspan="2"><strong>FIRMA:</strong> ${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+        </tr>
+      </tbody>
+    </table>
   `;
 }
 
@@ -3337,7 +3397,6 @@ function buildInfografiaParticipantes(
   }
 
   return `
-    <h2 class="rs-section-title">PARTICIPANTES</h2>
     <table class="rs-participants-table">
       <thead>
         <tr>${headerCells}</tr>
@@ -5810,6 +5869,54 @@ export function getFormStyles(): string {
     .rs-acta-document .rs-objetivo-list p {
       padding-left: 20px;
       text-indent: -20px;
+    }
+
+    /* ============================================================
+       Socialización de infografía: diseño espejo del documento
+       original (bordes negros y franjas grises #D9D9D9 etiquetas /
+       #BFBFBF cabecera de participantes).
+       ============================================================ */
+    .rs-info-document table {
+      border-collapse: collapse;
+      margin: 10px 0;
+    }
+    .rs-info-document td,
+    .rs-info-document th {
+      border: 1px solid #000000;
+      color: #000000;
+    }
+    .rs-info-document .rs-info-label {
+      background-color: #d9d9d9;
+      font-weight: bold;
+      text-align: left;
+      font-size: 10pt;
+    }
+    .rs-info-document .rs-info-stripe {
+      background-color: #d9d9d9;
+      font-weight: bold;
+      text-align: center;
+      text-transform: uppercase;
+      font-size: 10.5pt;
+      padding: 7px 8px;
+    }
+    .rs-info-document .rs-info-cell {
+      text-align: left;
+      font-size: 10pt;
+    }
+    .rs-info-document .rs-info-objetivo p {
+      text-align: justify;
+    }
+    .rs-info-document .rs-info-photo-cell {
+      text-align: center;
+      padding: 10px;
+    }
+    .rs-info-document .rs-participants-table th {
+      background-color: #bfbfbf;
+      color: #000000;
+      border: 1px solid #000000;
+    }
+    .rs-info-document .rs-participants-table td {
+      border: 1px solid #000000;
     }
     /* Acta: sin azules — subtítulos y acentos de notepads en negro/gris. */
     .rs-acta-document h2,

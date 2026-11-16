@@ -3097,6 +3097,17 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       { label: "Objetivo de la actividad", type: "notepad", defaultValue: defaultObjetivo },
       // Módulo 2: Material de divulgación (1 imagen).
       { label: "Material de divulgación", type: "image" },
+      // Tabla flotante de divulgación (aparece antes de la tabla de
+      // participantes en el documento original): TEMAS A DE DIVULGACIÓN,
+      // FECHA, DIRIGIDO A, Hora de Inicio, Hora de Finalización,
+      // RESPONSABLE y FIRMA.
+      { label: "Temas a divulgación", type: "notepad" },
+      { label: "Fecha divulgación", type: "date" },
+      { label: "Dirigido a", type: "text" },
+      { label: "Hora de inicio divulgación", type: "time" },
+      { label: "Hora de finalización divulgación", type: "time" },
+      { label: "Responsable", type: "text" },
+      { label: "Firma responsable", type: "signature" },
       // Tabla de participantes.
       { label: "Participantes", type: "participants", columns: ["Nombre y Apellido", "Cédula", "Cargo", "Firma"] },
     ];
@@ -3140,6 +3151,13 @@ export async function parseTemplateFields(file: File): Promise<ParseResult> {
       (f) => normLbl(f.label) === "hora fin",
       (f) => normLbl(f.label) === "objetivo de la actividad",
       (f) => f.type === "image" && normLbl(f.label) === "material de divulgacion",
+      (f) => normLbl(f.label) === "temas a divulgacion",
+      (f) => normLbl(f.label) === "fecha divulgacion",
+      (f) => normLbl(f.label) === "dirigido a",
+      (f) => normLbl(f.label) === "hora de inicio divulgacion",
+      (f) => normLbl(f.label) === "hora de finalizacion divulgacion",
+      (f) => normLbl(f.label) === "responsable",
+      (f) => f.type === "signature" && normLbl(f.label) === "firma responsable",
       (f) => f.type === "participants" && normLbl(f.label) === "participantes",
     ];
     const infografiaReordered: TemplateField[] = [];

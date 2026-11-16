@@ -2791,3 +2791,21 @@ Work Log:
   - CSS acta: p y .rs-notepad-content con text-align: justify (el original usa jc=both).
 - `src/components/views/forms-view.tsx` (NotepadField): barra con botón Negrita (Ctrl+B / Cmd+B) que envuelve la selección en **…** y re-selecciona; marcado documentado en el modal; previsualización renderiza la negrita (escape + **→strong).
 - Pruebas: scripts/test-acta-hora.mjs (10 casos de hora + numeración con línea pre-numerada → 1./2./3.), scripts/test-acta-e2e.mjs + capturas (zona datos sin franjas, label+opción+comité completo, horas 12h, objetivo enumerado y justificado, negrita visible en objetivo y desarrollo), tsc limpio, dev server 200.
+
+---
+Task ID: socializacion-infografia-pdf-original-07
+Agent: main
+Task: Socialización infografía — el PDF generado debe conservar el diseño original (franjas grises de secciones, bordes negros), Hora inicio/fin en 12 horas e identificar los 7 campos de la tabla flotante (TEMAS A DE DIVULGACIÓN, FECHA, DIRIGIDO A, Hora de Inicio 12h, Hora de Finalización 12h, RESPONSABLE, FIRMA) que aparece antes de la tabla de participantes.
+
+Work Log:
+- Diagnóstico del DOCX (upload/Socialización infografia.docx): 4 tablas; etiquetas grises #D9D9D9 (EMPRESA/TEMA/Enfoque/Lugar/Fecha/Hora inicio/Hora fin), franja OBJETIVO DE LA ACITIVDAD y MATERIAL DE DIVULGACIÓN #D9D9D9, cabecera de participantes #BFBFBF, bordes negros; tabla 4 FLOTANTE (tblpPr) con TEMAS A DE DIVULGACIÓN/FECHA/DIRIGIDO A/Hora de Inicio + Hora de Finalización/RESPONSABLE/FIRMA — visualmente antes de participantes.
+- `src/lib/template-parser.ts` (rama isInfografia): añadidos los 7 campos al listado modular entre "Material de divulgación" y "Participantes" (Temas a divulgación notepad, Fecha divulgación date, Dirigido a text, Hora de inicio/finalización divulgación time, Responsable text, Firma responsable signature) + matchers de orden. El filtro espurio previo elimina los duplicados sueltos del parser general.
+- `src/lib/docx-fill-pdf.ts`:
+  - buildInfografiaModularHtml: wrapper `rs-info-document`; se eliminaron los títulos h2 artificiales (el original no los tiene; las franjas de las tablas son los títulos).
+  - Módulo 1 reescrito espejo de la tabla 1 original: etiquetas grises negritas + fila Lugar|Fecha|Hora inicio|Hora fin + franja OBJETIVO DE LA ACTIVIDAD + valor justificado. Horas vía formatTime12h.
+  - Módulo 2 espejo tabla 2: franja MATERIAL DE DIVULGACIÓN + celda de imagen.
+  - NUEVO buildInfografiaModule3Divulgacion (antes de participantes): tabla espejo de la tabla 4 — TEMAS A DE DIVULGACIÓN (etiqueta en negrita inline, usa el soporte **negrita**), FECHA / DIRIGIDO A / Hora de Inicio + Hora de Finalización (12h, en dos líneas), RESPONSABLE / FIRMA (renderSignatureCell para imagen de firma).
+  - Participantes sin h2, cabecera #BFBFBF vía CSS scoped.
+  - CSS .rs-info-document: bordes negros, franjas #D9D9D9, cabecera #BFBFBF, textos justificados.
+- export buildInfografiaModularHtml para pruebas.
+- Pruebas: scripts/test-socializacion-e2e.mjs (17 campos en orden, 10/10 comprobaciones de valores clave OK), capturas visuales (franjas grises, bordes negros, horas 08:00 a.m./02:30 p.m. y 09:15 a.m./01:45 p.m., negrita, orden módulos), tsc limpio, dev server 200.
