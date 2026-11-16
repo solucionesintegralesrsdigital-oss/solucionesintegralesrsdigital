@@ -2853,3 +2853,14 @@ Work Log:
   - parseMetadataFromText: regex de título por PALABRAS mayúsculas ([A-ZÁÉÍÓÚÑ]+(?:[\s\/\-]+[A-ZÁÉÍÓÚÑ]+)*) — evita "ACTA DE REUNIÓN V" (antes cortaba en "Versión:"); regresión verificada con infografía ("FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN" intacto).
 - Export buildFirmasModularHtml; nueva prueba scripts/test-firmas-e2e.mjs: 14 checks OK (franjas, grupos, 2 firmantes por línea, sin rs-participants-table, sin h1/h2, 12h, 5 filas firmantes, 4 firmantes con datos), firmas de prueba PNG tinta negra fondo transparente.
 - Visual (2 capturas): sin marco, franjas grises, título centrado, firma negra sobre la línea, "Nombre" negrita solo en Miembros. tsc limpio; dev server 200.
+
+---
+Task ID: firmas-reunion-bordes-firma-sobre-linea-11
+Agent: main
+Task: Firmas de Reunión — bordes negros en datos generales y secciones; firmas dibujadas sobre la línea al frente de "Firma:".
+
+Work Log:
+- CSS scoped: .rs-firmas-main td border:none → 1px solid #000000 (todas las celdas: filas de datos, fila título "PARTICIPANTES EN LA REUNIÓN" y celda de firmas conservan franja gris + borde negro).
+- Firma sobre la línea: se elimina .rs-firmas-sigspace (imagen flotando arriba); el marcado pasa a `Firma: <span class="rs-firmas-underline">[img]</span>` — span inline-block 150×44px con border-bottom (la línea) como contenedor position:relative, y .rs-firmas-sig position:absolute bottom:0 left:0 max 150×44px: la tinta queda apoyada sobre la línea, como firma manuscrita en un formulario impreso. Slots vacíos conservan el espacio para firmar a mano.
+- La firma PNG de prueba ahora se genera en scripts/firma-test.txt (persistente; /tmp se recicla entre mensajes).
+- e2e 15 checks OK + capturas visuales (superior e inferior): bordes negros, franjas grises, firma negra sobre la línea. tsc limpio.

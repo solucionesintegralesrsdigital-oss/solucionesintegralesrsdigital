@@ -33,12 +33,12 @@ for (const fl of template.fields) {
     const esMiembros = l === "miembros del comite";
     data[fl.id] = esMiembros
       ? JSON.stringify([
-          { "Nombres y Apellidos": "Camilo Rodriguez Ayubi", "Cargo": "Presidente del comité", "Firma": fs.readFileSync("/tmp/firma-test.txt", "utf8") },
+          { "Nombres y Apellidos": "Camilo Rodriguez Ayubi", "Cargo": "Presidente del comité", "Firma": fs.readFileSync("/home/z/my-project/scripts/firma-test.txt", "utf8") },
           { "Nombres y Apellidos": "Ana María Rodríguez Peña", "Cargo": "Secretaria del comité", "Firma": "" },
           { "Nombres y Apellidos": "Jorge Iván Restrepo", "Cargo": "Vocal principal", "Firma": "" },
         ])
       : JSON.stringify([
-          { "Nombres y Apellidos": "Laura Díaz Méndez", "Cargo": "Invitada externa", "Firma": fs.readFileSync("/tmp/firma-test.txt", "utf8") },
+          { "Nombres y Apellidos": "Laura Díaz Méndez", "Cargo": "Invitada externa", "Firma": fs.readFileSync("/home/z/my-project/scripts/firma-test.txt", "utf8") },
         ]);
   }
 }

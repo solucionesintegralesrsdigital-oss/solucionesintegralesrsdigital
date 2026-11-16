@@ -3651,8 +3651,7 @@ function buildFirmasSignerCell(
 
   return `
     <div class="rs-firmas-signer">
-      <div class="rs-firmas-sigspace">${sigImg}</div>
-      <p>Firma: ______________</p>
+      <p>Firma: <span class="rs-firmas-underline">${sigImg}</span></p>
       <p>${nombreLabel} ${escapeHtml(nombre)}</p>
       <p>${cargoLabel} ${escapeHtml(cargo)}</p>
     </div>
@@ -5806,7 +5805,7 @@ export function getFormStyles(): string {
       font-size: 11pt;
     }
     .rs-firmas-document .rs-firmas-main td {
-      border: none;
+      border: 1px solid #000000;
       padding: 4px 6px;
       vertical-align: middle;
       text-align: left;
@@ -5847,14 +5846,22 @@ export function getFormStyles(): string {
       line-height: 1.35;
       color: #000000;
     }
-    .rs-firmas-document .rs-firmas-sigspace {
-      min-height: 56px;
-      display: flex;
-      align-items: flex-end;
+    /* Línea "Firma:" — la firma capturada se dibuja SOBRE la línea que
+       va al frente de la palabra (span subrayado como contenedor). */
+    .rs-firmas-document .rs-firmas-underline {
+      position: relative;
+      display: inline-block;
+      width: 150px;
+      height: 44px;
+      border-bottom: 1px solid #000000;
+      vertical-align: bottom;
     }
     .rs-firmas-document .rs-firmas-sig {
-      max-height: 52px;
-      max-width: 220px;
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      max-height: 44px;
+      max-width: 150px;
       display: block;
     }
     .rs-acta-document { padding: 0; font-size: 11pt; }
