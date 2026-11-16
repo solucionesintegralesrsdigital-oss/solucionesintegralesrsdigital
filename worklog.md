@@ -2809,3 +2809,18 @@ Work Log:
   - CSS .rs-info-document: bordes negros, franjas #D9D9D9, cabecera #BFBFBF, textos justificados.
 - export buildInfografiaModularHtml para pruebas.
 - Pruebas: scripts/test-socializacion-e2e.mjs (17 campos en orden, 10/10 comprobaciones de valores clave OK), capturas visuales (franjas grises, bordes negros, horas 08:00 a.m./02:30 p.m. y 09:15 a.m./01:45 p.m., negrita, orden módulos), tsc limpio, dev server 200.
+
+---
+Task ID: socializacion-infografia-encabezado-08
+Agent: main
+Task: Socialización infografía — el encabezado del PDF debe mostrar el texto del encabezado del DOCX original ("FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN"), quitar "SOCIALIZACIÓN DE INFOGRAFÍA" del cuerpo (antes de la tabla de empresa/tema) y texto de las firmas en negro.
+
+Work Log:
+- word/header1.xml del original: "Código: GS-FR-61 Versión: 02 Fecha de Vigencia: 02 de febrero de 2026 FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN" (negrita, centrado, negro).
+- `src/lib/docx-fill-pdf.ts`:
+  - generateFilledPdfFromDocx rama modular: para infografía se lee el encabezado real del DOCX vía extractDocxMetadataFromHeaders (JSZip sobre word/header*.xml) y se sobreescribe headerConfig (title/code/version/date); el header PDF de todas las páginas muestra "FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN" + Código/Versión/Fecha (drawHeader: título negro 13pt negrita centrado, ya existente).
+  - extractDocxMetadataFromHeaders: interop CJS/ESM de JSZip (`.default ?? módulo`) para node y browser.
+  - buildInfografiaModularHtml: eliminado el h1 "SOCIALIZACIÓN DE INFOGRAFÍA" del cuerpo (el encabezado del PDF lleva el título).
+  - export extractDocxMetadataFromHeaders para pruebas.
+- Firmas en negro: ya cubierto por el CSS scoped (.rs-info-document td/th color #000; cabecera participantes BFBFBF con texto negro) — verificado en capturas.
+- Pruebas: scripts/test-socializacion-e2e.mjs ampliado (metadatos del encabezado = GS-FR-61 / 02 / 02 de febrero de 2026 / FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN; h1 eliminado; 10/10 valores OK), captura visual (cuerpo arranca en EMPRESA), tsc limpio.

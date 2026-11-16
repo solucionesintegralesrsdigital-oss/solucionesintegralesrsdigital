@@ -194,6 +194,23 @@ export async function generateFilledPdfFromDocx(
       } catch (e) {
         console.warn(LOG_PREFIX, "  no se pudieron extraer metadatos del texto:", e);
       }
+      // Socialización infografía: el título real del formato y el
+      // código/versión/fecha están en el ENCABEZADO del DOCX original
+      // (word/header*.xml: "Código: GS-FR-61 … FORMATO DE SOCIALIZACIÓN
+      // Y/O DIVULGACIÓN"). Se leen para que el encabezado del PDF muestre
+      // ese texto y no el nombre del archivo.
+      if (isInfografia_pre && headerConfig) {
+        try {
+          const fromHeader = await extractDocxMetadataFromHeaders(template.fileDataUrl);
+          if (fromHeader.code) headerConfig.code = fromHeader.code;
+          if (fromHeader.version) headerConfig.version = fromHeader.version;
+          if (fromHeader.date) headerConfig.date = fromHeader.date;
+          if (fromHeader.title) headerConfig.title = fromHeader.title;
+          console.log(LOG_PREFIX, "  metadatos del encabezado DOCX (infografia):", fromHeader);
+        } catch (e) {
+          console.warn(LOG_PREFIX, "  no se pudieron leer los headers del DOCX (infografia):", e);
+        }
+      }
     }
 
     // 5. Detectar si el documento es un Acta CCL/COPASST (reusamos la detección pre)
@@ -3209,9 +3226,10 @@ export function buildInfografiaModularHtml(
 
   // Diseño espejo del documento original: tablas con bordes negros y
   // franjas grises (#D9D9D9 etiquetas / #BFBFBF cabecera de participantes).
+  // Sin título en el cuerpo: el encabezado del PDF dibuja el texto del
+  // formato original ("FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN").
   return `
     <div class="rs-acta-document rs-info-document">
-      <h1 class="rs-main-title">SOCIALIZACIÓN DE INFOGRAFÍA</h1>
       ${modulo1}
       ${modulo2}
       ${modulo3}
@@ -6271,10 +6289,12 @@ async function extractDocxMetadataFull(
  * Lee el DOCX (data URL) como ZIP usando JSZip, busca todos los
  * archivos `word/header*.xml` y extrae el texto plano de ellos.
  */
-async function extractDocxMetadataFromHeaders(
+export async function extractDocxMetadataFromHeaders(
   fileDataUrl: string
 ): Promise<DocxMetadata> {
-  const JSZip: any = await import("jszip");
+  const JSZipMod: any = await import("jszip");
+  // Interop CJS/ESM: en node el constructor vive en `.default`.
+  const JSZip = JSZipMod.default ?? JSZipMod;
   const zip = await JSZip.loadAsync(dataUrlToArrayBuffer(fileDataUrl));
 
   const headerFiles = Object.keys(zip.files).filter(

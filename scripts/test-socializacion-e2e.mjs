@@ -3,12 +3,18 @@
 // negrita, firma, participantes) y genera el HTML con el CSS real para
 // inspección visual (franjas grises, bordes negros, orden de módulos).
 import { parseTemplateFields } from "../src/lib/template-parser.ts";
-import { buildInfografiaModularHtml, getFormStyles } from "../src/lib/docx-fill-pdf.ts";
+import { buildInfografiaModularHtml, getFormStyles, extractDocxMetadataFromHeaders } from "../src/lib/docx-fill-pdf.ts";
 import fs from "node:fs";
 
 const buffer = fs.readFileSync("/home/z/my-project/upload/Socialización infografia.docx");
 const file = new File([buffer], "Socialización infografia.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
 const template = await parseTemplateFields(file);
+
+// Metadatos del ENCABEZADO del DOCX original (lo que dibuja el header
+// del PDF en todas las páginas).
+const dataUrl = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${buffer.toString("base64")}`;
+const meta = await extractDocxMetadataFromHeaders(dataUrl);
+console.log("--- Metadatos del encabezado DOCX:", meta);
 
 console.log("--- Campos del formulario (orden):");
 for (const f of template.fields) console.log(`  [${f.type}] ${f.label}`);
@@ -55,3 +61,7 @@ console.log("HTML escrito:", full.length, "chars");
 for (const key of ["TEMAS A DE DIVULGACIÓN", "DIRIGIDO A:", "RESPONSABLE:", "FIRMA:", "Hora de Inicio:", "Hora de Finalización:", "08:00 a.m.", "02:30 p.m.", "09:15 a.m.", "01:45 p.m."]) {
   console.log(key, "→", html.includes(key) ? "OK" : "FALTA");
 }
+// El texto SOCIALIZACIÓN DE INFOGRAFÍA ya NO debe estar en el cuerpo
+// (el encabezado del PDF lo reemplaza por el del DOCX original).
+console.log("h1 SOCIALIZACIÓN DE INFOGRAFÍA en cuerpo →", html.includes("SOCIALIZACIÓN DE INFOGRAFÍA") ? "AÚN PRESENTE (mal)" : "eliminado (OK)");
+console.log("h1 FORMATO en cuerpo →", html.includes("FORMATO DE SOCIALIZACIÓN") ? "presente (debe ir solo en el header)" : "no está (OK)");
