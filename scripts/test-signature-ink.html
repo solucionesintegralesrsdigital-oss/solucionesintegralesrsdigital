@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  .box { width: 420px; height: 120px; display: inline-block; vertical-align: top; border: 1px solid #999; }
+  .gray { background: repeating-linear-gradient(45deg, #d9d9d9, #d9d9d9 10px, #bfbfbf 10px, #bfbfbf 20px); }
+  .white { background: #ffffff; }
+  img { max-height: 100px; margin: 8px; }
+  pre { font-size: 11px; }
+</style>
+</head>
+<body>
+  <h3>Export PNG de SignaturePad (código idéntico al componente)</h3>
+  <!-- El componente: canvas SIN pintar fondo (bitmap transparente), strokeStyle #000000 -->
+  <canvas id="c" width="420" height="110" style="background:#f8f8f8; border:1px dashed #ccc;"></canvas>
+  <p>El mismo PNG exportado sobre fondo GRIS (franjas) y sobre BLANCO:</p>
+  <div class="box gray"><img id="out1" alt=""></div>
+  <div class="box white"><img id="out2" alt=""></div>
+  <pre id="report">...</pre>
+<script>
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  // === EXACTO a signature-pad.tsx (modo draw) ===
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = "#000000";
+  // Trazo de prueba (curva tipo firma)
+  ctx.beginPath();
+  ctx.moveTo(30, 70);
+  ctx.bezierCurveTo(90, 10, 150, 100, 210, 55);
+  ctx.stroke();
+  // Punto inicial (fillStyle #000000 en handlePointerDown)
+  ctx.beginPath();
+  ctx.arc(240, 60, 1.1, 0, Math.PI * 2);
+  ctx.fillStyle = "#000000";
+  ctx.fill();
+  // === Export ===
+  const dataUrl = canvas.toDataURL("image/png");
+  document.getElementById("out1").src = dataUrl;
+  document.getElementById("out2").src = dataUrl;
+  // === Análisis de alpha y color ===
+  const img = new Image();
+  img.onload = () => {
+    const cc = document.createElement("canvas");
+    cc.width = img.width; cc.height = img.height;
+    const c2 = cc.getContext("2d");
+    c2.drawImage(img, 0, 0);
+    const d = c2.getImageData(0, 0, cc.width, cc.height).data;
+    let transparent = 0, opaque = 0, blackInk = 0, otherInk = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i+3] === 0) transparent++;
+      else {
+        opaque++;
+        const isBlack = d[i] < 60 && d[i+1] < 60 && d[i+2] < 60;
+        if (isBlack) blackInk++; else otherInk++;
+      }
+    }
+    const total = transparent + opaque;
+    document.getElementById("report").textContent =
+      `pixeles: ${total} | transparentes (alpha=0): ${transparent} (${(100*transparent/total).toFixed(1)}%) | tinta negra: ${blackInk} | tinta NO negra: ${otherInk}`;
+  };
+  img.src = dataUrl;
+</script>
+</body>
+</html>

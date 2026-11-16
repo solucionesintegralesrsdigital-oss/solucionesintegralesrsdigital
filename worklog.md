@@ -2824,3 +2824,15 @@ Work Log:
   - export extractDocxMetadataFromHeaders para pruebas.
 - Firmas en negro: ya cubierto por el CSS scoped (.rs-info-document td/th color #000; cabecera participantes BFBFBF con texto negro) — verificado en capturas.
 - Pruebas: scripts/test-socializacion-e2e.mjs ampliado (metadatos del encabezado = GS-FR-61 / 02 / 02 de febrero de 2026 / FORMATO DE SOCIALIZACIÓN Y/O DIVULGACIÓN; h1 eliminado; 10/10 valores OK), captura visual (cuerpo arranca en EMPRESA), tsc limpio.
+
+---
+Task ID: firma-tinta-negra-transparente-09
+Agent: main
+Task: Verificar que las firmas salían en azul y dejarlas en color negro con fondo transparente.
+
+Work Log:
+- Diagnóstico: src/components/signature-pad.tsx usaba tinta azul #105090 en 4 puntos — trazo del lápiz (strokeStyle), punto inicial (fillStyle), firma tipográfica (fillStyle) y su vista previa (clase text-[#105090]). El PNG exportado ya era transparente (bitmap sin pintar + clearRect; el bg-white del editor es solo CSS, no entra en toDataURL).
+- Cambios: las 4 tinciones a negro (#000000 / text-black). El color de marca del widget (borde hover, botón de modo activo) se conserva porque no es tinta de firma.
+- Rutas verificadas: renderSignatureCell (docx-fill-pdf.ts) incrusta el PNG con <img> sin fondo → alpha conservado; SignaturePad es el único componente de captura (campo signature y firmas de participantes en forms-view); los fillStyle blancos de image-uploader/pdf-generator son para fotos JPEG, no firmas. La rasterización final del PDF compone sobre blanco (papel) — correcto.
+- Verificación (scripts/test-signature-ink.html, código de dibujo idéntico al componente, en navegador real): 98.6% píxeles alpha=0, 647 píxeles de tinta, 0 no negros; captura muestra las franjas grises a través de la firma y trazo negro.
+- tsc limpio.

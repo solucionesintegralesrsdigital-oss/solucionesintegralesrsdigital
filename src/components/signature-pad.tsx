@@ -69,7 +69,8 @@ export function SignaturePad({
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = "#105090";
+    // Tinta negra: la firma debe quedar en negro en el PDF.
+    ctx.strokeStyle = "#000000";
     // Si ya hay una firma cargada, dibujarla
     if (value && value.startsWith("data:image/png")) {
       const img = new Image();
@@ -111,7 +112,7 @@ export function SignaturePad({
           0,
           Math.PI * 2
         );
-        ctx.fillStyle = "#105090";
+        ctx.fillStyle = "#000000";
         ctx.fill();
         hasInkRef.current = true;
       }
@@ -242,7 +243,8 @@ export function SignaturePad({
       if (!ctx) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.font = `italic ${fontSize}px "Segoe Script", "Bradley Hand", "Comic Sans MS", cursive`;
-      ctx.fillStyle = "#105090";
+      // Tinta negra (misma que el dibujo a mano alzada).
+      ctx.fillStyle = "#000000";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       // Soporte básico para múltiples palabras: envolver si es muy largo
@@ -332,7 +334,7 @@ export function SignaturePad({
           <div className="rounded-md border border-[#C9D6E5] bg-white p-3 h-24 flex items-center justify-center">
             {typedName ? (
               <span
-                className="text-2xl italic text-[#105090]"
+                className="text-2xl italic text-black"
                 style={{
                   fontFamily:
                     '"Segoe Script", "Bradley Hand", "Comic Sans MS", cursive',
