@@ -2876,3 +2876,14 @@ Work Log:
 - Firmas 1cm x 1cm: nueva clase CSS .rs-asist-sig1cm (width/height 38px ≈ 1cm a la escala 794px→595pt de A4, object-fit contain, centrada); aplicada a la firma del responsable (antes max-height 60px) y a la columna FIRMA de la tabla de asistencia (antes renderSignatureCell compartido 50px/150px — sin tocar el helper para no afectar otros formatos).
 - buildAsistenciaModularHtml exportado; nueva prueba scripts/test-asistencia-e2e.mjs sobre FORMATO DE ASISTENCIA GENERAL.docx: orden de campos ascendente OK, TEMATICA+DIRIGIDO misma fila OK, LUGAR+RESPONSABLE misma fila OK, Fecha/Hora inicio/Hora fin/FIRMA misma fila OK, 2 imágenes rs-asist-sig1cm OK, renderSignatureCell ausente OK, 12h OK.
 - Visual: medición en navegador de ambas firmas = 38x38px exactos; captura confirma estructura y firmas compactas. tsc limpio.
+
+---
+Task ID: asistencia-formacion-etiqueta-izquierda-13
+Agent: main
+Task: Formato de asistencia a formación — etiquetas a la izquierda con valor blanco a la derecha (TEMA/TEMATICA/DIRIGIDO) y firmas 1,40cm x 4,50cm.
+
+Work Log:
+- buildAsistenciaModularHtml: fila TEMA A TRATAR pasa de etiqueta full-width + valor full-width apilados a UNA fila [etiqueta azul (1 col, DAE7F6)][valor blanco (colspan 3)]; fila TEMATICA+DIRIGIDO A: pasa de 2 labels + fila de valores a UNA fila de 4 celdas [TEMATICA][valor][DIRIGIDO A:][valor]. Fondos intactos (rs-asist-label azul DAE7F6 / rs-asist-value blanco). LUGAR|RESPONSABLE, Fecha|Hora inicio|Hora fin|FIRMA, TIPO DE ACTIVIDAD y OBJETIVO sin cambios.
+- Firmas 1,40cm x 4,50cm: clase rs-asist-sig1cm renombrada a rs-asist-sig y redimensionada (38x38px → 170x53px ≈ 4,5cm x 1,4cm con 1cm=38px en la escala 794px→595pt de A4; object-fit contain + max-width 100%). Aplica a firma del responsable y columna FIRMA de asistentes.
+- e2e actualizado (scripts/test-asistencia-e2e.mjs): corregido extractor de fila (regex que cruzaba </tr>); 10/10 checks OK: TEMA etiqueta+valor misma fila (etiqueta a la izquierda), TEMATICA fila de 4 celdas en orden label|valor|label|valor, 2 firmas rs-asist-sig, 12h.
+- Medición en navegador: ambas firmas 170x53px exactos. Visual confirma disposición. tsc limpio.

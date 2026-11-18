@@ -938,7 +938,7 @@ export function buildAsistenciaModularHtml(
   // 1cm x 1cm (38px ≈ 1cm a la escala 794px→595pt del contenedor A4).
   const firmaValue = getValue("firma del responsable", "signature");
   const firmaCell = firmaValue && firmaValue.startsWith("data:image/")
-    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" class="rs-asist-sig1cm" />`
+    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" class="rs-asist-sig" />`
     : "&nbsp;";
 
   // ---- Objetivo de la actividad ----
@@ -969,7 +969,7 @@ export function buildAsistenciaModularHtml(
       // Firma de cada asistente: recuadro de 1cm x 1cm (clase compartida
       // con la firma del responsable).
       const firmaImg = firma && firma.startsWith("data:image/")
-        ? `<img src="${escapeHtml(firma)}" alt="Firma" class="rs-asist-sig1cm" />`
+        ? `<img src="${escapeHtml(firma)}" alt="Firma" class="rs-asist-sig" />`
         : "&nbsp;";
       asistRowsHtml += `
         <tr>
@@ -1034,18 +1034,14 @@ export function buildAsistenciaModularHtml(
             <td class="rs-asist-value" colspan="4">${rowTipoActividad}</td>
           </tr>
           <tr>
-            <td class="rs-asist-label" colspan="4">TEMA A TRATAR</td>
+            <td class="rs-asist-label">TEMA A TRATAR</td>
+            <td class="rs-asist-value" colspan="3">${rowTema}</td>
           </tr>
           <tr>
-            <td class="rs-asist-value" colspan="4">${rowTema}</td>
-          </tr>
-          <tr>
-            <td class="rs-asist-label" colspan="2">TEMATICA</td>
-            <td class="rs-asist-label" colspan="2">DIRIGIDO A:</td>
-          </tr>
-          <tr>
-            <td class="rs-asist-value" colspan="2">${rowTematica}</td>
-            <td class="rs-asist-value" colspan="2">${rowDirigido}</td>
+            <td class="rs-asist-label">TEMATICA</td>
+            <td class="rs-asist-value">${rowTematica}</td>
+            <td class="rs-asist-label">DIRIGIDO A:</td>
+            <td class="rs-asist-value">${rowDirigido}</td>
           </tr>
           <tr>
             <td class="rs-asist-label" colspan="2">LUGAR</td>
@@ -6203,10 +6199,12 @@ export function getFormStyles(): string {
     }
     .rs-asist-participants td { text-align: left; }
     /* Firmas de este formato (responsable y asistentes): recuadro fijo
-       de 1cm x 1cm (38px ≈ 1cm a la escala 794px→595pt de A4). */
-    .rs-asist-sig1cm {
-      width: 38px;
-      height: 38px;
+       de 1,40cm x 4,50cm (53x170px ≈ 1cm=38px a la escala 794px→595pt
+       de A4; la imagen se ajusta sin deformarse). */
+    .rs-asist-sig {
+      width: 170px;
+      max-width: 100%;
+      height: 53px;
       object-fit: contain;
       display: block;
       margin: 0 auto;

@@ -57,13 +57,23 @@ console.log("TEMATICA + DIRIGIDO A: misma fila:", sameRow("TEMATICA", "DIRIGIDO 
 console.log("LUGAR + RESPONSABLE misma fila:", sameRow("LUGAR", "RESPONSABLE DE ACTIVIDAD") ? "OK" : "FALLO");
 console.log("Fecha + Hora inicio + Hora fin + FIRMA misma fila:", sameRow(">Fecha<", ">FIRMA<") ? "OK" : "FALLO");
 
-// TEMATICA debajo de TEMA A TRATAR: la fila de TEMATICA viene después de la fila del valor de TEMA
-const temaValueIdx = html.indexOf("Trabajo seguro en alturas");
-const tematicaIdx = html.indexOf("TEMATICA");
-console.log("TEMATICA debajo de TEMA (valor de tema antes de TEMATICA):", temaValueIdx > 0 && tematicaIdx > temaValueIdx ? "OK" : "FALLO");
+// TEMA A TRATAR: etiqueta a la IZQUIERDA y valor a la DERECHA en la misma fila
+// rowOf: devuelve la fila <tr> que CONTIENE el marcador (sin cruzar </tr>).
+const rowOf = (marker) => {
+  const re = new RegExp(`<tr>(?:(?!<\\/tr>)[\\s\\S])*?${marker}(?:(?!<\\/tr>)[\\s\\S])*?<\\/tr>`);
+  return (html.match(re) || [""])[0];
+};
+const temaRow = rowOf("TEMA A TRATAR");
+console.log("TEMA A TRATAR (etiqueta) + valor misma fila:", temaRow.includes("Trabajo seguro en alturas") ? "OK" : "FALLO");
+console.log("TEMA: etiqueta a la izquierda del valor:", temaRow.indexOf("TEMA A TRATAR") < temaRow.indexOf("Trabajo seguro en alturas") ? "OK" : "FALLO");
+// Fila TEMATICA: 4 celdas [label][valor][label][valor]
+const temaRow2 = rowOf("TEMATICA");
+const tds = (temaRow2.match(/<td/g) || []).length;
+const okEstructura = tds === 4 && temaRow2.indexOf("TEMATICA") < temaRow2.indexOf("Seguridad y salud") && temaRow2.indexOf("DIRIGIDO A:") > temaRow2.indexOf("Seguridad y salud") && temaRow2.indexOf("Personal operativo") > temaRow2.indexOf("DIRIGIDO A:");
+console.log("TEMATICA fila 4 celdas [label|valor|label|valor]:", okEstructura ? "OK" : "FALLO");
 
-// ---- Firmas 1cm x 1cm ----
-const sigCount = (html.match(/class="rs-asist-sig1cm"/g) || []).length;
-console.log("Imágenes con clase rs-asist-sig1cm (esperado 2: responsable + asistente):", sigCount, sigCount === 2 ? "OK" : "FALLO");
+// ---- Firmas 1,40cm x 4,50cm ----
+const sigCount = (html.match(/class="rs-asist-sig"/g) || []).length;
+console.log("Imágenes con clase rs-asist-sig (esperado 2: responsable + asistente):", sigCount, sigCount === 2 ? "OK" : "FALLO");
 console.log("Sin renderSignatureCell en este formato:", !html.includes("max-height: 50px") ? "OK" : "FALLO");
 console.log("Hora 12h (10:30 a.m.):", html.includes("10:30 a.m.") ? "OK" : "FALLO");
