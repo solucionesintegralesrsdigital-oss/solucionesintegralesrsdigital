@@ -2864,3 +2864,15 @@ Work Log:
 - Firma sobre la línea: se elimina .rs-firmas-sigspace (imagen flotando arriba); el marcado pasa a `Firma: <span class="rs-firmas-underline">[img]</span>` — span inline-block 150×44px con border-bottom (la línea) como contenedor position:relative, y .rs-firmas-sig position:absolute bottom:0 left:0 max 150×44px: la tinta queda apoyada sobre la línea, como firma manuscrita en un formulario impreso. Slots vacíos conservan el espacio para firmar a mano.
 - La firma PNG de prueba ahora se genera en scripts/firma-test.txt (persistente; /tmp se recicla entre mensajes).
 - e2e 15 checks OK + capturas visuales (superior e inferior): bordes negros, franjas grises, firma negra sobre la línea. tsc limpio.
+
+---
+Task ID: asistencia-formacion-datos-firmas-12
+Agent: main
+Task: Formato de asistencia a formación (GS-FR-04) — reorganizar zona de datos generales y firmas a 1cm x 1cm.
+
+Work Log:
+- Estructura anterior: TEMA A TRATAR (colspan 3) + TEMATICA (1) en la misma fila; LUGAR|DIRIGIDO A:; RESPONSABLE (3)|Fecha (1); Hora inicio|Hora fin|FIRMA (2).
+- Nueva estructura (buildAsistenciaModularHtml, src/lib/docx-fill-pdf.ts ~1019): TIPO DE ACTIVIDAD (full-width, sin cambios) → TEMA A TRATAR full-width → fila TEMATICA|DIRIGIDO A: → fila LUGAR|RESPONSABLE DE ACTIVIDAD → fila única Fecha|Hora inicio|Hora fin|FIRMA (4 columnas) → OBJETIVO (sin cambios).
+- Firmas 1cm x 1cm: nueva clase CSS .rs-asist-sig1cm (width/height 38px ≈ 1cm a la escala 794px→595pt de A4, object-fit contain, centrada); aplicada a la firma del responsable (antes max-height 60px) y a la columna FIRMA de la tabla de asistencia (antes renderSignatureCell compartido 50px/150px — sin tocar el helper para no afectar otros formatos).
+- buildAsistenciaModularHtml exportado; nueva prueba scripts/test-asistencia-e2e.mjs sobre FORMATO DE ASISTENCIA GENERAL.docx: orden de campos ascendente OK, TEMATICA+DIRIGIDO misma fila OK, LUGAR+RESPONSABLE misma fila OK, Fecha/Hora inicio/Hora fin/FIRMA misma fila OK, 2 imágenes rs-asist-sig1cm OK, renderSignatureCell ausente OK, 12h OK.
+- Visual: medición en navegador de ambas firmas = 38x38px exactos; captura confirma estructura y firmas compactas. tsc limpio.

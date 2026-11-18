@@ -885,7 +885,7 @@ function detectIsAsistencia(template: DocumentTemplate): boolean {
   return hasDatosActividad && hasAsistencia && hasSoportes;
 }
 
-function buildAsistenciaModularHtml(
+export function buildAsistenciaModularHtml(
   template: DocumentTemplate,
   submission: FormSubmission
 ): string {
@@ -934,9 +934,11 @@ function buildAsistenciaModularHtml(
   const rowHoraFin = escapeHtml(formatTime12h(getValue("hora fin"))) || "&nbsp;";
 
   // Firma del responsable (signature → data URL de imagen).
+  // Todas las firmas de este formato se renderizan en un recuadro de
+  // 1cm x 1cm (38px ≈ 1cm a la escala 794px→595pt del contenedor A4).
   const firmaValue = getValue("firma del responsable", "signature");
   const firmaCell = firmaValue && firmaValue.startsWith("data:image/")
-    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" style="max-height: 60px; max-width: 100%; object-fit: contain; display: block; margin: 0 auto;" />`
+    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" class="rs-asist-sig1cm" />`
     : "&nbsp;";
 
   // ---- Objetivo de la actividad ----
@@ -964,13 +966,18 @@ function buildAsistenciaModularHtml(
       const cedula = getRowValue(row, ["Cédula", "Cedula"]);
       const cargo = getRowValue(row, ["Cargo"]);
       const firma = getRowValue(row, ["Firma"]);
+      // Firma de cada asistente: recuadro de 1cm x 1cm (clase compartida
+      // con la firma del responsable).
+      const firmaImg = firma && firma.startsWith("data:image/")
+        ? `<img src="${escapeHtml(firma)}" alt="Firma" class="rs-asist-sig1cm" />`
+        : "&nbsp;";
       asistRowsHtml += `
         <tr>
           <td>${i + 1}</td>
           <td>${escapeHtml(nombre) || "&nbsp;"}</td>
           <td>${escapeHtml(cedula) || "&nbsp;"}</td>
           <td>${escapeHtml(cargo) || "&nbsp;"}</td>
-          <td>${firma ? renderSignatureCell(firma) : "&nbsp;"}</td>
+          <td>${firmaImg}</td>
         </tr>
       `;
     }
@@ -1027,38 +1034,38 @@ function buildAsistenciaModularHtml(
             <td class="rs-asist-value" colspan="4">${rowTipoActividad}</td>
           </tr>
           <tr>
-            <td class="rs-asist-label" colspan="3">TEMA A TRATAR</td>
-            <td class="rs-asist-label">TEMATICA</td>
+            <td class="rs-asist-label" colspan="4">TEMA A TRATAR</td>
           </tr>
           <tr>
-            <td class="rs-asist-value" colspan="3">${rowTema}</td>
-            <td class="rs-asist-value">${rowTematica}</td>
+            <td class="rs-asist-value" colspan="4">${rowTema}</td>
           </tr>
           <tr>
-            <td class="rs-asist-label" colspan="2">LUGAR</td>
+            <td class="rs-asist-label" colspan="2">TEMATICA</td>
             <td class="rs-asist-label" colspan="2">DIRIGIDO A:</td>
           </tr>
           <tr>
-            <td class="rs-asist-value" colspan="2">${rowLugar}</td>
+            <td class="rs-asist-value" colspan="2">${rowTematica}</td>
             <td class="rs-asist-value" colspan="2">${rowDirigido}</td>
           </tr>
           <tr>
-            <td class="rs-asist-label" colspan="3">RESPONSABLE DE ACTIVIDAD</td>
+            <td class="rs-asist-label" colspan="2">LUGAR</td>
+            <td class="rs-asist-label" colspan="2">RESPONSABLE DE ACTIVIDAD</td>
+          </tr>
+          <tr>
+            <td class="rs-asist-value" colspan="2">${rowLugar}</td>
+            <td class="rs-asist-value" colspan="2">${rowResponsable}</td>
+          </tr>
+          <tr>
             <td class="rs-asist-label">Fecha</td>
-          </tr>
-          <tr>
-            <td class="rs-asist-value" colspan="3">${rowResponsable}</td>
-            <td class="rs-asist-value">${rowFecha}</td>
-          </tr>
-          <tr>
             <td class="rs-asist-label">Hora inicio</td>
             <td class="rs-asist-label">Hora fin</td>
-            <td class="rs-asist-label" colspan="2">FIRMA</td>
+            <td class="rs-asist-label">FIRMA</td>
           </tr>
           <tr>
+            <td class="rs-asist-value">${rowFecha}</td>
             <td class="rs-asist-value">${rowHoraInicio}</td>
             <td class="rs-asist-value">${rowHoraFin}</td>
-            <td class="rs-asist-value" colspan="2">${firmaCell}</td>
+            <td class="rs-asist-value">${firmaCell}</td>
           </tr>
           <tr>
             <td class="rs-asist-label" colspan="4">OBJETIVO DE LA ACTIVIDAD</td>
@@ -6195,6 +6202,15 @@ export function getFormStyles(): string {
       min-height: 60px;
     }
     .rs-asist-participants td { text-align: left; }
+    /* Firmas de este formato (responsable y asistentes): recuadro fijo
+       de 1cm x 1cm (38px ≈ 1cm a la escala 794px→595pt de A4). */
+    .rs-asist-sig1cm {
+      width: 38px;
+      height: 38px;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto;
+    }
     .rs-asist-participants td:nth-child(1) { text-align: center; }
     .rs-asist-participants thead th {
       background-color: #dae7f6;
