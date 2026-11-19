@@ -2887,3 +2887,15 @@ Work Log:
 - Firmas 1,40cm x 4,50cm: clase rs-asist-sig1cm renombrada a rs-asist-sig y redimensionada (38x38px → 170x53px ≈ 4,5cm x 1,4cm con 1cm=38px en la escala 794px→595pt de A4; object-fit contain + max-width 100%). Aplica a firma del responsable y columna FIRMA de asistentes.
 - e2e actualizado (scripts/test-asistencia-e2e.mjs): corregido extractor de fila (regex que cruzaba </tr>); 10/10 checks OK: TEMA etiqueta+valor misma fila (etiqueta a la izquierda), TEMATICA fila de 4 celdas en orden label|valor|label|valor, 2 firmas rs-asist-sig, 12h.
 - Medición en navegador: ambas firmas 170x53px exactos. Visual confirma disposición. tsc limpio.
+
+---
+Task ID: politica-datos-modal-14
+Agent: main
+Task: Ventana flotante de Política de Tratamiento y Protección de Datos Personales tras el inicio de sesión (diseño de upload/Politica de datos.jpeg).
+
+Work Log:
+- Diseño extraído de la imagen (VLM + análisis de colores por zonas): franja título azul marino #00306E texto blanco + icono escudo con candado; tarjeta #F8F9FD; franja informativa #D9EAFE bordes redondeados; botón Continuar azul #044BC0; overlay oscuro #050C16/70.
+- Nuevo componente src/components/auth/data-policy-modal.tsx: título con icono ShieldCheck a la izquierda (misma franja azul), 4 párrafos JUSTIFICADOS con espacio entre sí, RYS DIGITAL y Soluciones Integrales R&S S.A.S. en <strong>; franja #D9EAFE con icono FileDown a la izquierda que es BOTÓN de descarga del PDF (constante POLICY_PDF_URL → /politica-datos.pdf); checkbox "He leído y acepto la Política..." que habilita Continuar (deshabilitado por defecto); botón Continuar con esquinas redondeadas, sombra dura inferior-derecha (6px 6px), anillo de relieve y desplazamiento al presionar (active:translate).
+- Integración en mobile-shell.tsx: tras login, si el usuario no ha aceptado (localStorage 'rsd-data-policy-accepted-v1', por userId) se monta el modal en lugar de AppShell; al Continuar se persiste la aceptación y entra a la aplicación (no se vuelve a mostrar).
+- PDF provisional generado (scripts/make_policy_pdf.py → public/politica-datos.pdf): contiene los 4 párrafos + nota de versión provisional en espera del documento oficial que el usuario indicará.
+- e2e (scripts/test-data-policy-modal.mjs + test-data-policy-entry.tsx, esbuild instalado --no-save): bundle del componente REAL montado en página de prueba; verificado en navegador: título correcto, titleBar rgb(0,48,110), card #F8F9FD, info-bar rgb(217,234,254), 4 párrafos justificados, negritas exactas, botón descarga presente, checkbox→Continuar disabled:true→false con bg rgb(4,75,192), click Continuar → localStorage {user-123:{acceptedAt}} y callback onContinue disparado. Captura /tmp/policy-v1.png verificada por píxeles: franja #00306E, #D9EAFE en filas 624-680, botón #044BC0 (2514 px). tsc sin errores nuevos.

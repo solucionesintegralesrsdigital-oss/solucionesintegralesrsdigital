@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "@/lib/store";
 import { useAuth } from "@/hooks/use-auth";
 import { LoginView } from "@/components/auth/login-view";
+import { DataPolicyModal, hasAcceptedDataPolicy } from "@/components/auth/data-policy-modal";
 import { RegisterView } from "@/components/auth/register-view";
 import { CompaniesView } from "@/components/views/companies-view";
 import { ActivitiesView } from "@/components/views/activities-view";
@@ -76,6 +77,13 @@ function formatRelativeTime(ts: number): string {
 export function MobileShell() {
   const { user, loading, logout } = useAuth();
   const [authScreen, setAuthScreen] = useState<AuthScreen>("login");
+  // Política de datos: el usuario debe aceptarla una vez (persistido por
+  // usuario en localStorage) antes de entrar a la aplicación.
+  const [policyOk, setPolicyOk] = useState(true);
+
+  useEffect(() => {
+    if (user) setPolicyOk(hasAcceptedDataPolicy(user.id));
+  }, [user?.id]);
 
   if (loading) {
     return (
@@ -93,6 +101,17 @@ export function MobileShell() {
       <LoginView onGoToRegister={() => setAuthScreen("register")} />
     ) : (
       <RegisterView onGoToLogin={() => setAuthScreen("login")} />
+    );
+  }
+
+  // Después del inicio de sesión: ventana flotante de política de datos
+  // hasta que el usuario la acepte (luego ya no se vuelve a mostrar).
+  if (!policyOk) {
+    return (
+      <DataPolicyModal
+        userName={user.id}
+        onContinue={() => setPolicyOk(true)}
+      />
     );
   }
 
