@@ -77,6 +77,20 @@ model Activity {
   updatedAt   DateTime @updatedAt
 }
 
+// Carpeta de organización documental (global, compartida). Las plantillas
+// se guardan dentro de una carpeta y los formularios diligenciados heredan
+// la carpeta de su plantilla.
+model Folder {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  createdById String?
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  templates Template[]
+}
+
 model Template {
   id          String   @id @default(cuid())
   name        String
@@ -87,12 +101,14 @@ model Template {
   fileSize    Int
   mimeType    String
   fields      String   // JSON serializado de TemplateField[]
+  folderId    String?
   createdById String?
   updatedById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  submissions   Submission[]
+  folder      Folder?    @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  submissions Submission[]
 }
 
 model Submission {
@@ -101,6 +117,7 @@ model Submission {
   templateName   String
   data           String   // JSON serializado de Record<string, string>
   status         String   @default("draft")
+  folderId       String?  // carpeta heredada de la plantilla al guardar
   driveFileId    String?
   driveFileUrl   String?
   driveFolderId  String?

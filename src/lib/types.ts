@@ -165,6 +165,13 @@ export type TemplateField = {
   };
 };
 
+/** Carpeta de organización documental (global, compartida) */
+export type Folder = {
+  id: string;
+  name: string;
+  createdAt: number;
+};
+
 /** Plantilla de documento subida por el usuario (vista 3) */
 export type DocumentTemplate = {
   id: string;
@@ -177,6 +184,8 @@ export type DocumentTemplate = {
   fileDataUrl: string; // base64 data URL
   fileSize: number;
   mimeType: string;
+  /** Carpeta donde queda guardada (elegida al subir) */
+  folderId?: string;
   /** Campos del formulario asociado */
   fields: TemplateField[];
   createdAt: number;
@@ -188,6 +197,8 @@ export type FormSubmission = {
   templateId: string;
   templateName: string;
   data: Record<string, string>;
+  /** Carpeta heredada de la plantilla al guardar */
+  folderId?: string;
   createdAt: number;
   /** Resultado del guardado en Drive */
   driveFileId?: string;

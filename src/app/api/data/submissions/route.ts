@@ -51,6 +51,8 @@ export async function POST(req: Request) {
     data: {
       templateId: body.templateId,
       templateName: body.templateName,
+      // La carpeta del formulario se hereda de la carpeta de su plantilla
+      folderId: tpl.folderId ?? null,
       data: JSON.stringify(body.data ?? {}),
       status: body.status ?? "draft",
       driveFileId: body.driveFileId ?? null,
@@ -67,6 +69,7 @@ export async function POST(req: Request) {
     id: created.id,
     templateId: created.templateId,
     templateName: created.templateName,
+    folderId: created.folderId ?? undefined,
     data: body.data ?? {},
     createdAt: created.createdAt.getTime(),
     driveFileId: created.driveFileId ?? undefined,

@@ -60,7 +60,8 @@ import {
   AlignRight,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "@/lib/types";
+import type { DocumentTemplate, FormSubmission, Folder, TemplateField, HeaderConfig } from "@/lib/types";
+import { FolderGrid } from "@/components/folder-grid";
 import { getIcon } from "@/lib/icons";
 import {
   requestAccessToken,
@@ -138,56 +139,177 @@ function normalizeAutoNumberColumns(
 export function FormsView() {
   const templates = useStore((s) => s.templates);
   const submissions = useStore((s) => s.submissions);
+  const folders = useStore((s) => s.folders);
+  const addFolder = useStore((s) => s.addFolder);
+  const updateFolder = useStore((s) => s.updateFolder);
+  const removeFolder = useStore((s) => s.removeFolder);
 
   const [activeTemplate, setActiveTemplate] = useState<DocumentTemplate | null>(null);
+  const [expandedFolderId, setExpandedFolderId] = useState<string | null>(null);
 
   const recentSubmissions = useMemo(
     () => submissions.slice(0, 5),
     [submissions]
   );
 
+  // Formularios (envíos) y documentos por carpeta
+  const { submissionsByFolder, templatesByFolder, looseTemplates } = useMemo(() => {
+    const subs: Record<string, FormSubmission[]> = {};
+    const tpls: Record<string, DocumentTemplate[]> = {};
+    const loose: DocumentTemplate[] = [];
+    for (const s of submissions) {
+      if (s.folderId) (subs[s.folderId] ??= []).push(s);
+    }
+    for (const t of templates) {
+      if (t.folderId) (tpls[t.folderId] ??= []).push(t);
+      else loose.push(t);
+    }
+    return { submissionsByFolder: subs, templatesByFolder: tpls, looseTemplates: loose };
+  }, [templates, submissions]);
+
+  // Badge del tile: total de elementos (formularios creados + documentos)
+  const folderCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const f of folders) {
+      counts[f.id] =
+        (submissionsByFolder[f.id]?.length ?? 0) +
+        (templatesByFolder[f.id]?.length ?? 0);
+    }
+    return counts;
+  }, [folders, submissionsByFolder, templatesByFolder]);
+
+  // Tile de documento para diligenciar (reutilizado dentro de las carpetas
+  // desplegadas y en la sección "Sin carpeta")
+  const renderTemplateTile = (t: DocumentTemplate) => {
+    const Icon = getIcon(t.icon);
+    return (
+      <button
+        key={t.id}
+        onClick={() => setActiveTemplate(t)}
+        className="flex flex-col items-center gap-1.5 group"
+      >
+        <div className="size-16 rounded-2xl bg-brand-gradient flex items-center justify-center shadow-md group-hover:scale-105 group-active:scale-95 transition-transform">
+          <Icon className="size-7 text-white" />
+        </div>
+        <span className="text-[11px] text-center text-brand-ink line-clamp-2 leading-tight font-medium w-full">
+          {t.name}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-4">
       <header className="px-1">
         <h2 className="text-xl font-bold text-brand-ink">Formularios</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Toca un documento del menú para diligenciar su formulario. Los campos
-          vinculados a empresa o actividad se mostrarán como listas
+          Toca una carpeta para ver sus documentos y los formularios creados.
+          Los campos vinculados a empresa o actividad se mostrarán como listas
           desplegables.
         </p>
       </header>
 
       <SharedDataBanner entity="formularios" />
 
-      {templates.length === 0 ? (
+      {templates.length === 0 && folders.length === 0 ? (
         <EmptyState />
       ) : (
         <>
-          {/* Menú de iconos de plantillas */}
+          {/* ===== Carpetas de organización (diseño de la imagen) ===== */}
           <div>
             <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold mb-2 px-1">
               Documentos disponibles
             </p>
-            <div className="grid grid-cols-4 gap-3">
-              {templates.map((t) => {
-                const Icon = getIcon(t.icon);
+            <FolderGrid
+              folders={folders}
+              counts={folderCounts}
+              isLocked={(id) =>
+                (submissionsByFolder[id]?.length ?? 0) > 0 ||
+                (templatesByFolder[id]?.length ?? 0) > 0
+              }
+              expandedId={expandedFolderId}
+              onToggle={(id) => setExpandedFolderId((cur) => (cur === id ? null : id))}
+              onAdd={async (name) => {
+                const created = await addFolder(name);
+                if (!created) {
+                  toast.error("No se pudo crear la carpeta");
+                  return false;
+                }
+                toast.success("Carpeta creada");
+                return true;
+              }}
+              onRename={async (id, name) => {
+                const ok = await updateFolder(id, name);
+                if (!ok) {
+                  toast.error("No se pudo modificar la carpeta");
+                  return false;
+                }
+                toast.success("Carpeta modificada");
+                return true;
+              }}
+              onDelete={async (id) => {
+                const ok = await removeFolder(id);
+                if (!ok) {
+                  toast.error("No se pudo eliminar la carpeta");
+                  return false;
+                }
+                if (expandedFolderId === id) setExpandedFolderId(null);
+                return true;
+              }}
+              renderItems={(folderId) => {
+                const folderSubs = submissionsByFolder[folderId] ?? [];
+                const folderTpls = templatesByFolder[folderId] ?? [];
                 return (
-                  <button
-                    key={t.id}
-                    onClick={() => setActiveTemplate(t)}
-                    className="flex flex-col items-center gap-1.5 group"
-                  >
-                    <div className="size-16 rounded-2xl bg-brand-gradient flex items-center justify-center shadow-md group-hover:scale-105 group-active:scale-95 transition-transform">
-                      <Icon className="size-7 text-white" />
+                  <div className="space-y-4">
+                    {/* Documentos de la carpeta (para diligenciar) */}
+                    {folderTpls.length > 0 && (
+                      <div>
+                        <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold mb-2 px-1">
+                          Documentos de la carpeta
+                        </p>
+                        <div className="grid grid-cols-4 gap-3">
+                          {folderTpls.map(renderTemplateTile)}
+                        </div>
+                      </div>
+                    )}
+                    {/* Formularios creados en la carpeta */}
+                    <div>
+                      <div className="flex items-center gap-2 mb-2 px-1">
+                        <History className="size-4 text-[#105090]" />
+                        <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">
+                          Formularios creados
+                        </p>
+                      </div>
+                      {folderSubs.length === 0 ? (
+                        <p className="text-sm text-muted-foreground text-center py-4">
+                          Aún no hay formularios diligenciados en esta carpeta.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {folderSubs.map((s) => (
+                            <RecentSubmissionRow key={s.id} submission={s} />
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <span className="text-[11px] text-center text-brand-ink line-clamp-2 leading-tight font-medium w-full">
-                      {t.name}
-                    </span>
-                  </button>
+                  </div>
                 );
-              })}
-            </div>
+              }}
+              itemsEmptyLabel="No hay documentos ni formularios en esta carpeta"
+            />
           </div>
+
+          {/* Documentos sin carpeta (migrados antes de las carpetas) */}
+          {looseTemplates.length > 0 && (
+            <div>
+              <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold mb-2 px-1">
+                Sin carpeta
+              </p>
+              <div className="grid grid-cols-4 gap-3">
+                {looseTemplates.map(renderTemplateTile)}
+              </div>
+            </div>
+          )}
 
           {/* Envíos recientes */}
           {recentSubmissions.length > 0 && (

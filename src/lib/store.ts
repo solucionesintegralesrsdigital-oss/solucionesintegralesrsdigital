@@ -7,6 +7,7 @@ import type {
   Company,
   DriveConfig,
   DocumentTemplate,
+  Folder,
   FormSubmission,
   TemplateField,
 } from "./types";
@@ -33,6 +34,7 @@ type StoreState = {
   // Datos
   companies: Company[];
   activities: Activity[];
+  folders: Folder[];
   templates: DocumentTemplate[];
   submissions: FormSubmission[];
   driveConfig: DriveConfig;
@@ -71,6 +73,12 @@ type StoreState = {
   updateActivity: (id: string, patch: Partial<Activity>) => Promise<boolean>;
   removeActivity: (id: string) => Promise<boolean>;
 
+  // Carpetas (Agregar siempre; Modificar/Eliminar solo si está vacía —
+  // la guardia fuerte vive en el servidor)
+  addFolder: (name: string) => Promise<Folder | null>;
+  updateFolder: (id: string, name: string) => Promise<boolean>;
+  removeFolder: (id: string) => Promise<boolean>;
+
   // Plantillas
   addTemplate: (input: {
     name: string;
@@ -80,6 +88,7 @@ type StoreState = {
     fileDataUrl: string;
     fileSize: number;
     mimeType: string;
+    folderId?: string;
     fields: TemplateField[];
   }) => Promise<DocumentTemplate | null>;
   updateTemplate: (id: string, patch: Partial<DocumentTemplate>) => Promise<boolean>;
@@ -149,6 +158,7 @@ async function api<T = any>(
 export const useStore = create<StoreState>((set, get) => ({
   companies: [],
   activities: [],
+  folders: [],
   templates: [],
   submissions: [],
   driveConfig: initialDriveConfig,
@@ -164,6 +174,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const r = await api<{
       companies: Company[];
       activities: Activity[];
+      folders: Folder[];
       templates: DocumentTemplate[];
       submissions: FormSubmission[];
       driveConfig: DriveConfig;
@@ -172,6 +183,7 @@ export const useStore = create<StoreState>((set, get) => ({
       set({
         companies: r.data.companies,
         activities: r.data.activities,
+        folders: r.data.folders ?? [],
         templates: r.data.templates,
         submissions: r.data.submissions,
         driveConfig: r.data.driveConfig,
@@ -201,6 +213,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const r = await api<{
       companies: Company[];
       activities: Activity[];
+      folders: Folder[];
       templates: DocumentTemplate[];
       submissions: FormSubmission[];
       driveConfig: DriveConfig;
@@ -209,6 +222,7 @@ export const useStore = create<StoreState>((set, get) => ({
       set({
         companies: r.data.companies,
         activities: r.data.activities,
+        folders: r.data.folders ?? [],
         templates: r.data.templates,
         submissions: r.data.submissions,
         driveConfig: r.data.driveConfig,
@@ -352,6 +366,41 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   // ---------- Plantillas ----------
+  addFolder: async (name) => {
+    const r = await api<Folder>("/api/data/folders", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({ folders: [...s.folders, r.data!] }));
+      return r.data;
+    }
+    return null;
+  },
+
+  updateFolder: async (id, name) => {
+    const r = await api<Folder>(`/api/data/folders/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+    if (r.ok && r.data) {
+      set((s) => ({
+        folders: s.folders.map((f) => (f.id === id ? r.data! : f)),
+      }));
+      return true;
+    }
+    return false;
+  },
+
+  removeFolder: async (id) => {
+    const r = await api(`/api/data/folders/${id}`, { method: "DELETE" });
+    if (r.ok) {
+      set((s) => ({ folders: s.folders.filter((f) => f.id !== id) }));
+      return true;
+    }
+    return false;
+  },
+
   addTemplate: async (input) => {
     const r = await api<DocumentTemplate>("/api/data/templates", {
       method: "POST",

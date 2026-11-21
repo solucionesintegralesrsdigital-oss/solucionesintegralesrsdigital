@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { v4 as uuid } from "uuid";
 import { useStore } from "@/lib/store";
 import { parseTemplateFields } from "@/lib/template-parser";
@@ -66,7 +66,8 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { DocumentTemplate, FieldType, TemplateField, QuizQuestion } from "@/lib/types";
+import type { DocumentTemplate, FieldType, Folder, TemplateField, QuizQuestion } from "@/lib/types";
+import { FolderGrid } from "@/components/folder-grid";
 import { TEMPLATE_ICON_OPTIONS, getIcon } from "@/lib/icons";
 import {
   isQuizTemplate,
@@ -128,12 +129,131 @@ const FIELD_TYPE_ICONS: Record<FieldType, React.ElementType> = {
 
 export function TemplatesView() {
   const templates = useStore((s) => s.templates);
+  const folders = useStore((s) => s.folders);
+  const addFolder = useStore((s) => s.addFolder);
+  const updateFolder = useStore((s) => s.updateFolder);
+  const removeFolder = useStore((s) => s.removeFolder);
   const addTemplate = useStore((s) => s.addTemplate);
   const updateTemplate = useStore((s) => s.updateTemplate);
   const removeTemplate = useStore((s) => s.removeTemplate);
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DocumentTemplate | null>(null);
+  const [expandedFolderId, setExpandedFolderId] = useState<string | null>(null);
+
+  // Plantillas por carpeta y sin carpeta
+  const templatesByFolder = useMemo(() => {
+    const map: Record<string, DocumentTemplate[]> = {};
+    const loose: DocumentTemplate[] = [];
+    for (const t of templates) {
+      if (t.folderId) {
+        (map[t.folderId] ??= []).push(t);
+      } else {
+        loose.push(t);
+      }
+    }
+    return { map, loose };
+  }, [templates]);
+
+  const folderCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const f of folders) counts[f.id] = (templatesByFolder.map[f.id] ?? []).length;
+    return counts;
+  }, [folders, templatesByFolder]);
+
+  // Tarjeta de plantilla (se usa dentro de cada carpeta desplegada y en
+  // la sección "Sin carpeta").
+  const renderTemplateCard = (t: DocumentTemplate) => {
+    const Icon = getIcon(t.icon);
+    return (
+      <Card
+        key={t.id}
+        className="p-4 flex items-start gap-3 border-l-4 border-l-[#1050B0]"
+      >
+        <div className="size-12 rounded-lg bg-brand-gradient flex items-center justify-center shrink-0">
+          <Icon className="size-6 text-white" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="font-semibold truncate">{t.name}</p>
+            <Badge variant="secondary" className="text-xs">
+              {t.fields.length} campos
+            </Badge>
+            {isQuizTemplate(t.name) && (
+              <Badge
+                variant="secondary"
+                className="text-xs bg-amber-100 text-amber-900 border border-amber-200 gap-1"
+              >
+                <HelpCircle className="size-3" />
+                Cuestionario
+              </Badge>
+            )}
+          </div>
+          {t.description && (
+            <p className="text-sm text-muted-foreground line-clamp-2 mt-0.5">
+              {t.description}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1 truncate">
+            <FileText className="size-3" />
+            {t.fileName} ·{" "}
+            {(t.fileSize / 1024).toFixed(0)} KB
+          </p>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 px-2"
+            onClick={() => {
+              setEditing(t);
+              setOpen(true);
+            }}
+          >
+            <Pencil className="size-4" />
+          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-8 px-2 text-destructive hover:text-destructive"
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  ¿Eliminar plantilla?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Se eliminará <b>{t.name}</b> y todos los envíos
+                  asociados. Esta acción no se puede deshacer.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={async () => {
+                    const ok = await removeTemplate(t.id);
+                    if (ok) {
+                      toast.success("Plantilla eliminada");
+                    } else {
+                      toast.error("No se pudo eliminar la plantilla");
+                    }
+                  }}
+                  className="bg-destructive text-white hover:bg-destructive/90"
+                >
+                  Eliminar
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      </Card>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -148,6 +268,53 @@ export function TemplatesView() {
 
       <SharedDataBanner entity="plantillas" />
 
+      {/* ===== Carpetas de organización (diseño de la imagen) ===== */}
+      <FolderGrid
+        folders={folders}
+        counts={folderCounts}
+        isLocked={(id) => {
+          const hasTemplates = (templatesByFolder.map[id]?.length ?? 0) > 0;
+          // En plantillas basta con mirar las plantillas; el servidor
+          // también valida los formularios (heredan la carpeta).
+          return hasTemplates;
+        }}
+        expandedId={expandedFolderId}
+        onToggle={(id) => setExpandedFolderId((cur) => (cur === id ? null : id))}
+        onAdd={async (name) => {
+          const created = await addFolder(name);
+          if (!created) {
+            toast.error("No se pudo crear la carpeta");
+            return false;
+          }
+          toast.success("Carpeta creada");
+          return true;
+        }}
+        onRename={async (id, name) => {
+          const ok = await updateFolder(id, name);
+          if (!ok) {
+            toast.error("No se pudo modificar la carpeta");
+            return false;
+          }
+          toast.success("Carpeta modificada");
+          return true;
+        }}
+        onDelete={async (id) => {
+          const ok = await removeFolder(id);
+          if (!ok) {
+            toast.error("No se pudo eliminar la carpeta");
+            return false;
+          }
+          if (expandedFolderId === id) setExpandedFolderId(null);
+          return true;
+        }}
+        renderItems={(folderId) => (
+          <div className="space-y-3">
+            {(templatesByFolder.map[folderId] ?? []).map(renderTemplateCard)}
+          </div>
+        )}
+        itemsEmptyLabel="No hay plantillas en esta carpeta"
+      />
+
       <Button
         onClick={() => {
           setEditing(null);
@@ -160,108 +327,29 @@ export function TemplatesView() {
         Subir nueva plantilla
       </Button>
 
-      {templates.length === 0 ? (
-        <EmptyState />
-      ) : (
+      {/* ===== Plantillas sin carpeta ===== */}
+      {templatesByFolder.loose.length > 0 ? (
         <div className="space-y-3">
-          {templates.map((t) => {
-            const Icon = getIcon(t.icon);
-            return (
-              <Card
-                key={t.id}
-                className="p-4 flex items-start gap-3 border-l-4 border-l-[#1050B0]"
-              >
-                <div className="size-12 rounded-lg bg-brand-gradient flex items-center justify-center shrink-0">
-                  <Icon className="size-6 text-white" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p className="font-semibold truncate">{t.name}</p>
-                    <Badge variant="secondary" className="text-xs">
-                      {t.fields.length} campos
-                    </Badge>
-                    {isQuizTemplate(t.name) && (
-                      <Badge
-                        variant="secondary"
-                        className="text-xs bg-amber-100 text-amber-900 border border-amber-200 gap-1"
-                      >
-                        <HelpCircle className="size-3" />
-                        Cuestionario
-                      </Badge>
-                    )}
-                  </div>
-                  {t.description && (
-                    <p className="text-sm text-muted-foreground line-clamp-2 mt-0.5">
-                      {t.description}
-                    </p>
-                  )}
-                  <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1 truncate">
-                    <FileText className="size-3" />
-                    {t.fileName} ·{" "}
-                    {(t.fileSize / 1024).toFixed(0)} KB
-                  </p>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-8 px-2"
-                    onClick={() => {
-                      setEditing(t);
-                      setOpen(true);
-                    }}
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-8 px-2 text-destructive hover:text-destructive"
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
-                    </AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>
-                          ¿Eliminar plantilla?
-                        </AlertDialogTitle>
-                        <AlertDialogDescription>
-                          Se eliminará <b>{t.name}</b> y todos los envíos
-                          asociados. Esta acción no se puede deshacer.
-                        </AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                        <AlertDialogAction
-                          onClick={async () => {
-                            const ok = await removeTemplate(t.id);
-                            if (ok) {
-                              toast.success("Plantilla eliminada");
-                            } else {
-                              toast.error("No se pudo eliminar la plantilla");
-                            }
-                          }}
-                          className="bg-destructive text-white hover:bg-destructive/90"
-                        >
-                          Eliminar
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
-              </Card>
-            );
-          })}
+          <div className="flex items-center gap-2 px-1">
+            <FileText className="size-4 text-muted-foreground" />
+            <p className="text-xs uppercase tracking-wide text-muted-foreground font-semibold">
+              Sin carpeta
+            </p>
+            <Badge variant="secondary" className="text-xs">
+              {templatesByFolder.loose.length}
+            </Badge>
+          </div>
+          {templatesByFolder.loose.map(renderTemplateCard)}
         </div>
+      ) : (
+        templates.length === 0 && <EmptyState />
       )}
 
       <TemplateDialog
         open={open}
         onOpenChange={setOpen}
         editing={editing}
+        folders={folders}
         onSubmit={async (values) => {
           if (editing) {
             const ok = await updateTemplate(editing.id, values);
@@ -305,11 +393,13 @@ function TemplateDialog({
   open,
   onOpenChange,
   editing,
+  folders,
   onSubmit,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   editing: DocumentTemplate | null;
+  folders: Folder[];
   onSubmit: (values: {
     name: string;
     description: string;
@@ -318,12 +408,14 @@ function TemplateDialog({
     fileDataUrl: string;
     fileSize: number;
     mimeType: string;
+    folderId?: string;
     fields: TemplateField[];
   }) => void;
 }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [icon, setIcon] = useState("file-text");
+  const [folderId, setFolderId] = useState<string>("");
   const [fileInfo, setFileInfo] = useState<{
     name: string;
     dataUrl: string;
@@ -342,6 +434,7 @@ function TemplateDialog({
       setName(editing.name);
       setDescription(editing.description);
       setIcon(editing.icon);
+      setFolderId(editing.folderId ?? "");
       setFileInfo({
         name: editing.fileName,
         dataUrl: editing.fileDataUrl,
@@ -355,6 +448,7 @@ function TemplateDialog({
       setName("");
       setDescription("");
       setIcon("file-text");
+      setFolderId("");
       setFileInfo(null);
       setFields([]);
       setParseSource("");
@@ -628,6 +722,7 @@ function TemplateDialog({
       name: name.trim(),
       description: description.trim(),
       icon,
+      folderId: folderId || undefined,
       fileName: fileInfo.name,
       fileDataUrl: fileInfo.dataUrl,
       fileSize: fileInfo.size,
@@ -772,6 +867,28 @@ function TemplateDialog({
                 )}
               </div>
             )}
+          </div>
+
+          {/* Carpeta destino: dónde queda guardada la plantilla */}
+          <div className="space-y-2">
+            <Label htmlFor="tpl-folder">Carpeta de destino</Label>
+            <select
+              id="tpl-folder"
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1050B0]/40"
+            >
+              <option value="">Sin carpeta</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground">
+              Los formularios diligenciados de esta plantilla se guardarán en
+              la carpeta seleccionada.
+            </p>
           </div>
 
           {/* Nombre */}

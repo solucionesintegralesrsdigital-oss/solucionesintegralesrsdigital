@@ -32,6 +32,10 @@ export async function GET() {
     db.appConfig.findUnique({ where: { id: "singleton" } }),
   ]);
 
+  // Carpetas de organización documental: si aún no existen las 4 carpetas
+  // SG-SST base, se crean (seed idempotente por nombre).
+  const folders = await ensureDefaultFolders(user.id);
+
   const companiesTyped: Company[] = companies.map((c) => ({
     id: c.id,
     name: c.name,
@@ -57,6 +61,7 @@ export async function GET() {
     fileDataUrl: t.fileDataUrl,
     fileSize: t.fileSize,
     mimeType: t.mimeType,
+    folderId: t.folderId ?? undefined,
     fields: safeParseFields(t.fields),
     createdAt: t.createdAt.getTime(),
   }));
@@ -66,6 +71,7 @@ export async function GET() {
     templateId: s.templateId,
     templateName: s.templateName,
     data: safeParseRecord(s.data),
+    folderId: s.folderId ?? undefined,
     createdAt: s.createdAt.getTime(),
     driveFileId: s.driveFileId ?? undefined,
     driveFileUrl: s.driveFileUrl ?? undefined,
@@ -88,11 +94,41 @@ export async function GET() {
     data: {
       companies: companiesTyped,
       activities: activitiesTyped,
+      folders: foldersTyped(folders),
       templates: templatesTyped,
       submissions: submissionsTyped,
       driveConfig,
     },
   });
+}
+
+/** Carpetas SG-SST base: se crean una sola vez (upsert por nombre). */
+const DEFAULT_FOLDERS = [
+  "Comités SG-SST",
+  "Gestión de Formación SG-SST",
+  "Inspecciones SG-SST",
+  "Inducciones SG-SST",
+];
+
+async function ensureDefaultFolders(userId: string) {
+  await Promise.all(
+    DEFAULT_FOLDERS.map((name) =>
+      db.folder.upsert({
+        where: { name },
+        update: {},
+        create: { name, createdById: userId, updatedById: userId },
+      })
+    )
+  );
+  return db.folder.findMany({ orderBy: { createdAt: "asc" } });
+}
+
+function foldersTyped(folders: { id: string; name: string; createdAt: Date }[]) {
+  return folders.map((f) => ({
+    id: f.id,
+    name: f.name,
+    createdAt: f.createdAt.getTime(),
+  }));
 }
 
 function safeParseFields(s: string): TemplateField[] {

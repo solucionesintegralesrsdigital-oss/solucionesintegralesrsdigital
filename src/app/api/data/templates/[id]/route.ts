@@ -28,6 +28,7 @@ export async function PATCH(
     fileDataUrl?: string;
     fileSize?: number;
     mimeType?: string;
+    folderId?: string | null;
     fields?: TemplateField[];
   };
   try {
@@ -51,6 +52,7 @@ export async function PATCH(
       ...(body.fileDataUrl !== undefined ? { fileDataUrl: body.fileDataUrl } : {}),
       ...(body.fileSize !== undefined ? { fileSize: body.fileSize } : {}),
       ...(body.mimeType !== undefined ? { mimeType: body.mimeType } : {}),
+      ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
       ...(body.fields !== undefined ? { fields: JSON.stringify(body.fields) } : {}),
       updatedById: user.id,
     },
@@ -72,6 +74,7 @@ export async function PATCH(
       fileDataUrl: updated.fileDataUrl,
       fileSize: updated.fileSize,
       mimeType: updated.mimeType,
+      folderId: updated.folderId ?? undefined,
       fields,
       createdAt: updated.createdAt.getTime(),
     },

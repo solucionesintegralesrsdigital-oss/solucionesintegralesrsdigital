@@ -20,6 +20,7 @@ export async function POST(req: Request) {
     fileDataUrl?: string;
     fileSize?: number;
     mimeType?: string;
+    folderId?: string;
     fields?: TemplateField[];
   };
   try {
@@ -46,6 +47,7 @@ export async function POST(req: Request) {
       fileDataUrl: body.fileDataUrl,
       fileSize: body.fileSize ?? 0,
       mimeType: body.mimeType ?? "application/octet-stream",
+      folderId: body.folderId ?? null,
       fields: JSON.stringify(body.fields ?? []),
       createdById: user.id,
       updatedById: user.id,
@@ -61,6 +63,7 @@ export async function POST(req: Request) {
     fileDataUrl: created.fileDataUrl,
     fileSize: created.fileSize,
     mimeType: created.mimeType,
+    folderId: created.folderId ?? undefined,
     fields: body.fields ?? [],
     createdAt: created.createdAt.getTime(),
   };

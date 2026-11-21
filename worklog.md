@@ -2910,3 +2910,19 @@ Work Log:
 - data-policy-modal.tsx: nueva constante POLICY_PDF_FILENAME con el nombre oficial; a.download ahora la usa (el archivo servido sigue siendo /politica-datos.pdf pero se descarga con el nombre completo del documento).
 - make_policy_pdf.py (generador del provisional): guardia de seguridad — aborta sin --force para no sobrescribir el documento oficial.
 - esbuild reinstalado (--no-save, el sandbox recicló node_modules); bundle e2e regenerado y verificado en navegador: botón de descarga presente con aria-label, título correcto, Continuar deshabilitado por defecto. tsc sin errores en los componentes del modal.
+
+---
+Task ID: carpetas-sg-sst-16
+Agent: main
+Task: Carpetas Comités/Gestión de Formación/Inspecciones/Inducciones SG-SST en vistas Plantillas y Formularios (diseño upload/Estructura formularios.jpeg).
+
+Work Log:
+- Diseño extraído de la imagen (VLM + píxeles): tiles azul #00409A con icono carpeta blanco, badge de elementos, etiqueta debajo; sección "DOCUMENTOS DISPONIBLES"; fondo #F1F6FC.
+- Datos: modelo Prisma Folder (name unique) + folderId en Template y Submission; `prisma db push` + generate. Seed idempotente de las 4 carpetas SG-SST en GET /api/data.
+- API: POST/PATCH/DELETE /api/data/folders con regla servidor "solo si está vacía" (sin plantillas NI formularios; duplicados → 409). POST/PATCH templates aceptan folderId; POST submissions HEREDA el folderId de su plantilla (guardado en la carpeta elegida en la vista de plantillas).
+- Store zustand: folders + addFolder/updateFolder/removeFolder; addTemplate pasa folderId.
+- UI: nuevo componente compartido src/components/folder-grid.tsx (tiles clicables que se despliegan, badge ámbar #F5B301 con conteo, tile punteado "Agregar carpeta", Modificar/Eliminar deshabilitados si la carpeta tiene contenido + AlertDialog de confirmación, diálogo Agregar/Modificar con Input).
+- templates-view.tsx: FolderGrid + tarjetas por carpeta desplegada + sección "Sin carpeta" para plantillas antiguas; diálogo de plantilla con combobox "Carpeta de destino" (Sin carpeta + las carpetas) — la plantilla queda guardada en la carpeta elegida y se puede mover editando.
+- forms-view.tsx: FolderGrid bajo "DOCUMENTOS DISPONIBLES" (como el mockup); carpeta desplegada muestra "Documentos de la carpeta" (tiles para diligenciar) + "Formularios creados" (submissions heredadas); sección "Sin carpeta" y "Envíos recientes" se mantienen.
+- e2e real contra dev server: scripts/test-folders-api.sh — 15/15 OK (seed, crear, duplicado 409, renombrar vacía 200, bloqueo con plantilla 409, herencia de folderId a submissions, mover plantillas, las 4 base persisten; limpieza con usuario admin porque DELETE de plantillas exige ADMINISTRADOR).
+- UI e2e con agent-browser (login real + política de datos aceptada): 4 carpetas en ambas vistas, despliegue con "No hay plantillas...", Modificar/Eliminar visibles, diálogo con selector de carpeta y sus 4+1 opciones, "Agregar carpeta" crea "Auditorías SG-SST" y se elimina con confirmación. Screenshots: 85k px de #00409A exacto en ambas vistas. tsc limpio.
