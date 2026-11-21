@@ -2926,3 +2926,12 @@ Work Log:
 - forms-view.tsx: FolderGrid bajo "DOCUMENTOS DISPONIBLES" (como el mockup); carpeta desplegada muestra "Documentos de la carpeta" (tiles para diligenciar) + "Formularios creados" (submissions heredadas); sección "Sin carpeta" y "Envíos recientes" se mantienen.
 - e2e real contra dev server: scripts/test-folders-api.sh — 15/15 OK (seed, crear, duplicado 409, renombrar vacía 200, bloqueo con plantilla 409, herencia de folderId a submissions, mover plantillas, las 4 base persisten; limpieza con usuario admin porque DELETE de plantillas exige ADMINISTRADOR).
 - UI e2e con agent-browser (login real + política de datos aceptada): 4 carpetas en ambas vistas, despliegue con "No hay plantillas...", Modificar/Eliminar visibles, diálogo con selector de carpeta y sus 4+1 opciones, "Agregar carpeta" crea "Auditorías SG-SST" y se elimina con confirmación. Screenshots: 85k px de #00409A exacto en ambas vistas. tsc limpio.
+
+---
+Task ID: tiles-carpetas-mas-pequenos-17
+Agent: main
+Task: Reducir el tamaño de los tiles de carpeta para que no se monten unos sobre otros.
+
+Work Log:
+- folder-grid.tsx: tiles de carpeta y "Agregar carpeta" dejaron de ser fijos (size-20/24) y ahora son fluidos con tope menor: w-full max-w-16 sm:max-w-20 aspect-square (64px móvil / 80px tablet), iconos size-7/8, badge más pequeño (min-w-5 h-5, text-[10px]) y etiquetas text-[11px]/xs. Al ser fluidos nunca exceden el ancho de su celda del grid → sin solapamiento en ningún ancho.
+- Verificado en navegador real (login + navegación a ambas vistas): Plantillas y Formularios con 5 tiles de 74px alineados en una fila a 778px (pitch ~86px, gaps ~12px, overlap=false por rects), a 390px móvil sin solapamiento y sin scroll horizontal (docW=vw=390). tsc limpio.

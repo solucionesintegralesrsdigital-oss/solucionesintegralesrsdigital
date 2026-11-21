@@ -140,23 +140,23 @@ export function FolderGrid({
             >
               <div
                 className={[
-                  "relative size-20 sm:size-24 rounded-2xl bg-[#00409A] flex items-center justify-center shadow-md transition-all",
+                  "relative w-full max-w-16 sm:max-w-20 aspect-square rounded-2xl bg-[#00409A] flex items-center justify-center shadow-md transition-all",
                   expanded
                     ? "ring-4 ring-[#00409A]/30 scale-105"
                     : "group-hover:scale-105 group-active:scale-95",
                 ].join(" ")}
               >
                 {expanded ? (
-                  <FolderOpen className="size-9 sm:size-10 text-white" strokeWidth={1.8} />
+                  <FolderOpen className="size-7 sm:size-8 text-white" strokeWidth={1.8} />
                 ) : (
-                  <FolderIcon className="size-9 sm:size-10 text-white" strokeWidth={1.8} />
+                  <FolderIcon className="size-7 sm:size-8 text-white" strokeWidth={1.8} />
                 )}
                 {/* Badge con el número de elementos */}
-                <span className="absolute -top-1.5 -right-1.5 min-w-6 h-6 rounded-full bg-[#F5B301] text-[#1A1A2E] text-xs font-bold flex items-center justify-center px-1.5 shadow">
+                <span className="absolute -top-1 -right-1 min-w-5 h-5 rounded-full bg-[#F5B301] text-[#1A1A2E] text-[10px] font-bold flex items-center justify-center px-1 shadow">
                   {count}
                 </span>
               </div>
-              <span className="text-xs sm:text-sm font-semibold text-brand-ink text-center leading-tight line-clamp-2 w-full">
+              <span className="text-[11px] sm:text-xs font-semibold text-brand-ink text-center leading-tight line-clamp-2 w-full">
                 {folder.name}
               </span>
             </button>
@@ -169,10 +169,10 @@ export function FolderGrid({
           onClick={openAddDialog}
           className="flex flex-col items-center gap-2 group focus:outline-none"
         >
-          <div className="size-20 sm:size-24 rounded-2xl border-2 border-dashed border-[#00409A]/40 flex items-center justify-center transition-all group-hover:scale-105 group-active:scale-95 group-hover:bg-[#00409A]/5">
-            <Plus className="size-8 text-[#00409A]" strokeWidth={2} />
+          <div className="w-full max-w-16 sm:max-w-20 aspect-square rounded-2xl border-2 border-dashed border-[#00409A]/40 flex items-center justify-center transition-all group-hover:scale-105 group-active:scale-95 group-hover:bg-[#00409A]/5">
+            <Plus className="size-6 sm:size-7 text-[#00409A]" strokeWidth={2} />
           </div>
-          <span className="text-xs sm:text-sm font-semibold text-[#00409A] text-center leading-tight">
+          <span className="text-[11px] sm:text-xs font-semibold text-[#00409A] text-center leading-tight">
             Agregar carpeta
           </span>
         </button>
