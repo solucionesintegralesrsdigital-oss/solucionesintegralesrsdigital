@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-# Genera un PDF provisional de la Política de Tratamiento y Protección de
-# Datos Personales para el botón de descarga del modal. Cuando el usuario
-# indique el documento definitivo, se reemplaza public/politica-datos.pdf.
+# OJO: public/politica-datos.pdf ya contiene el DOCUMENTO OFICIAL
+# ("POLITICA DE TRATAMIENTO Y PROTECCIÓN DE DATOS PERSONALES - RYS SAS.pdf").
+# Este script solo regeneraba la versión provisional; por seguridad NO debe
+# ejecutarse sin --force para no pisar el documento oficial.
+import sys
+
+if "--force" not in sys.argv:
+    sys.exit("ABORTADO: public/politica-datos.pdf es el documento oficial. "
+             "Ejecuta con --force solo si de verdad quieres reemplazarlo.")
+
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm

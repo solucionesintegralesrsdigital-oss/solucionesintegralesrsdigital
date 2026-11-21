@@ -2899,3 +2899,14 @@ Work Log:
 - Integración en mobile-shell.tsx: tras login, si el usuario no ha aceptado (localStorage 'rsd-data-policy-accepted-v1', por userId) se monta el modal en lugar de AppShell; al Continuar se persiste la aceptación y entra a la aplicación (no se vuelve a mostrar).
 - PDF provisional generado (scripts/make_policy_pdf.py → public/politica-datos.pdf): contiene los 4 párrafos + nota de versión provisional en espera del documento oficial que el usuario indicará.
 - e2e (scripts/test-data-policy-modal.mjs + test-data-policy-entry.tsx, esbuild instalado --no-save): bundle del componente REAL montado en página de prueba; verificado en navegador: título correcto, titleBar rgb(0,48,110), card #F8F9FD, info-bar rgb(217,234,254), 4 párrafos justificados, negritas exactas, botón descarga presente, checkbox→Continuar disabled:true→false con bg rgb(4,75,192), click Continuar → localStorage {user-123:{acceptedAt}} y callback onContinue disparado. Captura /tmp/policy-v1.png verificada por píxeles: franja #00306E, #D9EAFE en filas 624-680, botón #044BC0 (2514 px). tsc sin errores nuevos.
+
+---
+Task ID: politica-datos-pdf-oficial-15
+Agent: main
+Task: Cargar el documento oficial de políticas en el botón de descarga del modal.
+
+Work Log:
+- Documento oficial "POLITICA DE TRATAMIENTO Y PROTECCIÓN DE DATOS PERSONALES - RYS SAS.pdf" (7 páginas, 255KB, PDF 1.7) copiado de upload/ a public/politica-datos.pdf, reemplazando el provisional; md5 verificado idéntico al adjunto (ab14e888...).
+- data-policy-modal.tsx: nueva constante POLICY_PDF_FILENAME con el nombre oficial; a.download ahora la usa (el archivo servido sigue siendo /politica-datos.pdf pero se descarga con el nombre completo del documento).
+- make_policy_pdf.py (generador del provisional): guardia de seguridad — aborta sin --force para no sobrescribir el documento oficial.
+- esbuild reinstalado (--no-save, el sandbox recicló node_modules); bundle e2e regenerado y verificado en navegador: botón de descarga presente con aria-label, título correcto, Continuar deshabilitado por defecto. tsc sin errores en los componentes del modal.

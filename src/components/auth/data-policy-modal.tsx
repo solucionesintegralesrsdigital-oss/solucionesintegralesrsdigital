@@ -21,9 +21,13 @@ import { FileDown, ShieldCheck } from "lucide-react";
 const STORAGE_KEY = "rsd-data-policy-accepted-v1";
 
 /** Ruta del PDF de la Política de Tratamiento y Protección de Datos.
- *  El documento se indicará más adelante; por ahora apunta al archivo
- *  servible desde /public. Actualizar SOLO esta constante. */
+ *  Documento oficial "POLITICA DE TRATAMIENTO Y PROTECCIÓN DE DATOS
+ *  PERSONALES - RYS SAS.pdf" servido desde /public/politica-datos.pdf. */
 const POLICY_PDF_URL = "/politica-datos.pdf";
+
+/** Nombre con el que se descarga el documento. */
+const POLICY_PDF_FILENAME =
+  "POLITICA DE TRATAMIENTO Y PROTECCIÓN DE DATOS PERSONALES - RYS SAS.pdf";
 
 export function hasAcceptedDataPolicy(userId: string): boolean {
   if (typeof window === "undefined") return false;
@@ -136,7 +140,7 @@ export function DataPolicyModal({
               onClick={() => {
                 const a = document.createElement("a");
                 a.href = POLICY_PDF_URL;
-                a.download = "politica-datos.pdf";
+                a.download = POLICY_PDF_FILENAME;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
