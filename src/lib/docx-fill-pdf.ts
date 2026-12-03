@@ -28,6 +28,10 @@
 // ============================================================
 
 import type { DocumentTemplate, FormSubmission, TemplateField, HeaderConfig } from "./types";
+import {
+  templateHasAttendanceNote,
+  buildAttendanceNoteHtml,
+} from "./attendance-note";
 
 /**
  * Genera un PDF a partir del DOCX de la plantilla, con los valores
@@ -420,6 +424,12 @@ export async function generateFilledPdfFromDocx(
       }
       console.log(LOG_PREFIX, `  valores inyectados: ${injectedCount}/${template.fields.length}`);
       finalHtml = root.innerHTML;
+      // Nota final (negrita + justificado) para los formatos configurados:
+      // en la ruta legacy el documento termina en el HTML inyectado, así que
+      // la nota se añade al final del cuerpo.
+      if (templateHasAttendanceNote(template)) {
+        finalHtml += buildAttendanceNoteHtml();
+      }
     }
 
     // 7. Renderizar el HTML final a PDF (multi-página) con
@@ -858,6 +868,7 @@ function buildActaRecibidoModularHtml(
         </thead>
         <tbody>${partRowsHtml}</tbody>
       </table>
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
     </div>
   `;
 }
@@ -1084,6 +1095,7 @@ export function buildAsistenciaModularHtml(
         </thead>
         <tbody>${asistRowsHtml}</tbody>
       </table>
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
 
       <!-- Marcador de salto de página forzado: SOPORTES (título + fotos)
            va SIEMPRE en una hoja aparte de la tabla de datos. -->
@@ -1676,6 +1688,7 @@ function buildSeguridadModularHtml(
           </tr>
         </tbody>
       </table>
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
     </div>
   `;
 }
@@ -3236,6 +3249,7 @@ export function buildInfografiaModularHtml(
       ${modulo2}
       ${modulo3}
       ${participantes}
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
     </div>
   `;
 }
@@ -3517,6 +3531,7 @@ export function buildFirmasModularHtml(
           <td colspan="9" class="rs-firmas-signcell">${firmasHtml}</td>
         </tr>
       </table>
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
     </div>
   `;
 }
