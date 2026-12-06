@@ -4539,6 +4539,194 @@ function buildMetadataTableHtml(code: string, version: string, date: string): st
  *
  * Devuelve { content: base64, dataUrl } o null si falla.
  */
+// ============================================================
+// ANÁLISIS DE TINTA EN EL CANVAS (px reales)
+// ------------------------------------------------------------
+// html2canvas re-layouta el contenido dentro de su clon con métricas
+// de fuente propias, por lo que el canvas puede quedar MÁS ALTO que el
+// DOM original (deriva de ~2-3%). Los breakpoints calculados con
+// domToCanvasScale (canvas.height / containerRect.height del DOM
+// exterior) quedan entonces sistemáticamente POR ENCIMA de su posición
+// real en el canvas y el troceado corta glifos a media altura (ej: la
+// última línea de la nota de constancia). Estas utilidades leen los
+// píxeles reales del canvas y son inmunes a esa deriva.
+// ============================================================
+
+const INK_LUMINANCE_THRESHOLD = 200; // gris < 200 cuenta como tinta (incluye bordes antialiased)
+const WHITE_LUMINANCE_THRESHOLD = 230; // fila "franca": todos los px ≥ 230
+
+/**
+ * ¿Hay tinta (algún px oscuro) en la fila y del buffer ImageData dentro
+ * de la franja capturada? El buffer cubre columnas [0, imgWidth) y su
+ * stride es imgWidth (ancho de la ventana, NO el ancho del canvas).
+ */
+function canvasRowHasInk(
+  data: Uint8ClampedArray,
+  imgWidth: number,
+  y: number,
+  yOrigin: number
+): boolean {
+  const off = (y - yOrigin) * imgWidth * 4;
+  const span = imgWidth * 4;
+  for (let i = 0; i < span; i += 4) {
+    const r = data[off + i];
+    const g = data[off + i + 1];
+    const b = data[off + i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum < INK_LUMINANCE_THRESHOLD) return true;
+  }
+  return false;
+}
+
+/** ¿Es la fila y una fila "franca" (todo blanco) en el buffer capturado? */
+function canvasRowIsWhite(
+  data: Uint8ClampedArray,
+  imgWidth: number,
+  y: number,
+  yOrigin: number
+): boolean {
+  const off = (y - yOrigin) * imgWidth * 4;
+  const span = imgWidth * 4;
+  for (let i = 0; i < span; i += 4) {
+    const r = data[off + i];
+    const g = data[off + i + 1];
+    const b = data[off + i + 2];
+    if (
+      0.299 * r + 0.587 * g + 0.114 * b < WHITE_LUMINANCE_THRESHOLD
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Encuentra, alrededor de una banda aproximada (posición DOM escalada),
+ * el grupo contiguo de filas con tinta del canvas. Devuelve el grupo que
+ * más se solapa con la banda aproximada, o null si no hay tinta en la
+ * ventana de búsqueda. Inmune a la deriva DOM→canvas.
+ * - La tolerancia de hueco entre filas de tinta (24px) cubre el
+ *   interlineado a escala 2 (≈15px) para que las líneas de un mismo
+ *   párrafo queden en UN solo grupo.
+ * - Los bordes finos de tabla (1-3px seguidos de un hueco ≥10px) se
+ *   recortan del inicio del grupo para no arrastrarlos.
+ */
+function findInkGroupAround(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  x0: number,
+  x1: number,
+  approxTop: number,
+  approxBottom: number,
+  windowBefore = 70,
+  windowAfter = 90
+): { top: number; bottom: number } | null {
+  const yA = Math.max(0, Math.floor(approxTop - windowBefore));
+  const yB = Math.min(ctx.canvas.height - 1, Math.ceil(approxBottom + windowAfter));
+  if (yB <= yA) return null;
+  const imgWidth = x1 - x0;
+  const img = ctx.getImageData(x0, yA, imgWidth, yB - yA + 1);
+  const data = img.data;
+  const inkRows: number[] = [];
+  for (let y = yA; y <= yB; y++) {
+    if (canvasRowHasInk(data, imgWidth, y, yA)) inkRows.push(y);
+  }
+  if (inkRows.length === 0) return null;
+  // Agrupar filas de tinta con huecos ≤ 24px (interlineado incluido)
+  const groups: number[][] = [];
+  let cur: number[] = [inkRows[0]];
+  for (let i = 1; i < inkRows.length; i++) {
+    const y = inkRows[i];
+    if (y - cur[cur.length - 1] > 24) {
+      groups.push(cur);
+      cur = [y];
+    } else {
+      cur.push(y);
+    }
+  }
+  groups.push(cur);
+  // Elegir el grupo que más se solapa con la banda aproximada
+  let bestRows: number[] | null = null;
+  let bestOverlap = 0;
+  for (const rows of groups) {
+    const top = rows[0];
+    const bottom = rows[rows.length - 1];
+    const overlap = Math.min(bottom, approxBottom) - Math.max(top, approxTop);
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      bestRows = rows;
+    }
+  }
+  if (!bestRows) return null;
+  // Recortar bordes finos de tabla al inicio del grupo
+  let idx0 = 0;
+  while (idx0 + 1 < bestRows.length && bestRows[idx0 + 1] - bestRows[idx0] <= 3) {
+    idx0++;
+  }
+  if (idx0 > 0 && idx0 + 1 < bestRows.length && bestRows[idx0 + 1] - bestRows[idx0] >= 10) {
+    idx0++; // la run inicial fina era un borde; saltar el hueco
+  }
+  return { top: bestRows[idx0], bottom: bestRows[bestRows.length - 1] };
+}
+
+/**
+ * Repara un corte que cae sobre tinta (glifos partidos a media altura por
+ * la deriva DOM→canvas): si en [yEnd-6, yEnd) hay tinta y también en
+ * (yEnd, yEnd+6], busca hacia arriba una banda blanca de ≥9px dentro de
+ * [yStart + minAdvance, yEnd - 7] y devuelve esa posición (el trozo de
+ * contenido por debajo del nuevo corte pasa íntegro a la página
+ * siguiente). Si no hay cruce de tinta o no se encuentra banda franca,
+ * devuelve yEnd sin cambios.
+ */
+function adjustCutToWhitespace(
+  ctx: CanvasRenderingContext2D | null,
+  canvasWidth: number,
+  x0: number,
+  x1: number,
+  yStart: number,
+  yEnd: number,
+  minAdvance = 100,
+  maxLookBack = 90
+): number {
+  if (!ctx) return yEnd;
+  if (yEnd <= yStart + minAdvance) return yEnd;
+  // La ventana de lectura cubre TODO el rango de análisis:
+  // [floor - 5, yEnd + 6] (banda franca incluida).
+  const floor = Math.max(yStart + minAdvance, yEnd - maxLookBack);
+  const yA = Math.max(0, Math.floor(Math.min(yEnd - 6, floor - 5)));
+  const yB = Math.min(ctx.canvas.height - 1, Math.ceil(yEnd + 6));
+  if (yB <= yA + 1) return yEnd;
+  const imgWidth = x1 - x0;
+  const img = ctx.getImageData(x0, yA, imgWidth, yB - yA + 1);
+  const data = img.data;
+  const inkAbove = (() => {
+    for (let y = yEnd - 6; y < yEnd; y++) {
+      if (canvasRowHasInk(data, imgWidth, y, yA)) return true;
+    }
+    return false;
+  })();
+  const inkBelow = (() => {
+    for (let y = yEnd + 1; y <= yEnd + 6; y++) {
+      if (canvasRowHasInk(data, imgWidth, y, yA)) return true;
+    }
+    return false;
+  })();
+  if (!inkAbove || !inkBelow) return yEnd; // el corte no parte glifos
+  // Buscar la banda franca más cercana por debajo de yEnd - 7
+  for (let c = yEnd - 7; c >= floor; c--) {
+    let white = true;
+    for (let y = c - 4; y <= c + 4 && white; y++) {
+      if (y < yA || y > yB) {
+        white = false;
+        break;
+      }
+      if (!canvasRowIsWhite(data, imgWidth, y, yA)) white = false;
+    }
+    if (white) return c;
+  }
+  return yEnd; // sin banda franca disponible: cortar donde se pueda
+}
+
 async function renderHtmlToPdf(
   htmlContent: string,
   headerConfig?: HeaderConfig,
@@ -4592,6 +4780,13 @@ async function renderHtmlToPdf(
   console.log(LOG_PREFIX, "  contenedor agregado al DOM");
 
   try {
+    // Esperar las fuentes del documento antes de renderizar: reduce la
+    // deriva de layout entre el DOM exterior y el clon de html2canvas.
+    try {
+      if (typeof (document as any)?.fonts?.ready?.then === "function") {
+        await (document as any).fonts.ready;
+      }
+    } catch {}
     // Renderizar el contenedor a canvas con html2canvas
     console.log(LOG_PREFIX, "importando html2canvas...");
     const html2canvasModule: any = await import("html2canvas");
@@ -4734,6 +4929,18 @@ async function renderHtmlToPdf(
     ];
     const containerRect = container.getBoundingClientRect();
     const domToCanvasScale = canvas.height / containerRect.height;
+    // Diagnóstico de deriva DOM↔canvas: si el clon de html2canvas
+    // layouta más alto que el DOM exterior, esta escala ≠ 2 y los
+    // breakpoints DOM quedan desalineados (los píxeles son la verdad).
+    console.log(
+      LOG_PREFIX,
+      "  escala DOM→canvas:",
+      domToCanvasScale.toFixed(4),
+      "| canvas:",
+      canvas.width + "x" + canvas.height,
+      "| containerRect:",
+      containerRect.width + "x" + containerRect.height
+    );
     const breakPointsSet = new Set<number>();
     breakPointsSet.add(0);
     breakPointsSet.add(canvas.height);
@@ -4782,18 +4989,54 @@ async function renderHtmlToPdf(
     // dos páginas, aunque el corte elegido (teórico, breakpoint o
     // forzado) caiga dentro de ellos. Hoy: la nota de constancia de
     // firma digital de los formatos de asistencia (attendance-note.ts).
-    // Si el fin de página elegido cae dentro del bloque, la página
-    // termina justo ANTES del bloque y este pasa íntegro a la
-    // siguiente página.
+    //
+    // La posición aproximada viene del DOM (deriva posible por el
+    // re-layout del clon de html2canvas), pero se REFINA con un
+    // escaneo de tinta sobre los píxeles reales del canvas, de modo
+    // que el rango usado para proteger la nota es el VERDADERO.
     // ------------------------------------------------------------
     const keepTogetherRanges: Array<{ top: number; bottom: number }> = [];
+    const canvasCtx = canvas.getContext
+      ? (canvas.getContext("2d") as CanvasRenderingContext2D | null)
+      : null;
+    // Franja horizontal del contenido (sin el padding de 36px del
+    // contenedor, convertido a px de canvas con la escala en X)
+    const xScale = canvas.width / containerRect.width;
+    const contentX0 = Math.round(36 * xScale);
+    const contentX1 = Math.round(canvas.width - 36 * xScale);
     container.querySelectorAll(".rs-attendance-note").forEach((el) => {
       const r = (el as HTMLElement).getBoundingClientRect();
       if (r.height === 0) return;
-      keepTogetherRanges.push({
-        top: (r.top - containerRect.top) * domToCanvasScale,
-        bottom: (r.bottom - containerRect.top) * domToCanvasScale,
-      });
+      const approxTop = (r.top - containerRect.top) * domToCanvasScale;
+      const approxBottom = (r.bottom - containerRect.top) * domToCanvasScale;
+      let top = approxTop;
+      let bottom = approxBottom;
+      if (canvasCtx) {
+        const ink = findInkGroupAround(
+          canvasCtx,
+          canvas.width,
+          contentX0,
+          contentX1,
+          approxTop,
+          approxBottom
+        );
+        if (ink) {
+          // Margen de seguridad ±12px: el antialiasing de los glifos puede
+          // empezar varias filas antes/después del umbral de tinta.
+          top = ink.top - 12;
+          bottom = ink.bottom + 12;
+          if (
+            Math.abs(top - approxTop) > 4 ||
+            Math.abs(bottom - approxBottom) > 4
+          ) {
+            console.log(
+              LOG_PREFIX,
+              `  nota: rect DOM (${approxTop.toFixed(0)}-${approxBottom.toFixed(0)}) refinado por píxeles a (${top}-${bottom})`
+            );
+          }
+        }
+      }
+      keepTogetherRanges.push({ top, bottom });
     });
     console.log(
       LOG_PREFIX,
@@ -4850,17 +5093,37 @@ async function renderHtmlToPdf(
       }
 
       // KEEP-TOGETHER (nota de constancia): si el fin de página elegido
-      // cae DENTRO de la nota, retroceder el corte al inicio de la nota
-      // para que pase íntegra a la página siguiente. El umbral de 24px
-      // evita páginas degeneradas de menos de un renglón.
+      // cae DENTRO de la nota (rango VERDADERO, medido por píxeles),
+      // retroceder el corte al inicio de la nota para que pase íntegra
+      // a la página siguiente. El umbral de 24px evita páginas
+      // degeneradas de menos de un renglón.
       for (const kt of keepTogetherRanges) {
-        if (kt.top > yStart + 24 && kt.top < yEnd && kt.bottom > yEnd) {
+        if (kt.top > yStart + 24 && kt.top < yEnd && kt.bottom + 2 > yEnd) {
           console.log(
             LOG_PREFIX,
             `  keep-together: corte ${yEnd.toFixed(0)} caía dentro de la nota (${kt.top.toFixed(0)}-${kt.bottom.toFixed(0)}); la nota pasa a la página ${pageNum + 1}`
           );
-          yEnd = kt.top;
+          yEnd = Math.max(kt.top - 4, yStart + 25);
         }
+      }
+
+      // REPARACIÓN GENERAL: si aún así el corte cae sobre tinta real
+      // (glifos partidos por la deriva DOM→canvas en CUALQUIER bloque),
+      // retroceder al franco blanco más cercano.
+      const yEndAntesReparacion = yEnd;
+      yEnd = adjustCutToWhitespace(
+        canvasCtx,
+        canvas.width,
+        contentX0,
+        contentX1,
+        yStart,
+        yEnd
+      );
+      if (yEnd !== yEndAntesReparacion) {
+        console.log(
+          LOG_PREFIX,
+          `  reparación de corte: ${yEndAntesReparacion.toFixed(0)} → ${yEnd.toFixed(0)} (corte caía sobre glifos)`
+        );
       }
 
       if (yEnd > canvas.height) yEnd = canvas.height;
