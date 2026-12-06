@@ -4728,6 +4728,7 @@ async function renderHtmlToPdf(
       ".rs-injected-img",
       ".rs-asist-soportes-section",
       ".rs-evidencias-section",
+      ".rs-attendance-note",
       "table",
       "hr",
     ];
@@ -4777,6 +4778,30 @@ async function renderHtmlToPdf(
     );
 
     // ------------------------------------------------------------
+    // KEEP-TOGETHER: bloques que NUNCA deben quedar cortados entre
+    // dos páginas, aunque el corte elegido (teórico, breakpoint o
+    // forzado) caiga dentro de ellos. Hoy: la nota de constancia de
+    // firma digital de los formatos de asistencia (attendance-note.ts).
+    // Si el fin de página elegido cae dentro del bloque, la página
+    // termina justo ANTES del bloque y este pasa íntegro a la
+    // siguiente página.
+    // ------------------------------------------------------------
+    const keepTogetherRanges: Array<{ top: number; bottom: number }> = [];
+    container.querySelectorAll(".rs-attendance-note").forEach((el) => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      if (r.height === 0) return;
+      keepTogetherRanges.push({
+        top: (r.top - containerRect.top) * domToCanvasScale,
+        bottom: (r.bottom - containerRect.top) * domToCanvasScale,
+      });
+    });
+    console.log(
+      LOG_PREFIX,
+      "  bloques keep-together (nota):",
+      keepTogetherRanges.length
+    );
+
+    // ------------------------------------------------------------
     // Bucle principal de paginación con cortes inteligentes + slicing
     // ------------------------------------------------------------
     const MIN_ADVANCE = 100; // px mínimo por página (evita bucle infinito)
@@ -4821,6 +4846,20 @@ async function renderHtmlToPdf(
           yEnd = best;
         } else {
           yEnd = theoreticalEnd;
+        }
+      }
+
+      // KEEP-TOGETHER (nota de constancia): si el fin de página elegido
+      // cae DENTRO de la nota, retroceder el corte al inicio de la nota
+      // para que pase íntegra a la página siguiente. El umbral de 24px
+      // evita páginas degeneradas de menos de un renglón.
+      for (const kt of keepTogetherRanges) {
+        if (kt.top > yStart + 24 && kt.top < yEnd && kt.bottom > yEnd) {
+          console.log(
+            LOG_PREFIX,
+            `  keep-together: corte ${yEnd.toFixed(0)} caía dentro de la nota (${kt.top.toFixed(0)}-${kt.bottom.toFixed(0)}); la nota pasa a la página ${pageNum + 1}`
+          );
+          yEnd = kt.top;
         }
       }
 
