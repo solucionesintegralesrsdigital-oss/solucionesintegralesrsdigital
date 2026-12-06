@@ -75,6 +75,28 @@ export type QuizQuestion = {
    * se muestra al usuario para que escriba su respuesta.
    */
   expectedAnswer?: string;
+  /**
+   * Valoración (puntaje) de la pregunta. La CALIFICACIÓN del formato es la
+   * suma de las valoraciones de las preguntas respondidas correctamente,
+   * normalizada contra la suma de TODAS las valoraciones → 100% cuando
+   * todas son correctas. Si es undefined, la pregunta pesa igual que las
+   * demás (peso 1).
+   */
+  valuation?: number;
+  /**
+   * Imágenes asociadas a CADA opción (data URL). El índice del arreglo
+   * corresponde al índice de `options`. Solo aplica a preguntas de opción
+   * múltiple (ej: pregunta 9 del formato Inducción SEACOR donde cada
+   * opción es la foto de un EPP).
+   */
+  optionImages?: string[];
+  /**
+   * Solo para kind="short": lista de respuestas VÁLIDAS aceptadas
+   * (comparación normalizada, sin tildes ni mayúsculas). Si el usuario
+   * escribe una de estas respuestas, la pregunta suma su valoración.
+   * Ej: ["bacterias", "virus", "hongos", "parásitos", "endotoxinas"].
+   */
+  acceptedAnswers?: string[];
 };
 
 /** Definición de un campo dentro de una plantilla */

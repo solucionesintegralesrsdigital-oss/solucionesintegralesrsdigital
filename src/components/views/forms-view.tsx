@@ -76,7 +76,9 @@ import {
   isQuizTemplate,
   computeQuizScore,
   defaultQuizParticipantColumns,
+  isShortAnswerAccepted,
 } from "@/lib/quiz";
+import { convertToJpegDataUrl } from "@/lib/image-convert";
 import type { QuizQuestion } from "@/lib/types";
 
 /**
@@ -514,8 +516,14 @@ function FormFillSheet({
         }
       }
     }
-    const { correct, total, percent } = computeQuizScore(questions, answers);
-    const scoreText = `${percent}% (${correct}/${total})`;
+    const { correct, total, percent, earned, totalWeight } = computeQuizScore(questions, answers);
+    // Ej: "100% (100/100 pts)" — suma de las valoraciones de las preguntas
+    // correctas contra la suma total de valoraciones (→ 100% con todo bien).
+    const fmtPts = (n: number) => {
+      const rounded = Math.round(n * 10) / 10;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    };
+    const scoreText = `${percent}% (${fmtPts(earned)}/${fmtPts(totalWeight)} pts, ${correct}/${total})`;
     return scoreText;
   }
 
@@ -596,7 +604,10 @@ function FormFillSheet({
 
     // Construir el payload de datos. Para los campos tipo "quiz",
     // serializamos las respuestas como un JSON legible en values[fieldId]
-    // (además de las claves __q0, __q1 que usa el renderer).
+    // (además de las claves __q0, __q1 que usa el renderer). Cada entrada
+    // lleva el índice elegido (selectedIdx), si fue correcta y la imagen
+    // subida al diligenciar (si la hay) — el PDF de Inducción SEACOR lee
+    // de aquí las marcas X y las imágenes por pregunta.
     const finalData: Record<string, string> = { ...values };
     if (quizField) {
       const qs = quizField.questions ?? [];
@@ -605,30 +616,43 @@ function FormFillSheet({
         prompt: string;
         kind?: string;
         selected?: string;
+        selectedIdx?: number | null;
         correct?: boolean;
+        image?: string;
       }> = [];
       for (let i = 0; i < qs.length; i++) {
         const raw = values[`${quizField.id}__q${i}`];
-        if (raw === undefined || raw === "") continue;
+        const fillImage = values[`${quizField.id}__img${i}`];
+        const image =
+          fillImage && fillImage.startsWith("data:image/")
+            ? fillImage
+            : undefined;
         if (qs[i].kind === "short") {
-          // Respuesta corta: el valor es texto libre.
+          // Respuesta corta: el valor es texto libre. Se evalúa contra las
+          // respuestas aceptadas de la pregunta (sin tildes ni mayúsculas).
+          const answered = raw !== undefined && raw !== "";
+          if (!answered && !image) continue;
           answers.push({
             n: i + 1,
             prompt: qs[i].prompt,
             kind: "short",
-            selected: raw,
-            // Cuenta como correcta si el usuario escribió algo.
-            correct: raw.trim().length > 0,
+            selected: answered ? raw : "",
+            correct: answered ? isShortAnswerAccepted(qs[i], raw) : false,
+            image,
           });
         } else {
           // Opción múltiple o Sí/No: el valor es el índice.
-          const idx = parseInt(raw, 10);
+          const answered = raw !== undefined && raw !== "";
+          const idx = answered ? parseInt(raw, 10) : NaN;
+          if (!answered && !image) continue;
           answers.push({
             n: i + 1,
             prompt: qs[i].prompt,
             kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
-            selected: qs[i].options[idx] ?? "",
-            correct: idx === qs[i].correctIndex,
+            selected: answered ? (qs[i].options[idx] ?? "") : "",
+            selectedIdx: answered && !isNaN(idx) ? idx : null,
+            correct: answered && !isNaN(idx) ? idx === qs[i].correctIndex : false,
+            image,
           });
         }
       }
@@ -1448,6 +1472,40 @@ function ParticipantsEditor({
   );
 }
 
+/**
+ * Carga una imagen que acompaña a una pregunta del cuestionario
+ * (se muestra al lado derecho de la pregunta y queda igual en el PDF).
+ * Se guarda en values[`${field.id}__img${qIdx}`] como data URL
+ * (comprimida a JPEG máx. 600px para no inflar el envío).
+ */
+async function uploadQuestionImage(
+  field: TemplateField,
+  qIdx: number,
+  setValue: (fieldId: string, value: string) => void
+) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      toast.error("La imagen no debe superar 8 MB");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const raw = reader.result as string;
+      const compressed = await convertToJpegDataUrl(raw, 600);
+      setValue(`${field.id}__img${qIdx}`, compressed ?? raw);
+      toast.success(`Imagen asociada a la pregunta ${qIdx + 1}`);
+    };
+    reader.onerror = () => toast.error("No se pudo leer la imagen");
+    reader.readAsDataURL(file);
+  };
+  input.click();
+}
+
 // ============================================================
 // Renderer del cuestionario (campo tipo "quiz")
 // ============================================================
@@ -1496,83 +1554,161 @@ function QuizRenderer({
       <div className="space-y-2">
         {questions.map((q, qIdx) => {
           const answerKey = `${field.id}__q${qIdx}`;
+          const imageKey = `${field.id}__img${qIdx}`;
           const currentAns = values[answerKey];
           const selectedIdx = currentAns !== undefined && currentAns !== "" && q.kind !== "short"
             ? parseInt(currentAns, 10)
             : -1;
+          // Imagen que acompaña a la pregunta: la subida AL DILIGENCIAR
+          // tiene prioridad sobre la precargada en la plantilla.
+          const fillImage = values[imageKey];
+          const shownImage =
+            fillImage && fillImage.startsWith("data:image/")
+              ? fillImage
+              : q.image && q.image.startsWith("data:image/")
+                ? q.image
+                : "";
+          // Validación en vivo de la respuesta corta contra las
+          // respuestas válidas de la pregunta.
+          const shortValid =
+            q.kind === "short" && currentAns
+              ? isShortAnswerAccepted(q, currentAns)
+              : false;
           return (
             <div
               key={qIdx}
-              className="rounded-md border border-[#C9D6E5] bg-white p-2.5 space-y-1.5"
+              className="rounded-md border border-[#C9D6E5] bg-white p-2.5"
             >
-              <p className="text-sm font-medium flex items-start gap-1.5">
-                <span className="text-[#105090] font-bold shrink-0">
-                  {qIdx + 1}.
-                </span>
-                <span className="flex-1">{q.prompt}</span>
-                {q.kind === "short" && (
-                  <span className="text-[10px] font-normal text-muted-foreground bg-brand-gradient-soft px-1.5 py-0.5 rounded shrink-0">
-                    Respuesta corta
-                  </span>
-                )}
-                {q.kind === "yesno" && (
-                  <span className="text-[10px] font-normal text-muted-foreground bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
-                    Sí / No
-                  </span>
-                )}
-              </p>
-              {q.image && q.image.startsWith("data:image/") && (
-                <div className="pl-5 my-1.5">
-                  <img
-                    src={q.image}
-                    alt={`Imagen de la pregunta ${qIdx + 1}`}
-                    className="rounded border border-[#C9D6E5] max-w-full max-h-64 object-contain bg-gray-50"
-                    loading="lazy"
-                  />
+              <div className="flex items-start gap-2.5">
+                {/* Columna principal: pregunta + opciones / respuesta corta */}
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <p className="text-sm font-medium flex items-start gap-1.5">
+                    <span className="text-[#105090] font-bold shrink-0">
+                      {qIdx + 1}.
+                    </span>
+                    <span className="flex-1">{q.prompt}</span>
+                    {q.kind === "short" && (
+                      <span className="text-[10px] font-normal text-muted-foreground bg-brand-gradient-soft px-1.5 py-0.5 rounded shrink-0">
+                        Respuesta corta
+                      </span>
+                    )}
+                    {q.kind === "yesno" && (
+                      <span className="text-[10px] font-normal text-muted-foreground bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                        Sí / No
+                      </span>
+                    )}
+                    {typeof q.valuation === "number" && q.valuation > 0 && (
+                      <span className="text-[10px] font-normal text-muted-foreground bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded shrink-0">
+                        {q.valuation} pts
+                      </span>
+                    )}
+                  </p>
+                  {q.kind === "short" ? (
+                    // Pregunta de respuesta corta: input de texto + validación
+                    // contra las respuestas válidas (sin tildes ni mayúsculas)
+                    <div className="pl-5 space-y-1">
+                      <textarea
+                        value={currentAns ?? ""}
+                        onChange={(e) => setValue(answerKey, e.target.value)}
+                        placeholder="Escribe tu respuesta…"
+                        rows={2}
+                        className="w-full text-sm rounded-md border border-[#C9D6E5] bg-white px-2 py-1.5 focus:outline-none focus:border-[#105090] resize-y"
+                      />
+                      {(q.acceptedAnswers?.length ?? 0) > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap text-[11px]">
+                          {shortValid ? (
+                            <span className="text-green-700 font-medium flex items-center gap-1">
+                              <CheckCircle2 className="size-3" />
+                              Respuesta válida
+                            </span>
+                          ) : currentAns ? (
+                            <span className="text-amber-700">
+                              No coincide con las respuestas válidas
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">
+                              Válidas: {q.acceptedAnswers!.join(", ")}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    // Pregunta de opción múltiple o Sí/No: botones de selección
+                    <div className="space-y-1 pl-5">
+                      {q.options.map((opt, optIdx) => {
+                        const isSelected = selectedIdx === optIdx;
+                        const optImg = q.optionImages?.[optIdx];
+                        return (
+                          <div key={optIdx} className="space-y-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setValue(answerKey, String(optIdx))}
+                              className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
+                                isSelected
+                                  ? "bg-[#105090] text-white border-[#105090]"
+                                  : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
+                              }`}
+                            >
+                              <span
+                                className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                                  isSelected
+                                    ? "bg-white text-[#105090]"
+                                    : "bg-brand-gradient-soft text-[#105090]"
+                                }`}
+                              >
+                                {q.kind === "yesno" ? (optIdx === 0 ? "✓" : "✗") : LETTERS[optIdx]}
+                              </span>
+                              <span className="flex-1">{opt}</span>
+                            </button>
+                            {/* Imagen de la opción (ej: fotos de EPP de la
+                                pregunta 9), cargada desde el editor */}
+                            {optImg && optImg.startsWith("data:image/") && (
+                              <img
+                                src={optImg}
+                                alt={`Imagen de la opción ${LETTERS[optIdx] ?? optIdx + 1}`}
+                                className="ml-8 rounded border border-[#C9D6E5] max-h-24 max-w-[180px] object-contain bg-gray-50"
+                                loading="lazy"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              )}
-              {q.kind === "short" ? (
-                // Pregunta de respuesta corta: input de texto
-                <div className="pl-5">
-                  <textarea
-                    value={currentAns ?? ""}
-                    onChange={(e) => setValue(answerKey, e.target.value)}
-                    placeholder="Escribe tu respuesta…"
-                    rows={2}
-                    className="w-full text-sm rounded-md border border-[#C9D6E5] bg-white px-2 py-1.5 focus:outline-none focus:border-[#105090] resize-y"
-                  />
+                {/* Columna derecha: imagen que acompaña a la pregunta.
+                    Queda al lado derecho de la pregunta también en el PDF. */}
+                <div className="w-[128px] shrink-0 flex flex-col items-stretch gap-1">
+                  {shownImage && (
+                    <img
+                      src={shownImage}
+                      alt={`Imagen de la pregunta ${qIdx + 1}`}
+                      className="rounded border border-[#C9D6E5] w-full max-h-32 object-contain bg-gray-50"
+                      loading="lazy"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => uploadQuestionImage(field, qIdx, setValue)}
+                    className="text-[11px] text-[#105090] border border-[#C9D6E5] rounded px-1.5 py-1 hover:bg-brand-gradient-soft flex items-center justify-center gap-1"
+                    title="Cargar una imagen que acompaña a esta pregunta (queda a la derecha en el PDF)"
+                  >
+                    <ImageIcon className="size-3" />
+                    {fillImage ? "Cambiar imagen" : "Cargar imagen"}
+                  </button>
+                  {fillImage && fillImage.startsWith("data:image/") && (
+                    <button
+                      type="button"
+                      onClick={() => setValue(imageKey, "")}
+                      className="text-[11px] text-destructive border border-[#C9D6E5] rounded px-1.5 py-1 hover:bg-red-50 flex items-center justify-center gap-1"
+                    >
+                      <X className="size-3" />
+                      Quitar
+                    </button>
+                  )}
                 </div>
-              ) : (
-                // Pregunta de opción múltiple o Sí/No: botones de selección
-                <div className="space-y-1 pl-5">
-                  {q.options.map((opt, optIdx) => {
-                    const isSelected = selectedIdx === optIdx;
-                    return (
-                      <button
-                        key={optIdx}
-                        type="button"
-                        onClick={() => setValue(answerKey, String(optIdx))}
-                        className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md border text-sm transition-colors ${
-                          isSelected
-                            ? "bg-[#105090] text-white border-[#105090]"
-                            : "bg-white text-foreground border-[#C9D6E5] hover:border-[#105090] hover:bg-brand-gradient-soft"
-                        }`}
-                      >
-                        <span
-                          className={`size-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
-                            isSelected
-                              ? "bg-white text-[#105090]"
-                              : "bg-brand-gradient-soft text-[#105090]"
-                          }`}
-                        >
-                          {q.kind === "yesno" ? (optIdx === 0 ? "✓" : "✗") : LETTERS[optIdx]}
-                        </span>
-                        <span className="flex-1">{opt}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              </div>
             </div>
           );
         })}

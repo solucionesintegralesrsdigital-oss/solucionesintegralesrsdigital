@@ -32,6 +32,10 @@ import {
   templateHasAttendanceNote,
   buildAttendanceNoteHtml,
 } from "./attendance-note";
+import {
+  computeQuizScore,
+  SEACOR_RESPONSABLE_DEFAULT,
+} from "./quiz";
 
 /**
  * Genera un PDF a partir del DOCX de la plantilla, con los valores
@@ -95,9 +99,11 @@ export async function generateFilledPdfFromDocx(
     const isEmergencia_pre = detectIsEmergencia(template);
     const isActaRecibido_pre = detectIsActaRecibido(template);
     const isAsistencia_pre = detectIsAsistencia(template);
+    const isInduccionSeacor_pre = detectIsInduccionSeacor(template);
     const isModular =
       isAsistencia_pre ||
       isActaRecibido_pre ||
+      isInduccionSeacor_pre ||
       isEmergencia_pre ||
       isEpp_pre ||
       isPeligro_pre ||
@@ -235,11 +241,22 @@ export async function generateFilledPdfFromDocx(
     const isEmergencia = isEmergencia_pre;
     const isActaRecibido = isActaRecibido_pre;
     const isAsistencia = isAsistencia_pre;
-    console.log(LOG_PREFIX, `  ...isEmergencia: ${isEmergencia}, isActaRecibido: ${isActaRecibido}, isAsistencia: ${isAsistencia}`);
+    const isInduccionSeacor = isInduccionSeacor_pre;
+    console.log(LOG_PREFIX, `  ...isEmergencia: ${isEmergencia}, isActaRecibido: ${isActaRecibido}, isAsistencia: ${isAsistencia}, isInduccionSeacor: ${isInduccionSeacor}`);
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isAsistencia) {
+    if (isInduccionSeacor) {
+      // ENFOQUE MODULAR para INDUCCIÓN SEACOR: cuestionario estilo quiz
+      // (13 preguntas verticales con valoraciones + participantes + Nota).
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR INDUCCIÓN SEACOR): construyendo HTML modular...");
+      finalHtml = buildInduccionSeacorModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Inducción SEACOR construido, longitud:",
+        finalHtml.length
+      );
+    } else if (isAsistencia) {
       console.log(LOG_PREFIX, "Paso 6 (MODULAR ASISTENCIA A FORMACIÓN): construyendo HTML modular...");
       finalHtml = buildAsistenciaModularHtml(template, submission);
       console.log(LOG_PREFIX, "  HTML modular Asistencia construido, longitud:", finalHtml.length);
@@ -1106,6 +1123,271 @@ export function buildAsistenciaModularHtml(
           <tbody>${soportesRowsHtml}</tbody>
         </table>
       </div>
+    </div>
+  `;
+}
+
+// ============================================================
+// Construcción modular del HTML (INDUCCIÓN SEACOR — cuestionario)
+// ------------------------------------------------------------
+// El formato "Inducción SEACOR" reemplaza al formato de inducciones
+// anterior. Es un cuestionario de 13 preguntas donde:
+//   - Cada pregunta tiene UNA opción correcta y una VALORACIÓN (pts);
+//     la CALIFICACIÓN es la suma de valoraciones de las preguntas
+//     correctas normalizada a 100% (computeQuizScore en quiz.ts).
+//   - Las preguntas quedan UNA DEBAJO DE LA OTRA en el PDF.
+//   - Cada pregunta admite una imagen que queda AL LADO DERECHO
+//     acompañando la pregunta (subida al diligenciar o precargada
+//     desde el editor).
+//   - Las opciones admiten imagen (ej: pregunta 9, fotos de EPP) y
+//     la opción elegida se marca con una X.
+//   - Preguntas 5 y 6 son de respuesta corta (se compara contra la
+//     lista de respuestas aceptadas).
+//   - Pregunta 13 muestra las opciones SI / NO.
+//   - Cierra con PARTICIPANTES DE LA INDUCCIÓN Y/O REINDUCCIÓN
+//     (NOMBRES Y APELLIDOS / CÉDULA / FIRMA) y la Nota final en
+//     negrita y justificado.
+// ============================================================
+
+function detectIsInduccionSeacor(template: DocumentTemplate): boolean {
+  const norm = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const name = norm(template.name || "");
+  if (!/induccion|reinduccion/.test(name)) return false;
+  // Debe existir el campo cuestionario con preguntas para poder
+  // construir el formato estilo cuestionario.
+  return template.fields.some(
+    (f) => f.type === "quiz" && (f.questions?.length ?? 0) > 0
+  );
+}
+
+/** Entrada de respuesta de una pregunta del quiz (serializada en data[quizField.id]). */
+type SeacorQuizAnswer = {
+  n?: number;
+  prompt?: string;
+  kind?: string;
+  selected?: string;
+  selectedIdx?: number | null;
+  correct?: boolean;
+  image?: string;
+};
+
+export function buildInduccionSeacorModularHtml(
+  template: DocumentTemplate,
+  submission: FormSubmission
+): string {
+  const fields = template.fields;
+  const data = submission.data ?? {};
+
+  const quizField = fields.find((f) => f.type === "quiz");
+  const questions = quizField?.questions ?? [];
+
+  // ---- Respuestas diligenciadas (una entrada por pregunta) ----
+  let answers: SeacorQuizAnswer[] = [];
+  if (quizField && data[quizField.id]) {
+    try {
+      const parsed = JSON.parse(data[quizField.id]);
+      if (Array.isArray(parsed)) answers = parsed as SeacorQuizAnswer[];
+    } catch {
+      // payload malformado → cuestionario sin respuestas
+    }
+  }
+  const answerFor = (i: number): SeacorQuizAnswer | undefined => {
+    const byN = answers.find((a) => a && a.n === i + 1);
+    if (byN) return byN;
+    return answers[i];
+  };
+
+  // ---- Calificación ponderada por valoraciones (→ 100%) ----
+  const quizAnswers: Record<number, number | string> = {};
+  for (let i = 0; i < questions.length; i++) {
+    const a = answerFor(i);
+    const q = questions[i];
+    if (!a || !q) continue;
+    if (q.kind === "short") {
+      if (typeof a.selected === "string" && a.selected.trim()) {
+        quizAnswers[i] = a.selected;
+      }
+    } else if (typeof a.selectedIdx === "number" && a.selectedIdx >= 0) {
+      quizAnswers[i] = a.selectedIdx;
+    }
+  }
+  const score = computeQuizScore(questions, quizAnswers);
+  // Ej: "100% (100/100 pts)" — la suma de las valoraciones de las
+  // preguntas correctas contra la suma total de valoraciones.
+  const fmtPts = (n: number) => {
+    const rounded = Math.round(n * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  };
+  const calificacionText = `${score.percent}% (${fmtPts(score.earned)}/${fmtPts(score.totalWeight)} pts)`;
+
+  // ---- Campos complementarios por etiqueta ----
+  const normLabel = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const getValue = (label: string, type?: TemplateField["type"]): string => {
+    const f = fields.find(
+      (fld) => normLabel(fld.label) === label && (!type || fld.type === type)
+    );
+    if (!f) return "";
+    return data[f.id] ?? f.defaultValue ?? "";
+  };
+
+  // RESPONSABLE DE LA ACTIVIDAD: por defecto "Soluciones Integrales RYS S.A.S"
+  const responsable =
+    getValue("responsable de la actividad").trim() || SEACOR_RESPONSABLE_DEFAULT;
+
+  // FIRMA del responsable (recuadro como los demás formatos)
+  const firmaValue = getValue("firma del responsable", "signature");
+  const firmaCell = firmaValue && firmaValue.startsWith("data:image/")
+    ? `<img src="${escapeHtml(firmaValue)}" alt="Firma" style="max-height: 44px; max-width: 130px; object-fit: contain; display: block; margin: 0 auto;" />`
+    : "&nbsp;";
+
+  // FECHA (dd/mm/yyyy)
+  const fechaRaw = getValue("fecha");
+  const fechaIso = fechaRaw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const fecha = fechaIso
+    ? `${fechaIso[3]}/${fechaIso[2]}/${fechaIso[1]}`
+    : escapeHtml(fechaRaw) || "&nbsp;";
+
+  // ---- Bloques de preguntas (una debajo de la otra) ----
+  const LETTERS = "abcdefghij";
+  let questionsHtml = "";
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const a = answerFor(i);
+    const num = i + 1;
+
+    // Imagen de la pregunta: la subida al diligenciar tiene prioridad
+    // sobre la precargada en la plantilla.
+    const qImage =
+      a?.image && a.image.startsWith("data:image/")
+        ? a.image
+        : q.image && q.image.startsWith("data:image/")
+          ? q.image
+          : "";
+
+    let bodyHtml = "";
+    if (q.kind === "short") {
+      // Respuesta corta: la respuesta escrita sobre una línea.
+      const given = a?.selected ?? "";
+      bodyHtml =
+        `<div class="rs-seacor-short-answer">Respuesta: ` +
+        `<span class="rs-seacor-short-line">${escapeHtml(given) || "&nbsp;"}</span>` +
+        `</div>`;
+    } else {
+      // Opción múltiple / Sí-No: casilla con X en la opción elegida.
+      let selectedIdx: number | null = null;
+      if (typeof a?.selectedIdx === "number" && a.selectedIdx >= 0) {
+        selectedIdx = a.selectedIdx;
+      } else if (a?.selected) {
+        const found = q.options.findIndex(
+          (o) => o.trim().toLowerCase() === a.selected!.trim().toLowerCase()
+        );
+        if (found >= 0) selectedIdx = found;
+      }
+      const optionsHtml = q.options
+        .map((opt, optIdx) => {
+          const marked = selectedIdx === optIdx;
+          // Imagen de la opción (ej: fotos de EPP en la pregunta 9).
+          const optImg = q.optionImages?.[optIdx];
+          const optImgHtml =
+            optImg && optImg.startsWith("data:image/")
+              ? `<img src="${escapeHtml(optImg)}" alt="Opción ${LETTERS[optIdx] ?? optIdx + 1}" class="rs-seacor-opt-img" />`
+              : "";
+          return (
+            // Cada opción queda en un bloque atómico (etiqueta + imagen)
+            // para que la paginación nunca separe la imagen de su opción.
+            `<div class="rs-seacor-opt-wrap">` +
+            `<div class="rs-seacor-opt">` +
+            `<span class="rs-seacor-box">${marked ? "X" : ""}</span>` +
+            `<span class="rs-seacor-opt-label">${escapeHtml(opt)}</span>` +
+            `</div>` +
+            optImgHtml +
+            `</div>`
+          );
+        })
+        .join("");
+      bodyHtml = `<div class="rs-seacor-options">${optionsHtml}</div>`;
+    }
+
+    questionsHtml += `
+      <div class="rs-seacor-q">
+        <div class="rs-seacor-q-main">
+          <p class="rs-seacor-q-prompt"><span class="rs-seacor-q-num">${num}.</span> ${escapeHtml(q.prompt)}</p>
+          ${bodyHtml}
+        </div>
+        <div class="rs-seacor-q-img">${
+          qImage
+            ? `<img src="${escapeHtml(qImage)}" alt="Imagen pregunta ${num}" />`
+            : ""
+        }</div>
+      </div>
+    `;
+  }
+
+  // ---- Tabla de participantes ----
+  const partField = fields.find((f) => f.type === "participants");
+  const partValue = partField ? (data[partField.id] ?? "") : "";
+  const partRows = parseParticipants(partValue);
+  const MIN_PARTICIPANT_ROWS = 8;
+  let partRowsHtml = "";
+  const shownRows = Math.max(partRows.length, MIN_PARTICIPANT_ROWS);
+  for (let i = 0; i < shownRows; i++) {
+    const row = partRows[i] ?? {};
+    const nombre = getRowValue(row, ["Nombres y Apellidos", "Nombre y Apellido", "Nombre", "Nombre completo"]);
+    const cedula = getRowValue(row, ["Cédula", "Cedula"]);
+    const firma = getRowValue(row, ["Firma"]);
+    const firmaImg = firma && firma.startsWith("data:image/")
+      ? `<img src="${escapeHtml(firma)}" alt="Firma" style="max-height: 36px; max-width: 120px; object-fit: contain; display: block; margin: 0 auto;" />`
+      : "&nbsp;";
+    partRowsHtml += `
+      <tr>
+        <td>${escapeHtml(nombre) || "&nbsp;"}</td>
+        <td>${escapeHtml(cedula) || "&nbsp;"}</td>
+        <td>${firmaImg}</td>
+      </tr>
+    `;
+  }
+
+  return `
+    <div class="rs-seacor-document">
+      <table class="rs-seacor-table rs-seacor-header">
+        <tbody>
+          <tr>
+            <th style="width: 38%;">RESPONSABLE DE LA ACTIVIDAD</th>
+            <th style="width: 22%;">FIRMA</th>
+            <th style="width: 18%;">FECHA</th>
+            <th style="width: 22%;">CALIFICACIÓN:</th>
+          </tr>
+          <tr>
+            <td>${escapeHtml(responsable)}</td>
+            <td>${firmaCell}</td>
+            <td>${fecha}</td>
+            <td class="rs-seacor-calif">${escapeHtml(calificacionText)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="rs-seacor-instruction">Marque con una X las respuestas correctas</p>
+
+      <div class="rs-seacor-questions">${questionsHtml}</div>
+
+      <table class="rs-seacor-table rs-seacor-participants">
+        <tbody>
+          <tr>
+            <td colspan="3" class="rs-seacor-part-title">PARTICIPANTES DE LA INDUCCIÓN Y/O REINDUCCIÓN</td>
+          </tr>
+          <tr>
+            <th style="width: 55%;">NOMBRES Y APELLIDOS</th>
+            <th style="width: 25%;">CÉDULA</th>
+            <th style="width: 20%;">FIRMA</th>
+          </tr>
+          ${partRowsHtml}
+        </tbody>
+      </table>
+      ${(templateHasAttendanceNote(template) ? buildAttendanceNoteHtml() : "")}
     </div>
   `;
 }
@@ -4924,6 +5206,8 @@ async function renderHtmlToPdf(
       ".rs-asist-soportes-section",
       ".rs-evidencias-section",
       ".rs-attendance-note",
+      ".rs-seacor-q",
+      ".rs-seacor-opt-wrap",
       "table",
       "hr",
     ];
@@ -5004,43 +5288,55 @@ async function renderHtmlToPdf(
     const xScale = canvas.width / containerRect.width;
     const contentX0 = Math.round(36 * xScale);
     const contentX1 = Math.round(canvas.width - 36 * xScale);
-    container.querySelectorAll(".rs-attendance-note").forEach((el) => {
-      const r = (el as HTMLElement).getBoundingClientRect();
-      if (r.height === 0) return;
-      const approxTop = (r.top - containerRect.top) * domToCanvasScale;
-      const approxBottom = (r.bottom - containerRect.top) * domToCanvasScale;
-      let top = approxTop;
-      let bottom = approxBottom;
-      if (canvasCtx) {
-        const ink = findInkGroupAround(
-          canvasCtx,
-          canvas.width,
-          contentX0,
-          contentX1,
-          approxTop,
-          approxBottom
-        );
-        if (ink) {
-          // Margen de seguridad ±12px: el antialiasing de los glifos puede
-          // empezar varias filas antes/después del umbral de tinta.
-          top = ink.top - 12;
-          bottom = ink.bottom + 12;
-          if (
-            Math.abs(top - approxTop) > 4 ||
-            Math.abs(bottom - approxBottom) > 4
-          ) {
-            console.log(
-              LOG_PREFIX,
-              `  nota: rect DOM (${approxTop.toFixed(0)}-${approxBottom.toFixed(0)}) refinado por píxeles a (${top}-${bottom})`
-            );
+    container
+      .querySelectorAll(".rs-attendance-note, .rs-seacor-q")
+      .forEach((el) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        if (r.height === 0) return;
+        const approxTop = (r.top - containerRect.top) * domToCanvasScale;
+        const approxBottom = (r.bottom - containerRect.top) * domToCanvasScale;
+        let top = approxTop;
+        let bottom = approxBottom;
+        if (canvasCtx) {
+          const ink = findInkGroupAround(
+            canvasCtx,
+            canvas.width,
+            contentX0,
+            contentX1,
+            approxTop,
+            approxBottom
+          );
+          if (ink) {
+            // Margen de seguridad ±12px: el antialiasing de los glifos puede
+            // empezar varias filas antes/después del umbral de tinta.
+            top = ink.top - 12;
+            bottom = ink.bottom + 12;
+            if (
+              Math.abs(top - approxTop) > 4 ||
+              Math.abs(bottom - approxBottom) > 4
+            ) {
+              console.log(
+                LOG_PREFIX,
+                `  bloque keep-together (${el.className}): rect DOM (${approxTop.toFixed(0)}-${approxBottom.toFixed(0)}) refinado por píxeles a (${top}-${bottom})`
+              );
+            }
           }
         }
-      }
-      keepTogetherRanges.push({ top, bottom });
-    });
+        // Preguntas del cuestionario SEACOR (flex con imágenes): el
+        // refinado por píxeles (pensado para bloques de TEXTO) puede
+        // devolver un rango recortado (solo el grupo de tinta más denso)
+        // y dejar el corte caer dentro del bloque (p. ej. entre el
+        // enunciado y su imagen). Para estas preguntas se protege la
+        // UNIÓN del rect DOM con el rango de tinta real.
+        if (el.classList.contains("rs-seacor-q")) {
+          top = Math.min(top, approxTop) - 12;
+          bottom = Math.max(bottom, approxBottom) + 12;
+        }
+        keepTogetherRanges.push({ top, bottom });
+      });
     console.log(
       LOG_PREFIX,
-      "  bloques keep-together (nota):",
+      "  bloques keep-together (nota + preguntas SEACOR):",
       keepTogetherRanges.length
     );
 
@@ -6574,6 +6870,122 @@ export function getFormStyles(): string {
       font-size: 10pt;
       font-weight: bold;
     }
+
+    /* ============================================================
+       INDUCCIÓN SEACOR — cuestionario: tabla de encabezado
+       (RESPONSABLE / FIRMA / FECHA / CALIFICACIÓN), preguntas una
+       debajo de la otra con imagen a la derecha, opciones con
+       casilla X y opción con imagen, tabla de participantes y Nota.
+       ============================================================ */
+    .rs-seacor-document { padding: 0; color: #000000; }
+    .rs-seacor-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    .rs-seacor-table td,
+    .rs-seacor-table th {
+      border: 1px solid #000000;
+      padding: 5px 8px;
+      font-size: 10.5pt;
+      vertical-align: middle;
+      color: #000000;
+    }
+    .rs-seacor-header th {
+      text-align: center;
+      font-weight: bold;
+    }
+    .rs-seacor-header td { text-align: center; }
+    .rs-seacor-calif { font-weight: bold; }
+    .rs-seacor-instruction {
+      text-align: center;
+      font-weight: bold;
+      font-size: 11pt;
+      margin: 14px 0 10px 0;
+    }
+    .rs-seacor-questions { width: 100%; }
+    .rs-seacor-q {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 7px 2px;
+    }
+    .rs-seacor-q-main { flex: 1 1 auto; min-width: 0; }
+    .rs-seacor-q-prompt {
+      font-weight: bold;
+      font-size: 10.5pt;
+      margin: 0 0 4px 0;
+      text-align: left;
+    }
+    .rs-seacor-options { margin-left: 18px; }
+    .rs-seacor-opt-wrap { margin: 0 0 4px 0; }
+    .rs-seacor-opt {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-size: 10.5pt;
+      margin: 0;
+      text-align: left;
+    }
+    .rs-seacor-box {
+      flex: 0 0 auto;
+      width: 14px;
+      height: 14px;
+      border: 1.4px solid #000000;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5pt;
+      font-weight: bold;
+      line-height: 1;
+      margin-top: 2px;
+    }
+    .rs-seacor-opt-label { flex: 1 1 auto; min-width: 0; }
+    .rs-seacor-opt-img {
+      max-height: 72px;
+      max-width: 140px;
+      display: block;
+      margin: 2px 0 4px 24px;
+      object-fit: contain;
+    }
+    .rs-seacor-short-answer {
+      margin: 2px 0 2px 18px;
+      font-size: 10.5pt;
+      text-align: left;
+    }
+    .rs-seacor-short-line {
+      display: inline-block;
+      min-width: 300px;
+      min-height: 16px;
+      border-bottom: 1px solid #000000;
+      padding: 0 6px;
+      font-weight: bold;
+    }
+    .rs-seacor-q-img {
+      flex: 0 0 190px;
+      max-width: 190px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .rs-seacor-q-img img {
+      max-width: 190px;
+      max-height: 110px;
+      object-fit: contain;
+      display: block;
+    }
+    .rs-seacor-participants { margin-top: 16px; }
+    .rs-seacor-participants .rs-seacor-part-title {
+      text-align: center;
+      font-weight: bold;
+      background-color: #d9d9d9;
+    }
+    .rs-seacor-participants th {
+      text-align: center;
+      font-weight: bold;
+      background-color: #d9d9d9;
+    }
+    .rs-seacor-participants td { height: 34px; text-align: left; }
 
     /* Marcador de salto de página forzado: invisible, altura 0.
        renderHtmlToPdf detecta su posición Y y termina la página ahí. */

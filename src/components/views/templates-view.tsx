@@ -75,6 +75,9 @@ import {
   buildCalificacionField,
   defaultQuizParticipantColumns,
   buildExtraFieldsFromText,
+  isInduccionSeacorName,
+  buildSeacorQuizField,
+  buildSeacorExtraFields,
 } from "@/lib/quiz";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
@@ -485,11 +488,23 @@ function TemplateDialog({
       // documento, y la tabla de PARTICIPANTES siempre al final.
       const isQuiz = isQuizTemplate(name || file.name);
       if (isQuiz) {
+        // Formato oficial "Inducción SEACOR": usar el cuestionario
+        // CANÓNICO (13 preguntas con la opción correcta marcada, tipo de
+        // pregunta y valoración por pregunta que suman 100 pts) en lugar
+        // del parser genérico, que no puede saber cuál opción es la
+        // correcta. También trae los campos complementarios (RESPONSABLE
+        // con el texto por defecto, FIRMA, FECHA, CALIFICACIÓN y
+        // PARTICIPANTES con NOMBRES Y APELLIDOS / CÉDULA / FIRMA).
+        const isSeacor = isInduccionSeacorName(name || file.name);
         // Incluir las preguntas "Mencione" dentro del cuestionario
         // (como preguntas de respuesta corta evaluadas para la calificación).
-        const quizField = buildQuizField(result.extractedText, "Cuestionario");
+        const quizField = isSeacor
+          ? buildSeacorQuizField("Cuestionario")
+          : buildQuizField(result.extractedText, "Cuestionario");
         // Detectar campos sueltos (responsable, firma, fecha) en el texto.
-        const extraFields = buildExtraFieldsFromText(result.extractedText);
+        const extraFields = isSeacor
+          ? buildSeacorExtraFields()
+          : buildExtraFieldsFromText(result.extractedText);
         setFields((prev) => {
           // Filtrar campos previos que sean cabeceras de tabla de
           // participantes (NOMBRES Y APELLIDOS, CÉDULA, FIRMA, etc.)
@@ -526,13 +541,18 @@ function TemplateDialog({
           }
           // Tabla de participantes SIEMPRE al final del formulario,
           // con columnas por defecto (Nombre completo, Cédula, Firma).
-          next.push({
-            id: crypto.randomUUID(),
-            label: "Participantes",
-            type: "participants",
-            required: true,
-            columns: defaultQuizParticipantColumns(),
-          });
+          // En Inducción SEACOR no se añade aquí porque
+          // buildSeacorExtraFields() ya trae PARTICIPANTES con las
+          // columnas del formato (NOMBRES Y APELLIDOS / CÉDULA / FIRMA).
+          if (!isSeacor) {
+            next.push({
+              id: crypto.randomUUID(),
+              label: "Participantes",
+              type: "participants",
+              required: true,
+              columns: defaultQuizParticipantColumns(),
+            });
+          }
           return next;
         });
         if (quizField) {
@@ -1344,14 +1364,104 @@ function QuizQuestionsEditor({
     updateQuestion(qIdx, { image: undefined });
   }
 
+  // ---- Tipo de pregunta (opción múltiple / respuesta corta / Sí-No) ----
+  function setKind(qIdx: number, kind: NonNullable<QuizQuestion["kind"]>) {
+    const q = questions[qIdx];
+    if (!q) return;
+    if (kind === "short") {
+      // Respuesta corta: sin opciones; conserva las respuestas aceptadas.
+      updateQuestion(qIdx, { kind, options: [], correctIndex: 0 });
+    } else if (kind === "yesno") {
+      // Sí / No: opciones fijas ["Sí", "No"], correcta = "Sí".
+      updateQuestion(qIdx, { kind, options: ["Sí", "No"], correctIndex: 0 });
+    } else {
+      const options = q.options.length >= 2 ? q.options : ["", "", ""];
+      updateQuestion(qIdx, { kind, options, correctIndex: 0 });
+    }
+  }
+
+  // ---- Valoración (puntos) de la pregunta ----
+  function setValuation(qIdx: number, raw: string) {
+    const parsed = parseFloat(raw.replace(",", "."));
+    updateQuestion(qIdx, {
+      valuation: raw.trim() === "" || isNaN(parsed) || parsed <= 0
+        ? undefined
+        : parsed,
+    });
+  }
+
+  // ---- Respuestas aceptadas (pregunta de respuesta corta) ----
+  // Se escriben separadas por coma: "bacterias, virus, hongos…"
+  function setAcceptedAnswers(qIdx: number, raw: string) {
+    const list = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    updateQuestion(qIdx, {
+      acceptedAnswers: list.length > 0 ? list : undefined,
+    });
+  }
+
+  // ---- Imagen por opción (ej: fotos de EPP en la pregunta 9) ----
+  function attachOptionImage(qIdx: number, optIdx: number) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error("La imagen no debe superar 5 MB");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        const q = questions[qIdx];
+        if (!q) return;
+        const imgs = [...(q.optionImages ?? [])];
+        imgs[optIdx] = dataUrl;
+        updateQuestion(qIdx, { optionImages: imgs });
+        toast.success(`Imagen asociada a la opción ${LETTERS[optIdx]}`);
+      };
+      reader.onerror = () => toast.error("No se pudo leer la imagen");
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  }
+
+  function removeOptionImage(qIdx: number, optIdx: number) {
+    const q = questions[qIdx];
+    if (!q) return;
+    const imgs = [...(q.optionImages ?? [])];
+    imgs[optIdx] = undefined as unknown as string;
+    // Si todas quedaron vacías, eliminar el arreglo por completo.
+    const hasAny = imgs.some((v) => typeof v === "string" && v.startsWith("data:image/"));
+    updateQuestion(qIdx, { optionImages: hasAny ? imgs : undefined });
+  }
+
   const LETTERS = "abcdefghij";
+  // Suma de las valoraciones (peso 1 para preguntas sin valoración):
+  // la CALIFICACIÓN se normaliza contra esta suma → 100% con todo correcto.
+  const totalValuation = questions.reduce(
+    (sum, q) =>
+      sum +
+      (typeof q.valuation === "number" && q.valuation > 0 ? q.valuation : 1),
+    0
+  );
+  const totalValuationText =
+    Math.round(totalValuation * 10) % 10 === 0
+      ? String(Math.round(totalValuation))
+      : totalValuation.toFixed(1);
 
   return (
     <div className="space-y-2 rounded-md border border-[#C9D6E5] bg-brand-gradient-soft/40 p-2">
       <p className="text-xs text-muted-foreground">
         Preguntas del cuestionario. Marca con ✓ la opción correcta de cada
-        pregunta. Al diligenciar, el sistema calculará automáticamente el
-        porcentaje de aciertos en el campo &quot;Calificación&quot;.
+        pregunta y define su valoración en puntos: la CALIFICACIÓN es la suma
+        de las valoraciones de las preguntas correctas contra la suma total
+        (100% con todas correctas). Cada pregunta admite una imagen y cada
+        opción también puede tener su imagen (ej: fotos de EPP).
       </p>
 
       {questions.length === 0 && (
@@ -1389,6 +1499,35 @@ function QuizQuestionsEditor({
             </Button>
           </div>
 
+          {/* Tipo de pregunta + valoración de la pregunta */}
+          <div className="flex items-center gap-2 pl-4 flex-wrap">
+            <select
+              value={q.kind ?? "multiple"}
+              onChange={(e) =>
+                setKind(qIdx, e.target.value as NonNullable<QuizQuestion["kind"]>)
+              }
+              className="h-7 text-xs rounded-md border border-[#C9D6E5] bg-white px-1.5 focus:outline-none focus:border-[#105090]"
+              aria-label={`Tipo de pregunta ${qIdx + 1}`}
+            >
+              <option value="multiple">Opción múltiple</option>
+              <option value="short">Respuesta corta</option>
+              <option value="yesno">Sí / No</option>
+            </select>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              Valoración (pts):
+              <Input
+                type="number"
+                min="0"
+                step="0.1"
+                value={q.valuation ?? ""}
+                onChange={(e) => setValuation(qIdx, e.target.value)}
+                placeholder="1"
+                className="h-7 w-20 text-xs"
+                aria-label={`Valoración de la pregunta ${qIdx + 1}`}
+              />
+            </label>
+          </div>
+
           {q.image && q.image.startsWith("data:image/") && (
             <div className="pl-4 flex items-start gap-2 flex-wrap">
               <img
@@ -1424,57 +1563,22 @@ function QuizQuestionsEditor({
             </div>
           )}
 
-          <div className="space-y-1 pl-4">
-            {q.options.map((opt, optIdx) => {
-              const isCorrect = q.correctIndex === optIdx;
-              return (
-                <div key={optIdx} className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCorrect(qIdx, optIdx)}
-                    className={`shrink-0 size-6 rounded-full flex items-center justify-center text-[11px] font-bold border transition-colors ${
-                      isCorrect
-                        ? "bg-green-600 text-white border-green-600"
-                        : "bg-white text-muted-foreground border-[#C9D6E5] hover:border-green-500"
-                    }`}
-                    aria-label={`Marcar opción ${LETTERS[optIdx]} como correcta`}
-                    title={isCorrect ? "Respuesta correcta" : "Marcar como correcta"}
-                  >
-                    {isCorrect ? <CheckCircle2 className="size-3.5" /> : LETTERS[optIdx]}
-                  </button>
-                  <Input
-                    value={opt}
-                    onChange={(e) => updateOption(qIdx, optIdx, e.target.value)}
-                    placeholder={`Opción ${LETTERS[optIdx]}`}
-                    className="h-7 text-xs flex-1"
-                  />
-                  {q.options.length > 2 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-1.5 text-destructive shrink-0"
-                      onClick={() => removeOption(qIdx, optIdx)}
-                      aria-label={`Quitar opción ${LETTERS[optIdx]}`}
-                    >
-                      <X className="size-3" />
-                    </Button>
-                  )}
-                </div>
-              );
-            })}
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-[#105090]"
-                onClick={() => addOption(qIdx)}
-                disabled={q.options.length >= 10}
-              >
-                <Plus className="size-3" />
-                Añadir opción
-              </Button>
+          {q.kind === "short" ? (
+            // ---- Respuesta corta: respuestas válidas (se comparan sin
+            // tildes ni mayúsculas) para la calificación automática ----
+            <div className="space-y-1 pl-4">
+              <p className="text-xs text-muted-foreground">
+                Respuestas válidas separadas por coma. La respuesta del
+                participante se compara sin tildes ni mayúsculas y suma la
+                valoración si coincide con alguna:
+              </p>
+              <Textarea
+                value={(q.acceptedAnswers ?? []).join(", ")}
+                onChange={(e) => setAcceptedAnswers(qIdx, e.target.value)}
+                placeholder="Ej: bacterias, virus, hongos, parásitos, endotoxinas"
+                rows={2}
+                className="text-xs"
+              />
               {!q.image && (
                 <Button
                   type="button"
@@ -1489,20 +1593,134 @@ function QuizQuestionsEditor({
                 </Button>
               )}
             </div>
-          </div>
+          ) : (
+            // ---- Opción múltiple / Sí-No: opciones con imagen y correcta ----
+            <div className="space-y-1 pl-4">
+              {q.options.map((opt, optIdx) => {
+                const isCorrect = q.correctIndex === optIdx;
+                const optImg = q.optionImages?.[optIdx];
+                const isMultiple = (q.kind ?? "multiple") === "multiple";
+                return (
+                  <div key={optIdx} className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCorrect(qIdx, optIdx)}
+                        className={`shrink-0 size-6 rounded-full flex items-center justify-center text-[11px] font-bold border transition-colors ${
+                          isCorrect
+                            ? "bg-green-600 text-white border-green-600"
+                            : "bg-white text-muted-foreground border-[#C9D6E5] hover:border-green-500"
+                        }`}
+                        aria-label={`Marcar opción ${LETTERS[optIdx]} como correcta`}
+                        title={isCorrect ? "Respuesta correcta" : "Marcar como correcta"}
+                      >
+                        {isCorrect ? <CheckCircle2 className="size-3.5" /> : LETTERS[optIdx]}
+                      </button>
+                      <Input
+                        value={opt}
+                        onChange={(e) => updateOption(qIdx, optIdx, e.target.value)}
+                        placeholder={`Opción ${LETTERS[optIdx]}`}
+                        className="h-7 text-xs flex-1"
+                      />
+                      {q.options.length > 2 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-1.5 text-destructive shrink-0"
+                          onClick={() => removeOption(qIdx, optIdx)}
+                          aria-label={`Quitar opción ${LETTERS[optIdx]}`}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      )}
+                    </div>
+                    {/* Imagen de la opción (solo opción múltiple):
+                        se muestra al lado de la opción en el PDF. */}
+                    {isMultiple && (
+                      <div className="flex items-center gap-2 pl-8">
+                        {optImg && optImg.startsWith("data:image/") && (
+                          <img
+                            src={optImg}
+                            alt={`Imagen opción ${LETTERS[optIdx]}`}
+                            className="rounded border border-[#C9D6E5] max-h-16 max-w-[110px] object-contain bg-gray-50"
+                            loading="lazy"
+                          />
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px] text-[#105090]"
+                          onClick={() => attachOptionImage(qIdx, optIdx)}
+                          title="Cargar la imagen de esta opción (aparece al lado de la opción en el PDF)"
+                        >
+                          <ImageIcon className="size-3" />
+                          {optImg ? "Cambiar imagen" : "Imagen de la opción"}
+                        </Button>
+                        {optImg && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px] text-destructive"
+                            onClick={() => removeOptionImage(qIdx, optIdx)}
+                          >
+                            <X className="size-3" />
+                            Quitar
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-[#105090]"
+                  onClick={() => addOption(qIdx)}
+                  disabled={q.options.length >= 10}
+                >
+                  <Plus className="size-3" />
+                  Añadir opción
+                </Button>
+                {!q.image && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-[#105090]"
+                    onClick={() => attachImage(qIdx)}
+                    title="Asociar una imagen a esta pregunta (se mostrará al diligenciar)"
+                  >
+                    <ImageIcon className="size-3" />
+                    Asociar imagen
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       ))}
 
-      <Button
-        type="button"
-        size="sm"
-        variant="secondary"
-        className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
-        onClick={addQuestion}
-      >
-        <Plus className="size-3.5" />
-        Añadir pregunta
-      </Button>
+      <div className="flex items-center gap-2">
+        <Badge variant="secondary" className="text-[10px] shrink-0">
+          Suma valoraciones: {totalValuationText} pts
+        </Badge>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="w-full h-8 border border-dashed border-[#7090D0] text-[#105090]"
+          onClick={addQuestion}
+        >
+          <Plus className="size-3.5" />
+          Añadir pregunta
+        </Button>
+      </div>
     </div>
   );
 }

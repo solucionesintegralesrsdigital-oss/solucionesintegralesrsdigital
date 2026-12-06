@@ -778,34 +778,338 @@ export function defaultQuizParticipantColumns(): string[] {
 }
 
 /**
+ * Normaliza una respuesta corta para compararla con las respuestas
+ * aceptadas: minúsculas, sin tildes, sin puntuación, espacios colapsados.
+ */
+export function normalizeShortAnswer(s: string): string {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * ¿La respuesta corta dada es una de las respuestas aceptadas de la
+ * pregunta? Compara normalizada (sin tildes ni mayúsculas). Si la
+ * pregunta no define `acceptedAnswers`, se acepta cualquier respuesta
+ * no vacía (comportamiento histórico).
+ */
+export function isShortAnswerAccepted(
+  q: QuizQuestion,
+  answer: string
+): boolean {
+  const given = normalizeShortAnswer(answer);
+  if (!given) return false;
+  const accepted = (q.acceptedAnswers ?? [])
+    .map((a) => normalizeShortAnswer(a))
+    .filter(Boolean);
+  if (accepted.length === 0) return true;
+  return accepted.includes(given);
+}
+
+/**
+ * Peso (valoración) de una pregunta para el cálculo de la calificación.
+ * Si la pregunta no tiene `valuation`, pesa 1 (todas las preguntas pesan
+ * lo mismo).
+ */
+export function questionWeight(q: QuizQuestion): number {
+  return typeof q.valuation === "number" && q.valuation > 0 ? q.valuation : 1;
+}
+
+/**
  * Dado el estado actual de respuestas de un quiz (Record<questionIndex, selectedIndex>),
- * calcula el porcentaje de respuestas correctas (0-100).
+ * calcula el porcentaje de aciertos (0-100) PONDERADO por las valoraciones:
+ *
+ *   CALIFICACIÓN = Σ valoración de preguntas correctas / Σ valoración total × 100
+ *
+ * Así, respondiendo todas las preguntas correctamente el resultado es 100%
+ * sin importar cómo estén repartidas las valoraciones (ej: Inducción
+ * SEACOR donde cada pregunta vale 7.7 pts y las 13 suman exactamente 100).
+ *
+ * - Opción múltiple / Sí-No: correcta si el índice elegido === correctIndex.
+ * - Respuesta corta (kind="short"): correcta si la respuesta escrita
+ *   coincide (normalizada) con una de `acceptedAnswers`; si la pregunta
+ *   no define respuestas aceptadas, cuenta como correcta cualquier
+ *   respuesta no vacía.
  */
 export function computeQuizScore(
   questions: QuizQuestion[],
   answers: Record<number, number | string>
-): { correct: number; total: number; percent: number } {
+): {
+  correct: number;
+  total: number;
+  percent: number;
+  earned: number;
+  totalWeight: number;
+} {
   const total = questions.length;
-  if (total === 0) return { correct: 0, total: 0, percent: 0 };
+  if (total === 0)
+    return { correct: 0, total: 0, percent: 0, earned: 0, totalWeight: 0 };
   let correct = 0;
+  let earned = 0;
+  let totalWeight = 0;
   for (let i = 0; i < total; i++) {
     const q = questions[i];
+    const weight = questionWeight(q);
+    totalWeight += weight;
     const ans = answers[i];
-    // Preguntas "short" (respuesta corta tipo "Mencione..."): cuentan como
-    // correctas si el usuario escribió algo (no se evalúa automáticamente
-    // la calidad de la respuesta, solo si respondió o no).
+    // Preguntas "short" (respuesta corta tipo "Mencione..."): se validan
+    // contra las respuestas aceptadas (bacterias, virus, hongos, etc.).
     if (q.kind === "short") {
-      if (typeof ans === "string" && ans.trim().length > 0) {
+      if (typeof ans === "string" && isShortAnswerAccepted(q, ans)) {
         correct++;
+        earned += weight;
       }
       continue;
     }
     // Preguntas de opción múltiple o SI/NO: comparar con correctIndex.
     if (typeof ans === "number" && ans === q.correctIndex) {
       correct++;
+      earned += weight;
     }
   }
-  return { correct, total, percent: Math.round((correct / total) * 100) };
+  const percent =
+    totalWeight > 0 ? Math.round((earned / totalWeight) * 100) : 0;
+  return { correct, total, percent, earned, totalWeight };
+}
+
+// ============================================================
+// FORMATO INDUCCIÓN SEACOR — cuestionario canónico
+// ------------------------------------------------------------
+// El formato "Inducción SEACOR" (quiz de 13 preguntas) reemplaza al
+// formato de inducciones anterior. Sus preguntas, opciones y respuestas
+// correctas provienen del DOCX adjuntado por el usuario; se construyen
+// aquí para que la plantilla quede lista para diligenciar sin depender
+// del parser genérico (que no puede saber cuál opción es la correcta).
+//
+// Valoraciones: cada una de las 13 preguntas vale 7.7 pts, excepto la
+// última (7.6 pts) para que la suma sea EXACTAMENTE 100 pts → la
+// CALIFICACIÓN se genera como porcentaje (100% con todo correcto).
+// ============================================================
+
+/** ¿El nombre corresponde al formato Inducción SEACOR? */
+export function isInduccionSeacorName(name: string): boolean {
+  const n = normalizeForMatching(name);
+  return /induccion/.test(n) && /seacor/.test(n);
+}
+
+/** Respuestas válidas de la pregunta 5 (peligro biológico). */
+export const SEACOR_ACCEPTED_BIOLOGICO = [
+  "bacterias",
+  "virus",
+  "hongos",
+  "parásitos",
+  "endotoxinas",
+];
+
+/** Respuestas válidas de la pregunta 6 (peligros para conductores). */
+export const SEACOR_ACCEPTED_CONDUCTORES = [
+  "físicos",
+  "ergonómicos",
+  "químicos",
+  "viales",
+];
+
+const VALORACION_BASE = 7.7; // 12 preguntas × 7.7 = 92.4
+const VALORACION_ULTIMA = 7.6; // + 7.6 = 100 exacto
+
+/**
+ * Las 13 preguntas canónicas del formato Inducción SEACOR, en el orden
+ * del documento original, con la opción correcta marcada según el
+ * material de inducción:
+ *
+ *   1-4   selección única · 5-6 respuesta corta (lista válida)
+ *   7-8   selección única · 9   opciones con imagen (se cargan en editor)
+ *   10-12 selección única · 13  Sí / No
+ */
+export function buildSeacorQuizQuestions(): QuizQuestion[] {
+  const multiple = (
+    prompt: string,
+    options: string[],
+    correctIndex: number,
+    idx: number
+  ): QuizQuestion => ({
+    prompt,
+    options,
+    correctIndex,
+    kind: "multiple",
+    valuation: idx < 12 ? VALORACION_BASE : VALORACION_ULTIMA,
+  });
+
+  return [
+    multiple(
+      "¿A quien debes reportar un accidente de trabajo?",
+      ["Al compañero", "Al jefe inmediato, SST y ARL", "No reporta"],
+      1,
+      0
+    ),
+    multiple(
+      "¿Qué pasa si no usas los elementos de protección personal?",
+      [
+        "Nada",
+        "Me expongo a un accidente y puede haber llamado de atención",
+        "Me pagan menos",
+      ],
+      1,
+      1
+    ),
+    multiple(
+      "¿Qué es un peligro?",
+      [
+        "La probabilidad de que me pase algo",
+        "La fuente que puede causar daño. Ej: un vehículo en movimiento",
+        "Un accidente",
+      ],
+      1,
+      2
+    ),
+    multiple(
+      "¿Qué es un riesgo?",
+      [
+        "La probabilidad de que el peligro me cause daño",
+        "Algo que ya paso",
+        "Usar el EPP",
+      ],
+      0,
+      3
+    ),
+    {
+      prompt: "Menciona 1 peligro BIOLOGICO, en recolección de basura:",
+      options: [],
+      correctIndex: 0,
+      kind: "short",
+      acceptedAnswers: SEACOR_ACCEPTED_BIOLOGICO,
+      valuation: VALORACION_BASE,
+    },
+    {
+      prompt: "Menciona 1 peligro para CONDUCTORES:",
+      options: [],
+      correctIndex: 0,
+      kind: "short",
+      acceptedAnswers: SEACOR_ACCEPTED_CONDUCTORES,
+      valuation: VALORACION_BASE,
+    },
+    multiple(
+      "¿Cuál de los siguientes es un peligro ERGONOMICO?",
+      ["Levantar peso y posturas forzadas", "Sol", "Basura"],
+      0,
+      6
+    ),
+    multiple(
+      "¿Cuál de los siguiente es un peligro FISICO?",
+      ["Calor y altas temperaturas", "Papel", "Descanso"],
+      0,
+      7
+    ),
+    {
+      // En el DOCX original esta pregunta llega sin opciones (el espacio
+      // es para encerrar en un círculo la imagen del EPP). El administrador
+      // edita las opciones, les carga la imagen de cada EPP y marca la
+      // correcta desde el editor de plantillas.
+      prompt:
+        "¿Encierre en un círculo qué EPP debes usar en barrido y recolección?",
+      options: ["Guantes", "Tapabocas", "Gafas de seguridad"],
+      correctIndex: 0,
+      kind: "multiple",
+      valuation: VALORACION_BASE,
+    },
+    multiple(
+      "Si encuentras una jeringa en la basura, ¿Qué debes hacer?",
+      [
+        "Tomarla con la mano",
+        "Usar pinza y depositarla en un recipiente rigido.",
+        "Dejara tirada",
+      ],
+      1,
+      9
+    ),
+    multiple(
+      "¿Qué son los 3 puntos de apoyo al subir al camión?",
+      ["2 manos y 1 pie o 2 pies y 1 mano", "Correr", "Saltar"],
+      0,
+      10
+    ),
+    multiple(
+      "¿En cuanto tiempo se debe reportar un accidente a la ARL?",
+      ["1 mes", "Maximo 2 dias habiles", "nunca"],
+      1,
+      11
+    ),
+    {
+      prompt: "¿Te comprometes a usar siempre tu EPP?",
+      options: ["Sí", "No"],
+      correctIndex: 0,
+      kind: "yesno",
+      valuation: VALORACION_ULTIMA,
+    },
+  ];
+}
+
+/**
+ * Texto por defecto del campo RESPONSABLE DE LA ACTIVIDAD (requisito
+ * del usuario para Inducción SEACOR).
+ */
+export const SEACOR_RESPONSABLE_DEFAULT = "Soluciones Integrales RYS S.A.S";
+
+/**
+ * Crea el campo tipo "quiz" del formato Inducción SEACOR con sus 13
+ * preguntas canónicas (opción correcta, tipo y valoración incluidos).
+ */
+export function buildSeacorQuizField(label = "Cuestionario"): TemplateField {
+  return {
+    id: cryptoRandomId(),
+    label,
+    type: "quiz",
+    required: true,
+    questions: buildSeacorQuizQuestions(),
+  };
+}
+
+/**
+ * Campos complementarios del formato Inducción SEACOR:
+ * responsable (con el texto por defecto), firma del responsable, fecha,
+ * calificación (auto) y tabla de participantes.
+ */
+export function buildSeacorExtraFields(): TemplateField[] {
+  return [
+    {
+      id: cryptoRandomId(),
+      label: "Responsable de la actividad",
+      type: "text",
+      required: false,
+      defaultValue: SEACOR_RESPONSABLE_DEFAULT,
+      placeholder: "Nombre del responsable",
+    },
+    {
+      id: cryptoRandomId(),
+      label: "Firma del responsable",
+      type: "signature",
+      required: false,
+    },
+    {
+      id: cryptoRandomId(),
+      label: "Fecha",
+      type: "date",
+      required: false,
+    },
+    {
+      id: cryptoRandomId(),
+      label: "Calificación",
+      type: "text",
+      required: false,
+      placeholder: "Se calcula automáticamente",
+    },
+    {
+      id: cryptoRandomId(),
+      label: "Participantes",
+      type: "participants",
+      required: false,
+      columns: ["Nombres y Apellidos", "Cédula", "Firma"],
+    },
+  ];
 }
 
 // Helper local para generar IDs (evita importar uuid aquí)
