@@ -78,7 +78,6 @@ import {
   defaultQuizParticipantColumns,
   isShortAnswerAccepted,
 } from "@/lib/quiz";
-import { convertToJpegDataUrl } from "@/lib/image-convert";
 import type { QuizQuestion } from "@/lib/types";
 
 /**
@@ -605,9 +604,9 @@ function FormFillSheet({
     // Construir el payload de datos. Para los campos tipo "quiz",
     // serializamos las respuestas como un JSON legible en values[fieldId]
     // (además de las claves __q0, __q1 que usa el renderer). Cada entrada
-    // lleva el índice elegido (selectedIdx), si fue correcta y la imagen
-    // subida al diligenciar (si la hay) — el PDF de Inducción SEACOR lee
-    // de aquí las marcas X y las imágenes por pregunta.
+    // lleva el índice elegido (selectedIdx) y si fue correcta. Las
+    // imágenes NO se suben al diligenciar: el PDF de Inducción SEACOR
+    // toma las imágenes directamente de la plantilla (editor).
     const finalData: Record<string, string> = { ...values };
     if (quizField) {
       const qs = quizField.questions ?? [];
@@ -622,37 +621,28 @@ function FormFillSheet({
       }> = [];
       for (let i = 0; i < qs.length; i++) {
         const raw = values[`${quizField.id}__q${i}`];
-        const fillImage = values[`${quizField.id}__img${i}`];
-        const image =
-          fillImage && fillImage.startsWith("data:image/")
-            ? fillImage
-            : undefined;
+        const answered = raw !== undefined && raw !== "";
+        if (!answered) continue;
         if (qs[i].kind === "short") {
           // Respuesta corta: el valor es texto libre. Se evalúa contra las
           // respuestas aceptadas de la pregunta (sin tildes ni mayúsculas).
-          const answered = raw !== undefined && raw !== "";
-          if (!answered && !image) continue;
           answers.push({
             n: i + 1,
             prompt: qs[i].prompt,
             kind: "short",
-            selected: answered ? raw : "",
-            correct: answered ? isShortAnswerAccepted(qs[i], raw) : false,
-            image,
+            selected: raw,
+            correct: isShortAnswerAccepted(qs[i], raw),
           });
         } else {
           // Opción múltiple o Sí/No: el valor es el índice.
-          const answered = raw !== undefined && raw !== "";
-          const idx = answered ? parseInt(raw, 10) : NaN;
-          if (!answered && !image) continue;
+          const idx = parseInt(raw, 10);
           answers.push({
             n: i + 1,
             prompt: qs[i].prompt,
             kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
-            selected: answered ? (qs[i].options[idx] ?? "") : "",
-            selectedIdx: answered && !isNaN(idx) ? idx : null,
-            correct: answered && !isNaN(idx) ? idx === qs[i].correctIndex : false,
-            image,
+            selected: qs[i].options[idx] ?? "",
+            selectedIdx: isNaN(idx) ? null : idx,
+            correct: !isNaN(idx) && idx === qs[i].correctIndex,
           });
         }
       }
@@ -1472,40 +1462,6 @@ function ParticipantsEditor({
   );
 }
 
-/**
- * Carga una imagen que acompaña a una pregunta del cuestionario
- * (se muestra al lado derecho de la pregunta y queda igual en el PDF).
- * Se guarda en values[`${field.id}__img${qIdx}`] como data URL
- * (comprimida a JPEG máx. 600px para no inflar el envío).
- */
-async function uploadQuestionImage(
-  field: TemplateField,
-  qIdx: number,
-  setValue: (fieldId: string, value: string) => void
-) {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "image/*";
-  input.onchange = () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      toast.error("La imagen no debe superar 8 MB");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const raw = reader.result as string;
-      const compressed = await convertToJpegDataUrl(raw, 600);
-      setValue(`${field.id}__img${qIdx}`, compressed ?? raw);
-      toast.success(`Imagen asociada a la pregunta ${qIdx + 1}`);
-    };
-    reader.onerror = () => toast.error("No se pudo leer la imagen");
-    reader.readAsDataURL(file);
-  };
-  input.click();
-}
-
 // ============================================================
 // Renderer del cuestionario (campo tipo "quiz")
 // ============================================================
@@ -1554,20 +1510,15 @@ function QuizRenderer({
       <div className="space-y-2">
         {questions.map((q, qIdx) => {
           const answerKey = `${field.id}__q${qIdx}`;
-          const imageKey = `${field.id}__img${qIdx}`;
           const currentAns = values[answerKey];
           const selectedIdx = currentAns !== undefined && currentAns !== "" && q.kind !== "short"
             ? parseInt(currentAns, 10)
             : -1;
-          // Imagen que acompaña a la pregunta: la subida AL DILIGENCIAR
-          // tiene prioridad sobre la precargada en la plantilla.
-          const fillImage = values[imageKey];
+          // Imagen que acompaña a la pregunta: la asociada DESDE LA
+          // PLANTILLA (editor). El formulario de llenado NO permite
+          // cargar imágenes.
           const shownImage =
-            fillImage && fillImage.startsWith("data:image/")
-              ? fillImage
-              : q.image && q.image.startsWith("data:image/")
-                ? q.image
-                : "";
+            q.image && q.image.startsWith("data:image/") ? q.image : "";
           // Validación en vivo de la respuesta corta contra las
           // respuestas válidas de la pregunta.
           const shortValid =
@@ -1677,37 +1628,19 @@ function QuizRenderer({
                     </div>
                   )}
                 </div>
-                {/* Columna derecha: imagen que acompaña a la pregunta.
-                    Queda al lado derecho de la pregunta también en el PDF. */}
-                <div className="w-[128px] shrink-0 flex flex-col items-stretch gap-1">
-                  {shownImage && (
+                {/* Columna derecha: imagen asociada a la pregunta DESDE LA
+                    PLANTILLA. Queda al lado derecho de la pregunta también
+                    en el PDF. El llenado no permite cargar imágenes. */}
+                {shownImage && (
+                  <div className="w-[128px] shrink-0">
                     <img
                       src={shownImage}
                       alt={`Imagen de la pregunta ${qIdx + 1}`}
                       className="rounded border border-[#C9D6E5] w-full max-h-32 object-contain bg-gray-50"
                       loading="lazy"
                     />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => uploadQuestionImage(field, qIdx, setValue)}
-                    className="text-[11px] text-[#105090] border border-[#C9D6E5] rounded px-1.5 py-1 hover:bg-brand-gradient-soft flex items-center justify-center gap-1"
-                    title="Cargar una imagen que acompaña a esta pregunta (queda a la derecha en el PDF)"
-                  >
-                    <ImageIcon className="size-3" />
-                    {fillImage ? "Cambiar imagen" : "Cargar imagen"}
-                  </button>
-                  {fillImage && fillImage.startsWith("data:image/") && (
-                    <button
-                      type="button"
-                      onClick={() => setValue(imageKey, "")}
-                      className="text-[11px] text-destructive border border-[#C9D6E5] rounded px-1.5 py-1 hover:bg-red-50 flex items-center justify-center gap-1"
-                    >
-                      <X className="size-3" />
-                      Quitar
-                    </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
           );

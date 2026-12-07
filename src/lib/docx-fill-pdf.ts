@@ -1299,9 +1299,12 @@ export function buildInduccionSeacorModularHtml(
           return (
             // Cada opción queda en un bloque atómico (etiqueta + imagen)
             // para que la paginación nunca separe la imagen de su opción.
+            // La marca X NO es texto: es un SVG de fondo (rs-seacor-box-x)
+            // para que html2canvas la dibuje SIEMPRE centrada dentro del
+            // recuadro (el glifo de texto se desalineaba por línea base).
             `<div class="rs-seacor-opt-wrap">` +
             `<div class="rs-seacor-opt">` +
-            `<span class="rs-seacor-box">${marked ? "X" : ""}</span>` +
+            `<span class="rs-seacor-box${marked ? " rs-seacor-box-x" : ""}"></span>` +
             `<span class="rs-seacor-opt-label">${escapeHtml(opt)}</span>` +
             `</div>` +
             optImgHtml +
@@ -6929,16 +6932,25 @@ export function getFormStyles(): string {
     }
     .rs-seacor-box {
       flex: 0 0 auto;
-      width: 14px;
-      height: 14px;
+      width: 15px;
+      height: 15px;
       border: 1.4px solid #000000;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 9.5pt;
-      font-weight: bold;
-      line-height: 1;
+      display: block;
+      padding: 0;
       margin-top: 2px;
+    }
+    /* Marca X del recuadro: DOS GRADIENTES DIAGONALES CRUZADOS (CSS puro).
+       html2canvas rasteriza los linear-gradient de forma geométrica, así la
+       X queda SIEMPRE centrada dentro de su recuadro — ni el glifo de texto
+       "X" (se desalineaba abajo-izquierda por la línea base de la fuente)
+       ni un SVG en url() (html2canvas no lo cargaba) dependen del render. */
+    .rs-seacor-box-x {
+      background-image:
+        linear-gradient(45deg, transparent 40%, #000000 40%, #000000 60%, transparent 60%),
+        linear-gradient(-45deg, transparent 40%, #000000 40%, #000000 60%, transparent 60%);
+      background-size: 66% 66%;
+      background-position: center;
+      background-repeat: no-repeat;
     }
     .rs-seacor-opt-label { flex: 1 1 auto; min-width: 0; }
     .rs-seacor-opt-img {

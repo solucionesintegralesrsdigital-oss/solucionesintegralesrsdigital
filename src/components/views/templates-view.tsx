@@ -732,9 +732,19 @@ function TemplateDialog({
         toast.error("El cuestionario debe tener al menos una pregunta");
         return;
       }
-      const badQ = qs.find((q) => !q.prompt.trim() || q.options.length < 2 || q.options.some((o) => !o.trim()));
+      const badQ = qs.find((q) => {
+        if (!q.prompt.trim()) return true;
+        // Respuesta corta: NO lleva opciones (se evalúa contra las
+        // respuestas válidas), así que no se le exige el mínimo de 2.
+        if (q.kind === "short") return false;
+        return (
+          q.options.length < 2 || q.options.some((o) => !o.trim())
+        );
+      });
       if (badQ) {
-        toast.error("Cada pregunta del cuestionario debe tener texto y al menos 2 opciones no vacías");
+        toast.error(
+          "Cada pregunta del cuestionario debe tener texto y, si es de opción múltiple, al menos 2 opciones no vacías"
+        );
         return;
       }
     }
@@ -759,7 +769,20 @@ function TemplateDialog({
             ? (f.questions ?? []).map((q) => ({
                 prompt: q.prompt.trim(),
                 options: q.options.map((o) => o.trim()).filter(Boolean),
-                correctIndex: Math.min(q.correctIndex, q.options.length - 1),
+                correctIndex:
+                  q.options.length > 0
+                    ? Math.min(q.correctIndex, q.options.length - 1)
+                    : 0,
+                // CONSERVAR el tipo (múltiple / respuesta corta / Sí-No),
+                // la valoración, la imagen de la pregunta, las imágenes de
+                // las opciones y las respuestas válidas. Sin esto, al pulsar
+                // "Crear plantilla" las preguntas de respuesta corta
+                // perdían kind="short" y las valoraciones volvían a peso 1.
+                kind: q.kind,
+                valuation: q.valuation,
+                image: q.image,
+                optionImages: q.optionImages,
+                acceptedAnswers: q.acceptedAnswers,
               }))
             : undefined,
       })),
@@ -1579,18 +1602,43 @@ function QuizQuestionsEditor({
                 rows={2}
                 className="text-xs"
               />
-              {!q.image && (
+              {!q.image ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
                   className="h-7 px-2 text-xs text-[#105090]"
                   onClick={() => attachImage(qIdx)}
-                  title="Asociar una imagen a esta pregunta (se mostrará al diligenciar)"
+                  title="Asociar una imagen a esta pregunta (se mostrará al diligenciar y en el PDF)"
                 >
                   <ImageIcon className="size-3" />
                   Asociar imagen
                 </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-[#105090]"
+                    onClick={() => attachImage(qIdx)}
+                    title="Reemplazar la imagen de esta pregunta"
+                  >
+                    <ImageIcon className="size-3" />
+                    Cambiar imagen
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-destructive"
+                    onClick={() => removeImage(qIdx)}
+                    title="Quitar la imagen de esta pregunta"
+                  >
+                    <X className="size-3" />
+                    Quitar imagen
+                  </Button>
+                </>
               )}
             </div>
           ) : (
