@@ -1315,18 +1315,24 @@ export function buildInduccionSeacorModularHtml(
       bodyHtml = `<div class="rs-seacor-options">${optionsHtml}</div>`;
     }
 
+    // Cada pregunta es una TABLA de dos filas:
+    //   fila 1 → enunciado con franja gris (ocupa las 2 columnas);
+    //   fila 2 → col 1 = respuestas (texto centrado frente a cada recuadro),
+    //            col 2 = imagen de la pregunta centrada (solo si hay imagen;
+    //            sin imagen la tabla tiene una sola columna y el enunciado
+    //            no necesita colspan).
     questionsHtml += `
-      <div class="rs-seacor-q">
-        <div class="rs-seacor-q-main">
-          <p class="rs-seacor-q-prompt"><span class="rs-seacor-q-num">${num}.</span> ${escapeHtml(q.prompt)}</p>
-          ${bodyHtml}
-        </div>
-        <div class="rs-seacor-q-img">${
-          qImage
-            ? `<img src="${escapeHtml(qImage)}" alt="Imagen pregunta ${num}" />`
-            : ""
-        }</div>
-      </div>
+      <table class="rs-seacor-qtable">
+        <tbody>
+          <tr>
+            <td class="rs-seacor-qhead"${qImage ? ' colspan="2"' : ""}><span class="rs-seacor-q-num">${num}.</span> ${escapeHtml(q.prompt)}</td>
+          </tr>
+          <tr>
+            <td class="rs-seacor-qbody">${bodyHtml}</td>
+            ${qImage ? `<td class="rs-seacor-qimgcell"><img src="${escapeHtml(qImage)}" alt="Imagen pregunta ${num}" /></td>` : ""}
+          </tr>
+        </tbody>
+      </table>
     `;
   }
 
@@ -5209,7 +5215,7 @@ async function renderHtmlToPdf(
       ".rs-asist-soportes-section",
       ".rs-evidencias-section",
       ".rs-attendance-note",
-      ".rs-seacor-q",
+      ".rs-seacor-qtable",
       ".rs-seacor-opt-wrap",
       "table",
       "hr",
@@ -5292,7 +5298,7 @@ async function renderHtmlToPdf(
     const contentX0 = Math.round(36 * xScale);
     const contentX1 = Math.round(canvas.width - 36 * xScale);
     container
-      .querySelectorAll(".rs-attendance-note, .rs-seacor-q")
+      .querySelectorAll(".rs-attendance-note, .rs-seacor-qtable")
       .forEach((el) => {
         const r = (el as HTMLElement).getBoundingClientRect();
         if (r.height === 0) return;
@@ -5325,13 +5331,13 @@ async function renderHtmlToPdf(
             }
           }
         }
-        // Preguntas del cuestionario SEACOR (flex con imágenes): el
+        // Preguntas del cuestionario SEACOR (tablas con imagen): el
         // refinado por píxeles (pensado para bloques de TEXTO) puede
         // devolver un rango recortado (solo el grupo de tinta más denso)
         // y dejar el corte caer dentro del bloque (p. ej. entre el
         // enunciado y su imagen). Para estas preguntas se protege la
         // UNIÓN del rect DOM con el rango de tinta real.
-        if (el.classList.contains("rs-seacor-q")) {
+        if (el.classList.contains("rs-seacor-qtable")) {
           top = Math.min(top, approxTop) - 12;
           bottom = Math.max(bottom, approxBottom) + 12;
         }
@@ -6907,24 +6913,48 @@ export function getFormStyles(): string {
       margin: 14px 0 10px 0;
     }
     .rs-seacor-questions { width: 100%; }
-    .rs-seacor-q {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 7px 2px;
+    /* Cada pregunta es una TABLA de 2 filas: fila 1 = enunciado con
+       franja GRIS (igual al gris de los encabezados del documento);
+       fila 2 = col 1 respuestas + col 2 imagen centrada (solo si hay
+       imagen; sin imagen la tabla queda de una sola columna). */
+    .rs-seacor-qtable {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin: 0 0 8px 0;
     }
-    .rs-seacor-q-main { flex: 1 1 auto; min-width: 0; }
-    .rs-seacor-q-prompt {
+    .rs-seacor-qtable td { border: 1px solid #000000; }
+    .rs-seacor-qhead {
+      background-color: #d9d9d9;
       font-weight: bold;
       font-size: 10.5pt;
-      margin: 0 0 4px 0;
       text-align: left;
+      padding: 4px 6px;
     }
-    .rs-seacor-options { margin-left: 18px; }
+    .rs-seacor-qbody {
+      vertical-align: top;
+      padding: 5px 6px 5px 10px;
+    }
+    .rs-seacor-qimgcell {
+      width: 200px;
+      vertical-align: middle;
+      text-align: center;
+      padding: 5px 6px;
+    }
+    .rs-seacor-qimgcell img {
+      max-width: 188px;
+      max-height: 120px;
+      object-fit: contain;
+      display: inline-block;
+    }
+    .rs-seacor-options { margin-left: 10px; }
     .rs-seacor-opt-wrap { margin: 0 0 4px 0; }
     .rs-seacor-opt {
       display: flex;
-      align-items: flex-start;
+      /* CENTRADO vertical: el texto queda EXACTAMENTE al frente de su
+         recuadro. Antes era align-items: flex-start + margin-top: 2px en
+         el recuadro y el texto se veía un poco hacia arriba. */
+      align-items: center;
       gap: 7px;
       font-size: 10.5pt;
       margin: 0;
@@ -6937,7 +6967,6 @@ export function getFormStyles(): string {
       border: 1.4px solid #000000;
       display: block;
       padding: 0;
-      margin-top: 2px;
     }
     /* Marca X del recuadro: DOS GRADIENTES DIAGONALES CRUZADOS (CSS puro).
        html2canvas rasteriza los linear-gradient de forma geométrica, así la
@@ -6972,19 +7001,6 @@ export function getFormStyles(): string {
       border-bottom: 1px solid #000000;
       padding: 0 6px;
       font-weight: bold;
-    }
-    .rs-seacor-q-img {
-      flex: 0 0 190px;
-      max-width: 190px;
-      display: flex;
-      align-items: flex-start;
-      justify-content: flex-start;
-    }
-    .rs-seacor-q-img img {
-      max-width: 190px;
-      max-height: 110px;
-      object-fit: contain;
-      display: block;
     }
     .rs-seacor-participants { margin-top: 16px; }
     .rs-seacor-participants .rs-seacor-part-title {
