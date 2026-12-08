@@ -6997,10 +6997,15 @@ export function getFormStyles(): string {
     .rs-seacor-short-line {
       display: inline-block;
       min-width: 300px;
-      min-height: 16px;
+      min-height: 18px;
       border-bottom: 1px solid #000000;
-      padding: 0 6px;
+      /* padding-bottom: 4px separa la parte baja de los glifos de la línea
+         para que la respuesta quede SOBRE la línea y no parezca tachada
+         (html2canvas dibuja el borde pegado al fondo del texto si no hay
+         espacio entre el texto y el borde). */
+      padding: 0 6px 4px 6px;
       font-weight: bold;
+      vertical-align: bottom;
     }
     .rs-seacor-participants { margin-top: 16px; }
     .rs-seacor-participants .rs-seacor-part-title {

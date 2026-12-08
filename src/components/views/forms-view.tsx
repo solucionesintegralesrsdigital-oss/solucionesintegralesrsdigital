@@ -1519,12 +1519,6 @@ function QuizRenderer({
           // cargar imágenes.
           const shownImage =
             q.image && q.image.startsWith("data:image/") ? q.image : "";
-          // Validación en vivo de la respuesta corta contra las
-          // respuestas válidas de la pregunta.
-          const shortValid =
-            q.kind === "short" && currentAns
-              ? isShortAnswerAccepted(q, currentAns)
-              : false;
           return (
             <div
               key={qIdx}
@@ -1555,9 +1549,11 @@ function QuizRenderer({
                     )}
                   </p>
                   {q.kind === "short" ? (
-                    // Pregunta de respuesta corta: input de texto + validación
-                    // contra las respuestas válidas (sin tildes ni mayúsculas)
-                    <div className="pl-5 space-y-1">
+                    // Pregunta de respuesta corta: input de texto libre.
+                    // NO se muestran las respuestas válidas ni indicadores
+                    // de validez (la evaluación para la nota se hace solo
+                    // al guardar, contra acceptedAnswers de la pregunta).
+                    <div className="pl-5">
                       <textarea
                         value={currentAns ?? ""}
                         onChange={(e) => setValue(answerKey, e.target.value)}
@@ -1565,24 +1561,6 @@ function QuizRenderer({
                         rows={2}
                         className="w-full text-sm rounded-md border border-[#C9D6E5] bg-white px-2 py-1.5 focus:outline-none focus:border-[#105090] resize-y"
                       />
-                      {(q.acceptedAnswers?.length ?? 0) > 0 && (
-                        <div className="flex items-center gap-1 flex-wrap text-[11px]">
-                          {shortValid ? (
-                            <span className="text-green-700 font-medium flex items-center gap-1">
-                              <CheckCircle2 className="size-3" />
-                              Respuesta válida
-                            </span>
-                          ) : currentAns ? (
-                            <span className="text-amber-700">
-                              No coincide con las respuestas válidas
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">
-                              Válidas: {q.acceptedAnswers!.join(", ")}
-                            </span>
-                          )}
-                        </div>
-                      )}
                     </div>
                   ) : (
                     // Pregunta de opción múltiple o Sí/No: botones de selección
