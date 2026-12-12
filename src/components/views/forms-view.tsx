@@ -78,6 +78,11 @@ import {
   defaultQuizParticipantColumns,
   isShortAnswerAccepted,
 } from "@/lib/quiz";
+import {
+  computeQuizScore2027FromRaw,
+  parseQuiz2027RawAnswers,
+} from "@/lib/induccion2027";
+import { Quiz2027Renderer, isQuiz2027Field } from "@/components/views/quiz2027-renderer";
 import type { QuizQuestion } from "@/lib/types";
 
 /**
@@ -501,6 +506,17 @@ function FormFillSheet({
     if (!quizField || !calificacionField) return;
     const questions: QuizQuestion[] = quizField.questions ?? [];
     if (questions.length === 0) return;
+    const fmtPts = (n: number) => {
+      const rounded = Math.round(n * 10) / 10;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    };
+    // Formato Inducción 2027 (preguntas compuestas: payload JSON por
+    // pregunta) → calificación ponderada con computeQuizScore2027.
+    if (isQuiz2027Field(quizField)) {
+      const raws = questions.map((_q, i) => nextValues[`${quizField.id}__q${i}`]);
+      const s = computeQuizScore2027FromRaw(questions, raws);
+      return `${s.percent}% (${fmtPts(s.earned)}/${fmtPts(s.totalWeight)} pts, ${s.answered}/${s.total})`;
+    }
     const answers: Record<number, number | string> = {};
     for (let i = 0; i < questions.length; i++) {
       const raw = nextValues[`${quizField.id}__q${i}`];
@@ -518,10 +534,6 @@ function FormFillSheet({
     const { correct, total, percent, earned, totalWeight } = computeQuizScore(questions, answers);
     // Ej: "100% (100/100 pts)" — suma de las valoraciones de las preguntas
     // correctas contra la suma total de valoraciones (→ 100% con todo bien).
-    const fmtPts = (n: number) => {
-      const rounded = Math.round(n * 10) / 10;
-      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-    };
     const scoreText = `${percent}% (${fmtPts(earned)}/${fmtPts(totalWeight)} pts, ${correct}/${total})`;
     return scoreText;
   }
@@ -610,43 +622,52 @@ function FormFillSheet({
     const finalData: Record<string, string> = { ...values };
     if (quizField) {
       const qs = quizField.questions ?? [];
-      const answers: Array<{
-        n: number;
-        prompt: string;
-        kind?: string;
-        selected?: string;
-        selectedIdx?: number | null;
-        correct?: boolean;
-        image?: string;
-      }> = [];
-      for (let i = 0; i < qs.length; i++) {
-        const raw = values[`${quizField.id}__q${i}`];
-        const answered = raw !== undefined && raw !== "";
-        if (!answered) continue;
-        if (qs[i].kind === "short") {
-          // Respuesta corta: el valor es texto libre. Se evalúa contra las
-          // respuestas aceptadas de la pregunta (sin tildes ni mayúsculas).
-          answers.push({
-            n: i + 1,
-            prompt: qs[i].prompt,
-            kind: "short",
-            selected: raw,
-            correct: isShortAnswerAccepted(qs[i], raw),
-          });
-        } else {
-          // Opción múltiple o Sí/No: el valor es el índice.
-          const idx = parseInt(raw, 10);
-          answers.push({
-            n: i + 1,
-            prompt: qs[i].prompt,
-            kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
-            selected: qs[i].options[idx] ?? "",
-            selectedIdx: isNaN(idx) ? null : idx,
-            correct: !isNaN(idx) && idx === qs[i].correctIndex,
-          });
+      // Formato Inducción 2027: los tipos compuestos (matrix, match, vf,
+      // multi, shortmulti, vfshort, imagehunt, sinolist) guardan un payload
+      // JSON por pregunta en values[`${id}__q${i}`]; se serializan tal cual
+      // y el PDF evalúa la calificación con computeQuizScore2027.
+      if (isQuiz2027Field(quizField)) {
+        const raws = qs.map((_q, i) => values[`${quizField.id}__q${i}`]);
+        finalData[quizField.id] = JSON.stringify(parseQuiz2027RawAnswers(qs, raws));
+      } else {
+        const answers: Array<{
+          n: number;
+          prompt: string;
+          kind?: string;
+          selected?: string;
+          selectedIdx?: number | null;
+          correct?: boolean;
+          image?: string;
+        }> = [];
+        for (let i = 0; i < qs.length; i++) {
+          const raw = values[`${quizField.id}__q${i}`];
+          const answered = raw !== undefined && raw !== "";
+          if (!answered) continue;
+          if (qs[i].kind === "short") {
+            // Respuesta corta: el valor es texto libre. Se evalúa contra las
+            // respuestas aceptadas de la pregunta (sin tildes ni mayúsculas).
+            answers.push({
+              n: i + 1,
+              prompt: qs[i].prompt,
+              kind: "short",
+              selected: raw,
+              correct: isShortAnswerAccepted(qs[i], raw),
+            });
+          } else {
+            // Opción múltiple o Sí/No: el valor es el índice.
+            const idx = parseInt(raw, 10);
+            answers.push({
+              n: i + 1,
+              prompt: qs[i].prompt,
+              kind: qs[i].kind === "yesno" ? "yesno" : "multiple",
+              selected: qs[i].options[idx] ?? "",
+              selectedIdx: isNaN(idx) ? null : idx,
+              correct: !isNaN(idx) && idx === qs[i].correctIndex,
+            });
+          }
         }
+        finalData[quizField.id] = JSON.stringify(answers);
       }
-      finalData[quizField.id] = JSON.stringify(answers);
     }
 
     const submission = await addSubmission({
@@ -927,8 +948,19 @@ function FormFillSheet({
               );
             }
             // El campo "quiz" tiene un renderer dedicado que maneja
-            // múltiples respuestas (una por pregunta).
+            // múltiples respuestas (una por pregunta). El formato
+            // Inducción 2027 usa el renderer propio (preguntas compuestas).
             if (field.type === "quiz") {
+              if (isQuiz2027Field(field)) {
+                return (
+                  <Quiz2027Renderer
+                    key={field.id}
+                    field={field}
+                    values={values}
+                    setValue={setValue}
+                  />
+                );
+              }
               return (
                 <QuizRenderer
                   key={field.id}

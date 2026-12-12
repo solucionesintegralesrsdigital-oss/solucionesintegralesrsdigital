@@ -36,6 +36,10 @@ import {
   computeQuizScore,
   SEACOR_RESPONSABLE_DEFAULT,
 } from "./quiz";
+import {
+  buildInduccion2027ModularHtml,
+  isInduccion2027Name,
+} from "./induccion2027";
 
 /**
  * Genera un PDF a partir del DOCX de la plantilla, con los valores
@@ -100,10 +104,17 @@ export async function generateFilledPdfFromDocx(
     const isActaRecibido_pre = detectIsActaRecibido(template);
     const isAsistencia_pre = detectIsAsistencia(template);
     const isInduccionSeacor_pre = detectIsInduccionSeacor(template);
+    // Formato "Inducción 2027": cuestionario por secciones con preguntas
+    // compuestas (matrix, match, vf, multi…). Debe existir un campo quiz
+    // con preguntas (igual que SEACOR).
+    const isInduccion2027_pre =
+      isInduccion2027Name(template.name || "") &&
+      template.fields.some((f) => f.type === "quiz" && (f.questions?.length ?? 0) > 0);
     const isModular =
       isAsistencia_pre ||
       isActaRecibido_pre ||
       isInduccionSeacor_pre ||
+      isInduccion2027_pre ||
       isEmergencia_pre ||
       isEpp_pre ||
       isPeligro_pre ||
@@ -246,7 +257,18 @@ export async function generateFilledPdfFromDocx(
 
     // 6. Construir el HTML final
     let finalHtml: string;
-    if (isInduccionSeacor) {
+    if (isInduccion2027_pre) {
+      // ENFOQUE MODULAR para INDUCCIÓN 2027: cuestionario por secciones
+      // (cada pregunta es una tabla: enunciado gris + respuestas + imagen;
+      // valoraciones que suman 100 pts → CALIFICACIÓN sobre 100).
+      console.log(LOG_PREFIX, "Paso 6 (MODULAR INDUCCIÓN 2027): construyendo HTML modular...");
+      finalHtml = buildInduccion2027ModularHtml(template, submission);
+      console.log(
+        LOG_PREFIX,
+        "  HTML modular Inducción 2027 construido, longitud:",
+        finalHtml.length
+      );
+    } else if (isInduccionSeacor) {
       // ENFOQUE MODULAR para INDUCCIÓN SEACOR: cuestionario estilo quiz
       // (13 preguntas verticales con valoraciones + participantes + Nota).
       console.log(LOG_PREFIX, "Paso 6 (MODULAR INDUCCIÓN SEACOR): construyendo HTML modular...");
@@ -5217,6 +5239,8 @@ async function renderHtmlToPdf(
       ".rs-attendance-note",
       ".rs-seacor-qtable",
       ".rs-seacor-opt-wrap",
+      ".rs-i27-qtable",
+      ".rs-i27-sino",
       "table",
       "hr",
     ];
@@ -5298,7 +5322,9 @@ async function renderHtmlToPdf(
     const contentX0 = Math.round(36 * xScale);
     const contentX1 = Math.round(canvas.width - 36 * xScale);
     container
-      .querySelectorAll(".rs-attendance-note, .rs-seacor-qtable")
+      .querySelectorAll(
+        ".rs-attendance-note, .rs-seacor-qtable, .rs-i27-qtable, .rs-i27-sino"
+      )
       .forEach((el) => {
         const r = (el as HTMLElement).getBoundingClientRect();
         if (r.height === 0) return;
@@ -5337,7 +5363,11 @@ async function renderHtmlToPdf(
         // y dejar el corte caer dentro del bloque (p. ej. entre el
         // enunciado y su imagen). Para estas preguntas se protege la
         // UNIÓN del rect DOM con el rango de tinta real.
-        if (el.classList.contains("rs-seacor-qtable")) {
+        if (
+          el.classList.contains("rs-seacor-qtable") ||
+          el.classList.contains("rs-i27-qtable") ||
+          el.classList.contains("rs-i27-sino")
+        ) {
           top = Math.min(top, approxTop) - 12;
           bottom = Math.max(bottom, approxBottom) + 12;
         }

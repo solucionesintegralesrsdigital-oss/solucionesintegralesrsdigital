@@ -79,6 +79,11 @@ import {
   buildSeacorQuizField,
   buildSeacorExtraFields,
 } from "@/lib/quiz";
+import {
+  isInduccion2027Name,
+  buildInduccion2027QuizField,
+  buildInduccion2027ExtraFields,
+} from "@/lib/induccion2027";
 
 const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   text: "Texto corto",
@@ -496,15 +501,23 @@ function TemplateDialog({
         // con el texto por defecto, FIRMA, FECHA, CALIFICACIÓN y
         // PARTICIPANTES con NOMBRES Y APELLIDOS / CÉDULA / FIRMA).
         const isSeacor = isInduccionSeacorName(name || file.name);
+        // Formato oficial "Inducción 2027": cuestionario canónico propio
+        // (32 preguntas valoradas en 6 secciones que suman 100 pts +
+        // listas SI/NO de constancia) con campos complementarios.
+        const isI27 = isInduccion2027Name(name || file.name);
         // Incluir las preguntas "Mencione" dentro del cuestionario
         // (como preguntas de respuesta corta evaluadas para la calificación).
         const quizField = isSeacor
           ? buildSeacorQuizField("Cuestionario")
-          : buildQuizField(result.extractedText, "Cuestionario");
+          : isI27
+            ? buildInduccion2027QuizField("Cuestionario")
+            : buildQuizField(result.extractedText, "Cuestionario");
         // Detectar campos sueltos (responsable, firma, fecha) en el texto.
         const extraFields = isSeacor
           ? buildSeacorExtraFields()
-          : buildExtraFieldsFromText(result.extractedText);
+          : isI27
+            ? buildInduccion2027ExtraFields()
+            : buildExtraFieldsFromText(result.extractedText);
         setFields((prev) => {
           // Filtrar campos previos que sean cabeceras de tabla de
           // participantes (NOMBRES Y APELLIDOS, CÉDULA, FIRMA, etc.)
@@ -541,10 +554,10 @@ function TemplateDialog({
           }
           // Tabla de participantes SIEMPRE al final del formulario,
           // con columnas por defecto (Nombre completo, Cédula, Firma).
-          // En Inducción SEACOR no se añade aquí porque
-          // buildSeacorExtraFields() ya trae PARTICIPANTES con las
+          // En Inducción SEACOR y Inducción 2027 no se añade aquí porque
+          // sus buildXExtraFields() ya traen PARTICIPANTES con las
           // columnas del formato (NOMBRES Y APELLIDOS / CÉDULA / FIRMA).
-          if (!isSeacor) {
+          if (!isSeacor && !isI27) {
             next.push({
               id: crypto.randomUUID(),
               label: "Participantes",
@@ -737,6 +750,15 @@ function TemplateDialog({
         // Respuesta corta: NO lleva opciones (se evalúa contra las
         // respuestas válidas), así que no se le exige el mínimo de 2.
         if (q.kind === "short") return false;
+        // Preguntas compuestas del formato Inducción 2027: sus datos
+        // viven en matrixRows/matchItems/etc., no en `options`.
+        if (
+          ["matrix", "match", "vf", "vfshort", "shortmulti", "imagehunt", "sinolist"].includes(
+            q.kind ?? ""
+          )
+        ) {
+          return false;
+        }
         return (
           q.options.length < 2 || q.options.some((o) => !o.trim())
         );
@@ -767,17 +789,25 @@ function TemplateDialog({
         questions:
           f.type === "quiz"
             ? (f.questions ?? []).map((q) => ({
+                // Spread PRIMERO para conservar TODOS los campos
+                // opcionales (preguntas compuestas del formato Inducción
+                // 2027: matrixRows/matrixColumns/matrixCorrect,
+                // matchItems/matchOptions/matchCorrect, multiCorrect,
+                // vfCorrect, shortCriteria, shortStatements, huntLines,
+                // scored, section), y luego se sobreescriben los básicos.
+                ...q,
                 prompt: q.prompt.trim(),
                 options: q.options.map((o) => o.trim()).filter(Boolean),
                 correctIndex:
                   q.options.length > 0
                     ? Math.min(q.correctIndex, q.options.length - 1)
-                    : 0,
-                // CONSERVAR el tipo (múltiple / respuesta corta / Sí-No),
-                // la valoración, la imagen de la pregunta, las imágenes de
-                // las opciones y las respuestas válidas. Sin esto, al pulsar
-                // "Crear plantilla" las preguntas de respuesta corta
-                // perdían kind="short" y las valoraciones volvían a peso 1.
+                    : q.correctIndex,
+                // CONSERVAR el tipo (múltiple / respuesta corta / Sí-No /
+                // compuestos), la valoración, la imagen de la pregunta,
+                // las imágenes de las opciones y las respuestas válidas.
+                // Sin esto, al pulsar "Crear plantilla" las preguntas de
+                // respuesta corta perdían kind="short" y las valoraciones
+                // volvían a peso 1.
                 kind: q.kind,
                 valuation: q.valuation,
                 image: q.image,

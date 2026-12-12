@@ -68,13 +68,29 @@ export type QuizQuestion = {
    *   la hace el admin al revisar (no se evalúa automáticamente, pero
    *   cuenta como respondida si el usuario escribió algo).
    */
-  kind?: "multiple" | "yesno" | "short";
+  kind?: "multiple" | "yesno" | "short"
+    // Tipos propios del formato Inducción 2027 (cuestionario por secciones):
+    | "multi"       // marcar con X TODAS las opciones correctas (varias)
+    | "matrix"      // tabla situaciones × tipos (una X por fila)
+    | "match"       // relacione: cada item con la letra de su opción
+    | "vf"          // tabla de afirmaciones marcar V o F por fila
+    | "vfshort"     // V/F por enunciado + respuestas cortas adicionales
+    | "shortmulti"  // respuesta corta con varios criterios y N líneas
+    | "imagehunt"   // imagen + N pares "peligro → riesgo" escritos
+    | "sinolist";   // lista SI/NO de constancia (NO califica)
   /**
    * Solo para kind="short": respuesta esperada del usuario (la escribe
    * el admin en el editor como referencia). No se compara automáticamente;
    * se muestra al usuario para que escriba su respuesta.
    */
   expectedAnswer?: string;
+  /**
+   * Sección del cuestionario Inducción 2027 a la que pertenece la
+   * pregunta (ej: "SECTOR COMERCIO", "RESTAURANTES"). El formulario y el
+   * PDF agrupan las preguntas consecutivas bajo una franja con este texto.
+   * Las preguntas sin sección van bajo el encabezado general del formato.
+   */
+  section?: string;
   /**
    * Valoración (puntaje) de la pregunta. La CALIFICACIÓN del formato es la
    * suma de las valoraciones de las preguntas respondidas correctamente,
@@ -97,6 +113,68 @@ export type QuizQuestion = {
    * Ej: ["bacterias", "virus", "hongos", "parásitos", "endotoxinas"].
    */
   acceptedAnswers?: string[];
+  /**
+   * Solo para kind="matrix" / "vf" / "sinolist": filas de la tabla
+   * (situaciones o afirmaciones).
+   */
+  matrixRows?: string[];
+  /**
+   * Solo para kind="matrix" / "sinolist": columnas (tipos de peligro o
+   * las marcas SI / NO).
+   */
+  matrixColumns?: string[];
+  /**
+   * Respuesta correcta por fila para kind="matrix": índice de la columna
+   * correcta en `matrixColumns` para cada fila de `matrixRows`.
+   */
+  matrixCorrect?: number[];
+  /**
+   * Respuesta correcta por fila para kind="vf": "V" o "F" para cada
+   * afirmación de `matrixRows`.
+   */
+  vfCorrect?: ("V" | "F")[];
+  /**
+   * Índices de las opciones CORRECTAS para kind="multi" (se marcan con X;
+   * las demás opciones NO deben marcarse).
+   */
+  multiCorrect?: number[];
+  /**
+   * Solo para kind="match": items que el usuario debe relacionar (ej:
+   * peligros o documentos).
+   */
+  matchItems?: string[];
+  /**
+   * Solo para kind="match": opciones/definiciones entre las que se
+   * relaciona cada item (se etiquetan con letras a, b, c…).
+   */
+  matchOptions?: string[];
+  /**
+   * Respuesta correcta para kind="match": índice dentro de `matchOptions`
+   * con el que se relaciona cada item de `matchItems`.
+   */
+  matchCorrect?: number[];
+  /**
+   * Solo para kind="shortmulti": criterios de respuesta, cada uno con su
+   * cantidad de líneas. Ej: [{ label: "ACTO INSEGURO", lines: 3 },
+   * { label: "CONDICIÓN INSEGURA", lines: 3 }].
+   */
+  shortCriteria?: { label: string; lines: number }[];
+  /**
+   * Solo para kind="vfshort": enunciados que se marcan V o F (además de
+   * las líneas cortas de `shortCriteria`).
+   */
+  shortStatements?: string[];
+  /**
+   * Solo para kind="imagehunt": número de pares "peligro → riesgo" que se
+   * escriben junto a la imagen (por defecto 3).
+   */
+  huntLines?: number;
+  /**
+   * Si false, la pregunta NO califica (se excluye del puntaje). Ej: las
+   * listas SI/NO de constancia de socialización del formato 2027.
+   * Por defecto true.
+   */
+  scored?: boolean;
 };
 
 /** Definición de un campo dentro de una plantilla */
